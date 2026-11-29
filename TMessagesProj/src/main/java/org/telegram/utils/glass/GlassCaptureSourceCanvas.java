@@ -23,6 +23,7 @@ import androidx.annotation.RequiresApi;
 import org.telegram.messenger.BuildConfig;
 import org.telegram.messenger.utils.RenderNodeEffects;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Components.blur3.Blur3HashImpl;
 import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
 import org.telegram.utils.glass.positions.GlassPositionsArray;
 import org.telegram.utils.glass.fade.GlassFadeBlurredDrawable;
@@ -69,7 +70,15 @@ public class GlassCaptureSourceCanvas {
 
     private boolean frostedFilteredRequested;
     private @Nullable ColorFilter frostedFilteredColorFilter;
+    private int activeSourceMask = GlassSource.CAPTURE_MASK_BLURRED
+            | GlassSource.CAPTURE_MASK_GLASS
+            | GlassSource.CAPTURE_MASK_FROSTED;
+    private boolean hasExplicitActiveSourceMask;
 
+    public void setActiveSourceMask(int mask) {
+        hasExplicitActiveSourceMask = true;
+        activeSourceMask = mask;
+    }
 
     public void setRootView(View rootView) {
         this.rootView = rootView;
@@ -100,18 +109,35 @@ public class GlassCaptureSourceCanvas {
         }
     }
 
-    private boolean allowDownsample;
-    private int glassDownsample = 1;
-    private int frostedGlassDownsample = 1;
-    private int normalizationDownsample = 1;
+    private boolean allowDownsample = true;
+    private boolean downsamplesInitialized;
+    private int lastDownsampleGlassGen = -1;
+    private int glassDownsample = GLASS_DOWNSAMPLE;
+    private int frostedGlassDownsample = FROSTED_GLASS_DOWNSAMPLE;
+    private int normalizationDownsample = FROSTED_GLASS_DOWNSAMPLE;
 
     public void setAllowDownsample(boolean allowDownsample) {
-        if (this.allowDownsample == allowDownsample) {
+        final int currentGen = GlassEngine.getGlassSettingsGenerationId();
+        if (this.allowDownsample == allowDownsample && downsamplesInitialized && lastDownsampleGlassGen == currentGen) {
             return;
         }
         this.allowDownsample = allowDownsample;
-        glassDownsample = allowDownsample ? GLASS_DOWNSAMPLE : 1;
-        frostedGlassDownsample = allowDownsample ? FROSTED_GLASS_DOWNSAMPLE : 1;
+        syncDownsamplesLocked(currentGen);
+    }
+
+    private void syncDownsamplesIfNeeded() {
+        final int currentGen = GlassEngine.getGlassSettingsGenerationId();
+        if (!downsamplesInitialized || lastDownsampleGlassGen != currentGen) {
+            syncDownsamplesLocked(currentGen);
+        }
+    }
+
+    private void syncDownsamplesLocked(int currentGen) {
+        downsamplesInitialized = true;
+        lastDownsampleGlassGen = currentGen;
+        final boolean overscroll = !allowDownsample;
+        glassDownsample = GlassPowerController.getCanvasGlassDownsample(overscroll);
+        frostedGlassDownsample = GlassPowerController.getCanvasFrostedDownsample(overscroll);
         normalizationDownsample = Math.max(glassDownsample, frostedGlassDownsample);
         for (int a = 0; a < positionsCount; a++) {
             positions.get(a).setDownsamples(
@@ -177,14 +203,34 @@ public class GlassCaptureSourceCanvas {
         }
     }
 
-    public void invalidate() {
+    public int invalidate() {
+        return invalidate(false);
+    }
+
+    public int invalidate(boolean forceCapture) {
+        syncDownsamplesIfNeeded();
+        if (rootView == null || capture == null || positionsCount == 0) {
+            return 0;
+        }
+        final int effectiveMask = hasExplicitActiveSourceMask
+                ? activeSourceMask
+                : (GlassSource.CAPTURE_MASK_BLURRED | GlassSource.CAPTURE_MASK_GLASS | GlassSource.CAPTURE_MASK_FROSTED
+                | (frostedFilteredRequested ? GlassSource.CAPTURE_MASK_FROSTED_FILTERED : 0));
+        if (effectiveMask == 0) {
+            return 0;
+        }
+        int capturedCount = 0;
+        final int rootW = rootView.getWidth();
+        final int rootH = rootView.getHeight();
         for (int a = 0; a < positionsCount; a++) {
             final Position position = positions.get(a);
-            position.capture(capture, frostedFilteredRequested, rootView.getWidth(), rootView.getHeight());
+            if (position.capture(capture, frostedFilteredRequested, effectiveMask, forceCapture, rootW, rootH)) {
+                capturedCount++;
+            }
         }
 
-        if (BuildConfig.DEBUG_PRIVATE_VERSION) {
-            debugRenderNode.setPosition(0, 0, rootView.getWidth(), rootView.getHeight());
+        if (BuildConfig.DEBUG_PRIVATE_VERSION && capturedCount > 0) {
+            debugRenderNode.setPosition(0, 0, rootW, rootH);
             final RecordingCanvas recordingCanvas = debugRenderNode.beginRecording();
             for (int a = 0; a < positionsCount; a++) {
                 final Position position = positions.get(a);
@@ -202,6 +248,7 @@ public class GlassCaptureSourceCanvas {
             }
             debugRenderNode.endRecording();
         }
+        return capturedCount;
     }
 
 
@@ -221,6 +268,7 @@ public class GlassCaptureSourceCanvas {
                 final RectF normalizedPositionWithOffset =
                         position.getNormalizedPositionWithOffset(index);
                 final int downsample = position.getDownsample(index);
+                position.ensureIndexRecorded(index);
                 final RenderNode renderNode = position.getRenderNode(index);
 
                 canvas.save();
@@ -272,6 +320,7 @@ public class GlassCaptureSourceCanvas {
                 canvas.scale(scale, scale);
             }
 
+            position.ensureIndexRecorded(index);
             canvas.drawRenderNode(position.getRenderNode(index));
             canvas.restore();
         }
@@ -316,6 +365,22 @@ public class GlassCaptureSourceCanvas {
         public int getDownsampleOffsetY() {
             return index.isFrosted()
                     ? frostedGlassDownsampleOffsetY : glassDownsampleOffsetY;
+        }
+
+        @Override
+        public int getCaptureSourceMask() {
+            switch (index) {
+                case BLURRED:
+                    return GlassSource.CAPTURE_MASK_BLURRED;
+                case GLASS:
+                    return GlassSource.CAPTURE_MASK_GLASS;
+                case FROSTED_GLASS:
+                    return GlassSource.CAPTURE_MASK_FROSTED;
+                case FROSTED_FILTERED:
+                    return GlassSource.CAPTURE_MASK_FROSTED_FILTERED;
+                default:
+                    return 0;
+            }
         }
 
         @Override
@@ -411,6 +476,12 @@ public class GlassCaptureSourceCanvas {
         }
 
         private final RectF paddedPosition = new RectF();
+        private final Blur3HashImpl hashBuilder = new Blur3HashImpl();
+        private long lastCaptureHash;
+        private boolean hasCaptureHash;
+        private boolean glassRecorded;
+        private boolean frostedRecorded;
+        private boolean frostedFilteredRecorded;
 
         private float glassRadius;
         private float frostedGlassRadius;
@@ -430,18 +501,27 @@ public class GlassCaptureSourceCanvas {
                 this.glassDownsample = glassDownsample;
                 final float blurScale = Math.max(0.25f, Math.min(1.45f, GlassEngine.getCurrentGlassSettings().blurScale));
                 glassRadius = blurRadiusForDownsample(Math.max(0.5f, dpf2(7) * blurScale), Math.max(1, glassDownsample));
-                renderNode.setRenderEffect(RenderEffect.createBlurEffect(
-                        glassRadius, glassRadius, Shader.TileMode.CLAMP));
+                if (glassRadius >= 1.0f) {
+                    renderNode.setRenderEffect(RenderEffect.createBlurEffect(
+                            glassRadius, glassRadius, Shader.TileMode.CLAMP));
+                } else {
+                    renderNode.setRenderEffect(null);
+                }
             }
             if (this.frostedGlassDownsample != frostedGlassDownsample || glassChanged) {
                 this.frostedGlassDownsample = frostedGlassDownsample;
                 final float blurScale = Math.max(0.25f, Math.min(1.45f, GlassEngine.getCurrentGlassSettings().blurScale));
                 frostedGlassRadius = blurRadiusForDownsample(
                         Math.max(1.0f, dpf2(36) * blurScale), Math.max(1, frostedGlassDownsample));
-                renderNodeGlassFrosted.setRenderEffect(RenderEffect.createBlurEffect(
-                        frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
-                renderNodeFrostedFiltered.setRenderEffect(RenderEffect.createBlurEffect(
-                        frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
+                if (frostedGlassRadius >= 1.0f) {
+                    renderNodeGlassFrosted.setRenderEffect(RenderEffect.createBlurEffect(
+                            frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
+                    renderNodeFrostedFiltered.setRenderEffect(RenderEffect.createBlurEffect(
+                            frostedGlassRadius, frostedGlassRadius, Shader.TileMode.CLAMP));
+                } else {
+                    renderNodeGlassFrosted.setRenderEffect(null);
+                    renderNodeFrostedFiltered.setRenderEffect(null);
+                }
             }
             if (glassChanged) {
                 renderNodeGlass.setRenderEffect(RenderNodeEffects.getConfiguredSaturationRenderEffect());
@@ -482,10 +562,14 @@ public class GlassCaptureSourceCanvas {
             originalPosition.set(position);
         }
 
-        public void capture(IBlur3Capture capture, boolean frostedFiltered, int rootWidth, int rootHeight) {
+        public boolean capture(IBlur3Capture capture, boolean frostedFiltered, int sourceMask, boolean forceCapture, int rootWidth, int rootHeight) {
             syncGlassEffectsIfNeeded();
+            final boolean needGlass = (sourceMask & (GlassSource.CAPTURE_MASK_GLASS | GlassSource.CAPTURE_MASK_FROSTED)) != 0;
+            final boolean needFrosted = (sourceMask & GlassSource.CAPTURE_MASK_FROSTED) != 0;
+            final boolean needFrostedFiltered = frostedFiltered && (sourceMask & GlassSource.CAPTURE_MASK_FROSTED_FILTERED) != 0;
+
             final int padding = blurPadding(glassRadius, glassDownsample)
-                    + blurPadding(frostedGlassRadius, frostedGlassDownsample)
+                    + ((needFrosted || needFrostedFiltered) ? blurPadding(frostedGlassRadius, frostedGlassDownsample) : 0)
                     + normalizationDownsample / 2 + 1;
             paddedPosition.set(originalPosition);
             paddedPosition.inset(-padding, -padding);
@@ -499,10 +583,39 @@ public class GlassCaptureSourceCanvas {
                     frostedGlassOffsetX, frostedGlassOffsetY);
             clipToRoot(normalizedPositionFrostedGlassWithOffset, frostedGlassDownsample, rootWidth, rootHeight);
 
-            glassWidth = normalizedPosition.width() / glassDownsample;
-            glassHeight = normalizedPosition.height() / glassDownsample;
-            frostedGlassWidth = Math.max(1, Math.round(normalizedPositionFrostedGlassWithOffset.width() / frostedGlassDownsample));
-            frostedGlassHeight = Math.max(1, Math.round(normalizedPositionFrostedGlassWithOffset.height() / frostedGlassDownsample));
+            glassWidth = Math.max(1, normalizedPosition.width() / Math.max(1, glassDownsample));
+            glassHeight = Math.max(1, normalizedPosition.height() / Math.max(1, glassDownsample));
+            frostedGlassWidth = Math.max(1, Math.round(normalizedPositionFrostedGlassWithOffset.width() / Math.max(1, frostedGlassDownsample)));
+            frostedGlassHeight = Math.max(1, Math.round(normalizedPositionFrostedGlassWithOffset.height() / Math.max(1, frostedGlassDownsample)));
+
+            hashBuilder.start();
+            hashBuilder.add(Math.round(originalPosition.left * 4f));
+            hashBuilder.add(Math.round(originalPosition.top * 4f));
+            hashBuilder.add(Math.round(originalPosition.right * 4f));
+            hashBuilder.add(Math.round(originalPosition.bottom * 4f));
+            hashBuilder.add(glassDownsample);
+            hashBuilder.add(frostedGlassDownsample);
+            hashBuilder.add(glassOffsetX);
+            hashBuilder.add(glassOffsetY);
+            hashBuilder.add(frostedGlassOffsetX);
+            hashBuilder.add(frostedGlassOffsetY);
+            hashBuilder.add(rootWidth);
+            hashBuilder.add(rootHeight);
+            hashBuilder.add(lastGlassGeneration);
+            hashBuilder.add(sourceMask);
+            hashBuilder.add(System.identityHashCode(filteredColorFilter));
+            capture.captureCalculateHash(hashBuilder, normalizedPositionGlassWithOffset);
+
+            final boolean hasAllRequired = renderNode.hasDisplayList()
+                    && (!needGlass || (glassRecorded && renderNodeGlass.hasDisplayList()))
+                    && (!needFrosted || (frostedRecorded && renderNodeGlassFrosted.hasDisplayList()))
+                    && (!needFrostedFiltered || (frostedFilteredRecorded && renderNodeFiltered.hasDisplayList() && renderNodeFrostedFiltered.hasDisplayList()));
+
+            if (!forceCapture && !hashBuilder.isUnsupported() && hasCaptureHash && lastCaptureHash == hashBuilder.get() && hasAllRequired) {
+                return false;
+            }
+            hasCaptureHash = !hashBuilder.isUnsupported();
+            lastCaptureHash = hashBuilder.get();
 
             renderNode.setPosition(0, 0, glassWidth, glassHeight);
             RecordingCanvas recordingCanvas = renderNode.beginRecording();
@@ -516,14 +629,37 @@ public class GlassCaptureSourceCanvas {
             recordingCanvas.restore();
             renderNode.endRecording();
 
+            glassRecorded = false;
+            frostedRecorded = false;
+            frostedFilteredRecorded = false;
+
+            if (needGlass) {
+                recordGlassNode();
+            }
+            if (needFrosted) {
+                recordFrostedNode();
+            }
+            if (needFrostedFiltered) {
+                recordFrostedFilteredNodes();
+            }
+            return true;
+        }
+
+        private void recordGlassNode() {
             renderNodeGlass.setPosition(0, 0, glassWidth, glassHeight);
-            recordingCanvas = renderNodeGlass.beginRecording();
+            final RecordingCanvas recordingCanvas = renderNodeGlass.beginRecording();
             recordingCanvas.drawRenderNode(renderNode);
             renderNodeGlass.endRecording();
+            glassRecorded = true;
+        }
 
+        private void recordFrostedNode() {
+            if (!glassRecorded || !renderNodeGlass.hasDisplayList()) {
+                recordGlassNode();
+            }
             renderNodeGlassFrosted.setPosition(
                     0, 0, frostedGlassWidth, frostedGlassHeight);
-            recordingCanvas = renderNodeGlassFrosted.beginRecording();
+            final RecordingCanvas recordingCanvas = renderNodeGlassFrosted.beginRecording();
             recordingCanvas.translate(
                     (normalizedPositionGlassWithOffset.left
                             - normalizedPositionFrostedGlassWithOffset.left)
@@ -537,45 +673,73 @@ public class GlassCaptureSourceCanvas {
             }
             recordingCanvas.drawRenderNode(renderNodeGlass);
             renderNodeGlassFrosted.endRecording();
+            frostedRecorded = true;
+        }
 
-            if (frostedFiltered) {
-                renderNodeFiltered.setPosition(0, 0, glassWidth, glassHeight);
-                recordingCanvas = renderNodeFiltered.beginRecording();
-                recordingCanvas.drawRenderNode(renderNode);
-                renderNodeFiltered.endRecording();
+        private void recordFrostedFilteredNodes() {
+            renderNodeFiltered.setPosition(0, 0, glassWidth, glassHeight);
+            RecordingCanvas recordingCanvas = renderNodeFiltered.beginRecording();
+            recordingCanvas.drawRenderNode(renderNode);
+            renderNodeFiltered.endRecording();
 
-                renderNodeFrostedFiltered.setPosition(
-                        0, 0, frostedGlassWidth, frostedGlassHeight);
-                recordingCanvas = renderNodeFrostedFiltered.beginRecording();
-                recordingCanvas.translate(
-                        (normalizedPositionGlassWithOffset.left
-                                - normalizedPositionFrostedGlassWithOffset.left)
-                                / frostedGlassDownsample,
-                        (normalizedPositionGlassWithOffset.top
-                                - normalizedPositionFrostedGlassWithOffset.top)
-                                / frostedGlassDownsample);
-                if (glassDownsample != frostedGlassDownsample) {
-                    final float scale = glassDownsample / (float) frostedGlassDownsample;
-                    recordingCanvas.scale(scale, scale);
+            renderNodeFrostedFiltered.setPosition(
+                    0, 0, frostedGlassWidth, frostedGlassHeight);
+            recordingCanvas = renderNodeFrostedFiltered.beginRecording();
+            recordingCanvas.translate(
+                    (normalizedPositionGlassWithOffset.left
+                            - normalizedPositionFrostedGlassWithOffset.left)
+                            / frostedGlassDownsample,
+                    (normalizedPositionGlassWithOffset.top
+                            - normalizedPositionFrostedGlassWithOffset.top)
+                            / frostedGlassDownsample);
+            if (glassDownsample != frostedGlassDownsample) {
+                final float scale = glassDownsample / (float) frostedGlassDownsample;
+                recordingCanvas.scale(scale, scale);
+            }
+            recordingCanvas.drawRenderNode(renderNodeFiltered);
+            renderNodeFrostedFiltered.endRecording();
+            frostedFilteredRecorded = true;
+        }
+
+        public void ensureIndexRecorded(@NonNull SourceIndex index) {
+            if (!renderNode.hasDisplayList()) {
+                return;
+            }
+            if (index == SourceIndex.GLASS) {
+                if (!glassRecorded || !renderNodeGlass.hasDisplayList()) {
+                    recordGlassNode();
                 }
-                recordingCanvas.drawRenderNode(renderNodeFiltered);
-                renderNodeFrostedFiltered.endRecording();
+            } else if (index == SourceIndex.FROSTED_GLASS) {
+                if (!frostedRecorded || !renderNodeGlassFrosted.hasDisplayList()) {
+                    recordFrostedNode();
+                }
+            } else if (index == SourceIndex.FROSTED_FILTERED) {
+                if (!frostedFilteredRecorded || !renderNodeFrostedFiltered.hasDisplayList()) {
+                    recordFrostedFilteredNodes();
+                }
             }
         }
 
         /** Shrinks the rect into the root by whole downsampled pixels, so it stays on the downsample grid. */
         private static void clipToRoot(RectF rect, int downsample, int rootWidth, int rootHeight) {
+            final int ds = Math.max(1, downsample);
             if (rect.left < 0) {
-                rect.left += (float) Math.ceil(-rect.left / downsample) * downsample;
+                rect.left += (float) Math.ceil(-rect.left / ds) * ds;
             }
             if (rect.top < 0) {
-                rect.top += (float) Math.ceil(-rect.top / downsample) * downsample;
+                rect.top += (float) Math.ceil(-rect.top / ds) * ds;
             }
             if (rootWidth > 0 && rect.right > rootWidth) {
-                rect.right -= (float) Math.ceil((rect.right - rootWidth) / downsample) * downsample;
+                rect.right -= (float) Math.ceil((rect.right - rootWidth) / ds) * ds;
             }
             if (rootHeight > 0 && rect.bottom > rootHeight) {
-                rect.bottom -= (float) Math.ceil((rect.bottom - rootHeight) / downsample) * downsample;
+                rect.bottom -= (float) Math.ceil((rect.bottom - rootHeight) / ds) * ds;
+            }
+            if (rect.right < rect.left) {
+                rect.right = rect.left;
+            }
+            if (rect.bottom < rect.top) {
+                rect.bottom = rect.top;
             }
         }
     }
@@ -587,7 +751,7 @@ public class GlassCaptureSourceCanvas {
 
         float sigma = 0.57735f * effectRadius + 0.5f;
         int kernelRadius = (int) Math.ceil(3f * sigma);
-        return kernelRadius * downsample;
+        return kernelRadius * Math.max(1, downsample);
     }
 
     private static void normalizePosition(RectF pos, Rect out, int n) {
@@ -616,8 +780,9 @@ public class GlassCaptureSourceCanvas {
             return 0f;
         }
 
-        float sigma = (0.57735f * radius + 0.5f) / downsample;
-        return Math.max(0f, (sigma - 0.5f) / 0.57735f);
+        final int ds = Math.max(1, downsample);
+        float sigma = (0.57735f * radius + 0.5f) / ds;
+        return Math.max(1.0f, (sigma - 0.5f) / 0.57735f);
     }
 
     private final static class GlassCaptureDebugView extends View {

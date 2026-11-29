@@ -2672,6 +2672,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
         final int mainTabTop = fragmentView.getMeasuredHeight() - insets.bottom - dp(48 + 48 + 24 + 12);
         iBlur3PositionMainTabs.set(0, mainTabTop, fragmentView.getMeasuredWidth(), mainTabBottom);
 
+        scrollableViewNoiseSuppressor.setFrostedRequired(!org.telegram.utils.glass.GlassEngine.getCurrentGlassSettings().isLiquidGlassEnabled);
         scrollableViewNoiseSuppressor.setupRenderNodes(iBlur3Positions, 1);
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(iBlur3Capture, fragmentView.getMeasuredWidth(), fragmentView.getMeasuredHeight());
     }

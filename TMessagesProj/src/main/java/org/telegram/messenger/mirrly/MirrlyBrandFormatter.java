@@ -76,7 +76,10 @@ public final class MirrlyBrandFormatter {
             + "|veelgestelde\\s+vragen(?:</a>\\]\\]>)?\\s+van\\s+Telegram"
             + "|الأسئلة\\s+الشائعة\\s+عن\\s+تيليجرام"
             + "|(?:Telegram|Телеграм|تيليجرام|텔레그램)[*_]{0,2}\\s+[*_]{0,2}Passport"
-            + "|Телеграм[*_]{0,2}\\s+[*_]{0,2}Паспорт",
+            + "|Телеграм[*_]{0,2}\\s+[*_]{0,2}Паспорт"
+            + "|(?:Telegram|Телеграм)[-\\s]+канал[\\p{L}]*"
+            + "|Telegram\\s+channels?"
+            + "|extera(?:Gram|Plugins)?",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -102,11 +105,23 @@ public final class MirrlyBrandFormatter {
         if (key == null || key.isEmpty()) {
             return false;
         }
+        if (key.startsWith("Plugin") || key.startsWith("plugin")) {
+            return true;
+        }
         return EXCLUDED_KEYS.contains(key);
     }
 
+    public static boolean isExcludedValue(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        return value.contains("exteraGram")
+                || value.contains("exteraPlugins")
+                || value.contains("extera");
+    }
+
     public static String format(String key, String value) {
-        if (value == null || value.isEmpty() || isExcludedKey(key)) {
+        if (value == null || value.isEmpty() || isExcludedKey(key) || isExcludedValue(value)) {
             return value;
         }
         final boolean cacheable = value.length() <= 512;

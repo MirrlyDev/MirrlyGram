@@ -30,6 +30,7 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -1181,6 +1182,9 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             clipPath.addRoundRect(AndroidUtilities.rectTmp, r, r, Path.Direction.CW);
             canvas.clipPath(clipPath);
         }
+        if (newBackTransitions()) {
+            org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper.drawTransitionBackground(canvas, predictiveBackBackgroundDrawable, getWidth(), getHeight(), rect);
+        }
         super.dispatchDraw(canvas);
         if (isLayersLayout) {
             canvas.restore();
@@ -1207,8 +1211,10 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         int clipRight = width + getPaddingLeft();
         int backOffset = 0;
 
+        final boolean predictiveBackTransition = newBackTransitions();
+
         if (child == containerViewBack) {
-            clipRight = translationX + dp(1);
+            clipRight = (predictiveBackTransition) ? width + getPaddingLeft() : translationX + dp(1);
         } else if (child == containerView) {
             clipLeft = translationX;
         }
@@ -1218,60 +1224,80 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             bottomSheetTabsClip.clip(canvas, withShadow, isKeyboardVisible, getWidth(), (int) getY() + getHeight(), 1.0f);
             withShadow = false;
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isSheet && (translationX != 0 || overrideWidthOffset != -1)) {
+
+        if (predictiveBackTransition && child == containerView) {
+            scrimPaint.setColor(Color.argb(predictiveBackAnimation.getScrimAlpha(Theme.isCurrentThemeDark()), 0, 0, 0));
+            canvas.drawRect(0, 0, getWidth(), getHeight(), scrimPaint);
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isSheet && (translationX != 0 || overrideWidthOffset != -1 || predictiveBackTransition || child.getScaleX() != 1f || child.getScaleY() != 1f)) {
             if (child == containerView) {
+                AndroidUtilities.rectTmp.set(translationX, 0, translationX + getWidth(), getHeight());
+                if (predictiveBackTransition) {
+                    predictiveBackAnimation.getClosingRect(predictiveBackRect);
+                    final float scale = predictiveBackAnimation.getClosingScale();
+                    canvas.translate(predictiveBackRect.left, predictiveBackRect.top);
+                    canvas.scale(scale, scale);
+                    AndroidUtilities.rectTmp.set(0, 0, child.getWidth(), child.getHeight());
+                    clipLeft = getPaddingLeft();
+                    clipRight = width + getPaddingLeft();
+                } else if (child.getScaleX() != 1f || child.getScaleY() != 1f) {
+                    final float sx = child.getScaleX(), sy = child.getScaleY(),
+                            cx = translationX + child.getWidth() / 2f, cy = getHeight() / 2f + child.getTranslationY();
+                    AndroidUtilities.rectTmp.set(cx - child.getWidth() / 2f * sx, cy - getHeight() / 2f * sy, cx + getWidth() / 2f * sx, cy + getHeight() / 2f * sy);
+                }
+
                 final WindowInsets insets = getRootWindowInsets();
                 if (insets != null) {
-                    AndroidUtilities.rectTmp.set(translationX, 0, translationX + getWidth(), getHeight());
-                    if (newBackTransitions()) {
-                        final float scale;
-                        if (predictiveBackInProgress) {
-                            scale = lerp(1.00f, lerp(0.90f, 0.85f, 1.0f - containerView.getAlpha()), clamp01(translationX / dpf2(56)));
-                        } else {
-                            scale = 1.00f - Math.min(0.25f, 0.05f * translationX / dpf2(56));
-                        }
-                        float dx = translationX > dp(56) && !animationInProgress && predictiveBackInProgress ? translationX : Utilities.clamp(translationX, dp(56), 0);
-                        if (!predictiveBackInProgress || predictiveBackLeft) {
-                            canvas.translate(-dx, 0);
-                            clipRight += dx;
-                            backOffset += dx;
-                        } else {
-                            canvas.translate(-dx, 0);
-                            clipRight += dx;
-                            AndroidUtilities.rectTmp.set(translationX, 0, translationX + getWidth(), getHeight());
-                        }
-                        canvas.scale(scale, scale, predictiveBackLeft ? AndroidUtilities.rectTmp.right - dp(82) : AndroidUtilities.rectTmp.left + dp(82), predictiveBackInProgress ? predictiveBackY : AndroidUtilities.rectTmp.centerY());
-                    }
-
-                    final RoundedCorner topLeft = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT);
-                    final RoundedCorner topRight = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_RIGHT);
-                    final RoundedCorner bottomRight = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT);
+                    final RoundedCorner topLeft = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+                    final RoundedCorner topRight = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
+                    final RoundedCorner bottomRight = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT);
                     final RoundedCorner bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
                     radii[0] = radii[1] = topLeft == null ? 0 : topLeft.getRadius();
                     radii[2] = radii[3] = topRight == null ? 0 : topRight.getRadius();
                     radii[4] = radii[5] = bottomRight == null ? 0 : bottomRight.getRadius();
                     radii[6] = radii[7] = bottomLeft == null ? 0 : bottomLeft.getRadius();
+                }
 
-                    if (isRightLayout) {
-                        final float factor = Utilities.clamp01(Math.abs(translationX) / dpf2(12));
-                        radii[0] *= factor;
-                        radii[1] *= factor;
-                        radii[6] *= factor;
-                        radii[7] *= factor;
-                    }
+                if (predictiveBackTransition) {
+                    final float radius = predictiveBackAnimation.getCornerRadius() / Math.max(0.01f, predictiveBackAnimation.getClosingScale());
+                    radii[0] = radii[1] = radius;
+                    radii[2] = radii[3] = radius;
+                    radii[4] = radii[5] = radius;
+                    radii[6] = radii[7] = radius;
+                } else if (isRightLayout) {
+                    final float factor = Utilities.clamp01(Math.abs(translationX) / dpf2(12));
+                    radii[0] *= factor;
+                    radii[1] *= factor;
+                    radii[6] *= factor;
+                    radii[7] *= factor;
+                }
+                clipPath.rewind();
+                clipPath.addRoundRect(AndroidUtilities.rectTmp, radii, Path.Direction.CW);
+                canvas.clipPath(clipPath);
 
+            } else if (child == containerViewBack) {
+                if (predictiveBackTransition) {
+                    predictiveBackAnimation.getEnteringRect(predictiveBackRect);
+                    final float scale = predictiveBackAnimation.getEnteringScale();
+                    canvas.translate(predictiveBackRect.left, predictiveBackRect.top);
+                    canvas.scale(scale, scale);
+                    AndroidUtilities.rectTmp.set(0, 0, child.getWidth(), child.getHeight());
+                    final float radius = predictiveBackAnimation.getCornerRadius() / Math.max(0.01f, scale);
+                    radii[0] = radii[1] = radius;
+                    radii[2] = radii[3] = radius;
+                    radii[4] = radii[5] = radius;
+                    radii[6] = radii[7] = radius;
                     clipPath.rewind();
                     clipPath.addRoundRect(AndroidUtilities.rectTmp, radii, Path.Direction.CW);
                     canvas.clipPath(clipPath);
-                }
-            } else if (child == containerViewBack) {
-                final WindowInsets insets = getRootWindowInsets();
-                if (insets != null) {
-                    final RoundedCorner topLeft = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_TOP_LEFT);
-                    final RoundedCorner bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
-                    clipRight += Math.max(topLeft == null ? 0 : topLeft.getRadius(), bottomLeft == null ? 0 : bottomLeft.getRadius());
-                    if (newBackTransitions()) {
-                        clipRight = width + getPaddingLeft();
+                    clipRight = width + getPaddingLeft();
+                } else {
+                    final WindowInsets insets = getRootWindowInsets();
+                    if (insets != null) {
+                        final RoundedCorner topLeft = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+                        final RoundedCorner bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
+                        clipRight += Math.max(topLeft == null ? 0 : topLeft.getRadius(), bottomLeft == null ? 0 : bottomLeft.getRadius());
                     }
                 }
             }
@@ -1633,6 +1659,10 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
     private boolean predictiveBackHasProgress;
     private float predictiveBackY;
     private boolean predictiveBackLeft;
+    private Drawable predictiveBackBackgroundDrawable;
+    private final org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper predictiveBackAnimation = new org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper();
+    private final android.graphics.RectF predictiveBackRect = new android.graphics.RectF();
+
     public boolean onBackStarted(float touchX, float touchY) {
         if (animationInProgress) {
             if (backAnimator != null) {
@@ -1670,7 +1700,9 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         predictiveInput = true;
         predictiveBackLeft = touchX < AndroidUtilities.displaySize.x / 2f;
         predictiveBackY = touchY;
+        predictiveBackAnimation.start(containerView.getMeasuredWidth(), getMeasuredHeight(), touchY, predictiveBackLeft, getPredictiveBackStartCornerRadius());
         prepareForMoving();
+        predictiveBackBackgroundDrawable = org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper.getTransitionBackground(fragmentsStack, getLastFragment());
         if (parentActivity != null && parentActivity.getCurrentFocus() != null) {
             AndroidUtilities.hideKeyboard(parentActivity.getCurrentFocus());
         }
@@ -1679,11 +1711,24 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
     }
 
     public void onBackProgress(float t) {
+        onBackProgress(t, predictiveBackY);
+    }
+
+    public void onBackProgress(float t, float touchY) {
         if (!predictiveInput) return;
-        final float dx = dp(56) * CubicBezierInterpolator.StandardDecelerate.getInterpolation(t);
-        predictiveBackHasProgress = t > 0;
-        containerView.setTranslationX(dx);
-        setInnerTranslationX(dx);
+        applyPredictiveBackProgress(t, touchY, true);
+    }
+
+    private void applyPredictiveBackProgress(float progress, float touchY, boolean adjustProgress) {
+        final float animationProgress = adjustProgress ? org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper.applyIntensity(progress) : Utilities.clamp01(progress);
+        predictiveBackHasProgress = animationProgress > 0 || animationInProgress;
+        predictiveBackY = touchY;
+        predictiveBackAnimation.update(animationProgress, touchY);
+        containerView.setTranslationX(0);
+        containerViewBack.setTranslationX(0);
+        setInnerTranslationX(predictiveBackAnimation.getSlideDistance());
+        containerView.invalidate();
+        containerViewBack.invalidate();
     }
 
     public void onBackCancelled() {
@@ -1705,11 +1750,34 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         return predictiveBackInProgress && predictiveBackHasProgress;
     }
 
+    private float getPredictiveBackStartCornerRadius() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            final WindowInsets insets = getRootWindowInsets();
+            if (insets != null) {
+                final RoundedCorner topLeft = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT);
+                final RoundedCorner topRight = insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT);
+                final RoundedCorner bottomRight = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT);
+                final RoundedCorner bottomLeft = insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT);
+                float r1 = topLeft == null ? 0 : topLeft.getRadius();
+                float r2 = topRight == null ? 0 : topRight.getRadius();
+                float r3 = bottomRight == null ? 0 : bottomRight.getRadius();
+                float r4 = bottomLeft == null ? 0 : bottomLeft.getRadius();
+                return Math.max(Math.max(r1, r2), Math.max(r3, r4));
+            }
+        }
+        return 0f;
+    }
+
     private boolean backAnimatorIsBack;
     private AnimatorSet backAnimator;
     private void animateBackEndAnimation(boolean backAnimation) {
         final BaseFragment currentFragment = !fragmentsStack.isEmpty() ? fragmentsStack.get(fragmentsStack.size() - 1) : null;
         if (currentFragment == null) return;
+
+        if (predictiveBackInProgress && predictiveBackHasProgress) {
+            animatePredictiveBackEndAnimation(backAnimation);
+            return;
+        }
 
         float x = containerView.getX();
         AnimatorSet animatorSet = new AnimatorSet();
@@ -1779,6 +1847,76 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
         animatorSet.start();
         animationInProgress = true;
         layoutToIgnore = containerViewBack;
+    }
+
+    private void animatePredictiveBackEndAnimation(boolean backAnimation) {
+        final float startProgress = predictiveBackAnimation.getProgress();
+        final ValueAnimator progressAnimator;
+        final float startAlpha = containerView.getAlpha();
+        final float startSlideDistance = predictiveBackAnimation.getSlideDistance();
+        if (backAnimation) {
+            progressAnimator = ValueAnimator.ofFloat(startProgress, 0f);
+            progressAnimator.addUpdateListener(animation -> {
+                final float progress = (float) animation.getAnimatedValue();
+                applyPredictiveBackProgress(progress, predictiveBackY, false);
+                predictiveBackAnimation.setScrimAlphaMultiplier(startProgress == 0 ? 0 : progress / startProgress);
+                if (containerView.getAlpha() != 1f) {
+                    containerView.setAlpha(startAlpha + (1f - startAlpha) * animation.getAnimatedFraction());
+                }
+            });
+            progressAnimator.setDuration(Math.max(120, (int) (220 * startProgress)));
+            progressAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        } else {
+            predictiveBackAnimation.prepareCommit();
+            progressAnimator = ValueAnimator.ofFloat(0f, 1f);
+            progressAnimator.addUpdateListener(animation -> {
+                final float progress = (float) animation.getAnimatedValue();
+                predictiveBackAnimation.updateCommitProgress(progress);
+                containerView.setAlpha(predictiveBackAnimation.getClosingAlpha());
+                setInnerTranslationX(startSlideDistance + (containerView.getMeasuredWidth() - startSlideDistance) * animation.getAnimatedFraction());
+                containerView.invalidate();
+                containerViewBack.invalidate();
+            });
+            progressAnimator.setDuration(predictiveBackAnimation.getPostCommitDuration());
+        }
+
+        AnimatorSet animatorSet = new AnimatorSet();
+        animatorSet.playTogether(progressAnimator);
+
+        animatorSet.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+                predictiveBackInProgress = false;
+                predictiveBackAnimation.reset();
+                containerView.setAlpha(1.0f);
+                onSlideAnimationEnd(true);
+                backAnimator = null;
+            }
+            @Override
+            public void onAnimationEnd(Animator animator) {
+                if (cancelled) return;
+                predictiveBackInProgress = false;
+                predictiveBackAnimation.reset();
+                containerView.setAlpha(1.0f);
+                onSlideAnimationEnd(backAnimation);
+                backAnimator = null;
+            }
+        });
+        backAnimator = animatorSet;
+        backAnimatorIsBack = backAnimation;
+        animationInProgress = true;
+        layoutToIgnore = containerViewBack;
+        animatorSet.start();
+    }
+
+    public boolean canUseSystemBack() {
+        return fragmentsStack.size() == 1 && !transitionAnimationPreviewMode && !startedTracking
+                && !checkTransitionAnimation() && !predictiveBackInProgress && !inActionMode
+                && !isInPreviewMode() && !storyViewerAttached()
+                && (sheetFragment == null || !sheetFragment.hasShownSheet())
+                && (currentActionBar == null || !currentActionBar.isActionModeShowed() && !currentActionBar.isSearchFieldVisible);
     }
 
     @Override

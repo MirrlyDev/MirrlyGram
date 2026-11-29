@@ -24,6 +24,8 @@ public class BuildVars {
     public static boolean USE_CLOUD_STRINGS = true;
     public static boolean CHECK_UPDATES = false;
     public static boolean NO_SCOPED_STORAGE = Build.VERSION.SDK_INT <= 29;
+    public static boolean IS_LITE_VERSION = BuildConfig.FLAVOR.contains("lite");
+    public static int BUILD_VERSION = 68209;
     public static String BUILD_VERSION_STRING = BuildConfig.BUILD_VERSION_STRING;
 
     public static int APP_ID = 6;

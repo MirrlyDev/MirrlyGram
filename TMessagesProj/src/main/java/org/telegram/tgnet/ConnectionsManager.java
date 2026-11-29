@@ -43,6 +43,8 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.PushListenerController;
+import com.exteragram.messenger.plugins.PluginsController;
+import com.exteragram.messenger.plugins.hooks.PluginsHooks;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.StatsController;
 import org.telegram.messenger.UserConfig;
@@ -132,6 +134,7 @@ public class ConnectionsManager extends BaseController {
     private int connectionState;
     private AtomicInteger lastRequestToken = new AtomicInteger(1);
     private int appResumeCount;
+    private final PluginsHooks hooks = PluginsController.getInstance();
 
     private static AsyncTask currentTask;
 
@@ -420,10 +423,87 @@ public class ConnectionsManager extends BaseController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
+        String requestName = object != null ? object.getClass().getSimpleName() : "Unknown";
+        TLObject modifiedRequest = hooks.executePreRequestHook(requestName, currentAccount, object);
+        if (modifiedRequest == null) {
+            if (BuildVars.LOGS_ENABLED) {
+                FileLog.d("Request cancelled by pre-request hook: " + requestName);
+            }
+            Utilities.stageQueue.postRunnable(() -> {
+                if (onComplete != null) {
+                    onComplete.run(null, null);
+                } else if (onCompleteTimestamp != null) {
+                    onCompleteTimestamp.run(null, null, 0);
+                }
+            });
+            return;
+        }
+        final TLObject reqObject = modifiedRequest;
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldInterceptTypingRequest(currentAccount, reqObject)) {
+            if (onComplete != null || onCompleteTimestamp != null) {
+                final TLRPC.TL_boolTrue fakeOk = new TLRPC.TL_boolTrue();
+                Utilities.stageQueue.postRunnable(() -> {
+                    try {
+                        if (onComplete != null) {
+                            onComplete.run(fakeOk, null);
+                        } else if (onCompleteTimestamp != null) {
+                            onCompleteTimestamp.run(fakeOk, null, System.currentTimeMillis());
+                        }
+                    } catch (Throwable e) {
+                        FileLog.e(e);
+                    }
+                });
+            }
+            return;
+        }
+        if (reqObject instanceof org.telegram.tgnet.tl.TL_account.updateStatus) {
+            org.telegram.tgnet.tl.TL_account.updateStatus statusReq = (org.telegram.tgnet.tl.TL_account.updateStatus) reqObject;
+            if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldRewriteStatusToOffline(currentAccount, statusReq)) {
+                statusReq.offline = true;
+            }
+        }
+        if (reqObject instanceof TLRPC.TL_messages_getMessagesViews) {
+            TLRPC.TL_messages_getMessagesViews viewsReq = (TLRPC.TL_messages_getMessagesViews) reqObject;
+            long dialogId = org.telegram.messenger.mirrly.MirrlyGhostController.resolveDialogId(currentAccount, viewsReq.peer);
+            if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldSuppressViewsIncrement(currentAccount, dialogId)) {
+                viewsReq.increment = false;
+            }
+        }
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldInterceptReadRequest(currentAccount, reqObject)) {
+            if (BuildVars.LOGS_ENABLED) {
+                FileLog.d("MirrlyGhost: suppressed read request " + reqObject);
+            }
+            if (onComplete != null || onCompleteTimestamp != null) {
+                final TLObject fakeResponse;
+                if (reqObject instanceof TLRPC.TL_messages_readHistory || reqObject instanceof TLRPC.TL_messages_readMessageContents) {
+                    TLRPC.TL_messages_affectedMessages affected = new TLRPC.TL_messages_affectedMessages();
+                    affected.pts = org.telegram.messenger.MessagesStorage.getInstance(currentAccount).getLastPtsValue();
+                    affected.pts_count = 0;
+                    fakeResponse = affected;
+                } else if (reqObject instanceof org.telegram.tgnet.tl.TL_stories.TL_stories_readStories) {
+                    fakeResponse = new Vector<Vector.Int>(Vector.Int::TLDeserialize);
+                } else {
+                    fakeResponse = new TLRPC.TL_boolTrue();
+                }
+                Utilities.stageQueue.postRunnable(() -> {
+                    try {
+                        if (onComplete != null) {
+                            onComplete.run(fakeResponse, null);
+                        } else if (onCompleteTimestamp != null) {
+                            onCompleteTimestamp.run(fakeResponse, null, System.currentTimeMillis());
+                        }
+                    } catch (Throwable e) {
+                        FileLog.e(e);
+                    }
+                });
+            }
+            return;
+        }
+        final boolean triggerGhostAutoOffline = org.telegram.messenger.mirrly.MirrlyGhostController.shouldTriggerAutoOfflineAfterRequest(currentAccount, reqObject);
         try {
-            NativeByteBuffer buffer = new NativeByteBuffer(object.getObjectSize());
-            object.serializeToStream(buffer);
-            object.freeResources();
+            NativeByteBuffer buffer = new NativeByteBuffer(reqObject.getObjectSize());
+            reqObject.serializeToStream(buffer);
+            reqObject.freeResources();
 
             long startRequestTime = 0;
             if (BuildVars.DEBUG_PRIVATE_VERSION && BuildVars.LOGS_ENABLED || (connectionType & ConnectionTypeDownload) != 0) {
@@ -442,7 +522,7 @@ public class ConnectionsManager extends BaseController {
                         responseSize = buff.limit();
                         int magic = buff.readInt32(true);
                         try {
-                            resp = object.deserializeResponse(buff, magic, true);
+                            resp = reqObject.deserializeResponse(buff, magic, true);
                         } catch (Exception e2) {
                             if (BuildVars.DEBUG_PRIVATE_VERSION) {
                                 throw e2;
@@ -455,7 +535,7 @@ public class ConnectionsManager extends BaseController {
                         error.code = errorCode;
                         error.text = errorText;
                         if (BuildVars.LOGS_ENABLED && error.code != -2000) {
-                            FileLog.e(object + " got error " + error.code + " " + error.text);
+                            FileLog.e(reqObject + " got error " + error.code + " " + error.text);
                         }
                     }
                     if ((connectionType & ConnectionTypeDownload) != 0 && VideoPlayer.activePlayers.isEmpty()) {
@@ -469,7 +549,7 @@ public class ConnectionsManager extends BaseController {
                             FileLog.d("Cleanup keys for " + currentAccount + " because of CONNECTION_NOT_INITED");
                         }
                         cleanup(true);
-                        sendRequest(object, onComplete, onCompleteTimestamp, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate);
+                        sendRequest(reqObject, onComplete, onCompleteTimestamp, onQuickAck, onWriteToSocket, flags, datacenterId, connectionType, immediate);
                         return;
                     }
                     if (resp != null) {
@@ -477,11 +557,15 @@ public class ConnectionsManager extends BaseController {
                     }
                     if (BuildVars.LOGS_ENABLED) {
                         FileLog.d("java received " + resp + (error != null ? " error = " + error : "") + " messageId = 0x" + Long.toHexString(requestMsgId));
-                        FileLog.dumpResponseAndRequest(currentAccount, object, resp, error, requestMsgId, finalStartRequestTime, requestToken);
+                        FileLog.dumpResponseAndRequest(currentAccount, reqObject, resp, error, requestMsgId, finalStartRequestTime, requestToken);
                     }
-                    final TLObject finalResponse = resp;
-                    final TLRPC.TL_error finalError = error;
+                    PluginsHooks.PostRequestResult postHookResult = hooks.executePostRequestHook(requestName, currentAccount, resp, error);
+                    final TLObject finalResponse = postHookResult != null ? postHookResult.getResponse() : resp;
+                    final TLRPC.TL_error finalError = postHookResult != null ? postHookResult.getError() : error;
                     Utilities.stageQueue.postRunnable(() -> {
+                        if (triggerGhostAutoOffline && finalError == null) {
+                            org.telegram.messenger.mirrly.MirrlyGhostController.onOnlineTriggeringRequestCompleted(currentAccount);
+                        }
                         if (onComplete != null) {
                             onComplete.run(finalResponse, finalError);
                         } else if (onCompleteTimestamp != null) {

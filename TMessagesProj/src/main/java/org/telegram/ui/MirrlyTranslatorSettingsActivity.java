@@ -236,7 +236,9 @@ public class MirrlyTranslatorSettingsActivity extends MirrlyBaseSettingsFragment
                 if (view instanceof TextCell) {
                     ((TextCell) view).setChecked(next);
                 }
-                refreshList(false);
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.updateWithoutNotify();
+                }
                 break;
             }
             case ID_TRANSLATOR_PROVIDER: {
@@ -286,7 +288,9 @@ public class MirrlyTranslatorSettingsActivity extends MirrlyBaseSettingsFragment
                 if (view instanceof TextCell) {
                     ((TextCell) view).setChecked(next);
                 }
-                refreshList(false);
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.updateWithoutNotify();
+                }
                 break;
             }
         }

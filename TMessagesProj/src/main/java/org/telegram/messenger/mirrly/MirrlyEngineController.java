@@ -18,6 +18,8 @@ import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.utils.proxy.ProxySettings;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 @Keep
 public final class MirrlyEngineController {
 
@@ -28,15 +30,50 @@ public final class MirrlyEngineController {
             "4:149.154.167.92\n" +
             "5:91.108.56.100";
 
+    private static final Object ENGINE_LOCK = new Object();
+    private static final Object CONFIG_LOCK = new Object();
+    private static final AtomicBoolean asyncStartQueued = new AtomicBoolean(false);
+    private static final java.util.ArrayList<Runnable> pendingReadyCallbacks = new java.util.ArrayList<>();
+
     private static volatile boolean libraryLoaded = false;
     private static volatile boolean engineStarted = false;
+    private static volatile boolean proxyProfilesSyncedOnce = false;
+    private static final java.util.concurrent.CountDownLatch bootStartLatch = new java.util.concurrent.CountDownLatch(1);
+    private static final AtomicBoolean bootThreadSpawned = new AtomicBoolean(false);
 
-    static {
+    public static void prestartEarlyForBoot() {
+        if (engineStarted) {
+            bootStartLatch.countDown();
+            return;
+        }
+        if (bootThreadSpawned.compareAndSet(false, true)) {
+            Thread t = new Thread(() -> {
+                try {
+                    MirrlyConfig.load();
+                    ensureStartedInternal();
+                } finally {
+                    bootStartLatch.countDown();
+                    drainPendingReadyCallbacks();
+                }
+            }, "MirrlyBootEngine");
+            t.setPriority(Thread.NORM_PRIORITY + 1);
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    public static void awaitBootReady(long maxWaitMs) {
+        if (engineStarted) {
+            return;
+        }
+        prestartEarlyForBoot();
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return;
+        }
         try {
-            System.loadLibrary("mirrlyengine");
-            libraryLoaded = true;
-        } catch (Throwable t) {
-            FileLog.e("Failed to load libmirrlyengine.so", t);
+            bootStartLatch.await(maxWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -92,119 +129,246 @@ public final class MirrlyEngineController {
         if (engineStarted) {
             return;
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scheduleAsyncStartAndSync();
+            return;
+        }
         ensureStartedInternal();
     }
 
-    private static synchronized void ensureStartedInternal() {
+    /**
+     * Ensures {@code libmirrlyengine.so} and local proxy listeners ({@code 127.0.0.1}) are
+     * bound before invoking {@code onReady} on {@code Utilities.globalQueue}, eliminating
+     * cold-start {@code ECONNREFUSED} races during background push wakeups.
+     */
+    public static void ensureStartedAndRun(@androidx.annotation.Nullable Runnable onReady) {
         MirrlyConfig.load();
-        if (!libraryLoaded) {
-            try {
-                System.loadLibrary("mirrlyengine");
-                libraryLoaded = true;
-            } catch (Throwable t) {
-                FileLog.e("Retry load libmirrlyengine.so failed", t);
-                return;
-            }
-        }
         if (engineStarted) {
-            return;
-        }
-        try {
-            nativeSetTlsEnabled(MirrlyConfig.tlsEnabled);
-            nativeSetTlsClientHelloSplit(MirrlyConfig.tlsClientHelloSplit);
-            nativeSetTlsFingerprintProfile("chrome124");
-            try {
-                nativeSetFlowsealPerDcEnabled(MirrlyConfig.flowsealPerDcEnabled);
-            } catch (UnsatisfiedLinkError ignore) {
-            }
-
-            // CRITICAL: Activate Cloudflare Anycast CDN / Worker upstream tunnel in mirrlyengine!
-            // When userDomain is empty, mirrlyengine uses the embedded Anycast CDN pool with Fast Anycast Race.
-            // This sets CFPROXY_ENABLED=true in the Rust core so SOCKS5 and MTProto bypass RKN blocking.
-            String worker = (MirrlyConfig.cfProxyEnabled && MirrlyConfig.workerDomain != null) ? MirrlyConfig.workerDomain.trim() : "";
-            nativeSetCfProxyConfig(worker, "");
-
-            String secret = MirrlyConfig.getEffectiveMtprotoSecret(generateMtprotoSecret());
-            nativeSetSecret(secret);
-
-            int targetSocksPort = MirrlyConfig.DEFAULT_SOCKS5_PORT;
-            boolean socksBusy = false;
-            String socksErr = nativeStartSocks5(MirrlyConfig.LOCALHOST, targetSocksPort);
-            if ("PORT_BUSY".equals(socksErr)) {
-                socksBusy = true;
-                for (int p = targetSocksPort + 1; p < targetSocksPort + 50; p++) {
-                    String err = nativeStartSocks5(MirrlyConfig.LOCALHOST, p);
-                    if (!"PORT_BUSY".equals(err)) {
-                        targetSocksPort = p;
-                        break;
-                    }
-                }
-            }
-            MirrlyConfig.setEffectiveSocks5Port(targetSocksPort);
-            FileLog.d("MirrlyEngine SOCKS5 listening on 127.0.0.1:" + targetSocksPort);
-
-            int targetMtprotoPort = MirrlyConfig.DEFAULT_MTPROTO_PORT;
-            boolean mtprotoBusy = false;
-            String mtprotoErr = nativeStartMtproto(
-                    MirrlyConfig.LOCALHOST,
-                    targetMtprotoPort,
-                    secret,
-                    DEFAULT_DC_IP_LIST
-            );
-            if ("PORT_BUSY".equals(mtprotoErr)) {
-                mtprotoBusy = true;
-                for (int p = targetMtprotoPort + 1; p < targetMtprotoPort + 50; p++) {
-                    String err = nativeStartMtproto(MirrlyConfig.LOCALHOST, p, secret, DEFAULT_DC_IP_LIST);
-                    if (!"PORT_BUSY".equals(err)) {
-                        targetMtprotoPort = p;
-                        break;
-                    }
-                }
-            }
-            MirrlyConfig.setEffectiveMtprotoPort(targetMtprotoPort);
-            FileLog.d("MirrlyEngine MTProto listening on 127.0.0.1:" + targetMtprotoPort);
-
-            engineStarted = true;
-            notifyNetworkState();
-
-            if (socksBusy || mtprotoBusy) {
-                final int sPort = targetSocksPort;
-                final boolean sB = socksBusy;
-                final int mPort = targetMtprotoPort;
-                final boolean mB = mtprotoBusy;
-                org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+            if (onReady != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    Utilities.globalQueue.postRunnable(onReady);
+                } else {
                     try {
-                        String msg;
-                        if (sB && mB) {
-                            msg = org.telegram.messenger.LocaleController.formatString(
-                                    org.telegram.messenger.R.string.MirrlyEnginePortsBusyBoth,
-                                    sPort,
-                                    mPort
-                            );
-                        } else if (sB) {
-                            msg = org.telegram.messenger.LocaleController.formatString(
-                                    org.telegram.messenger.R.string.MirrlyEnginePortBusySocks,
-                                    MirrlyConfig.DEFAULT_SOCKS5_PORT,
-                                    sPort
-                            );
-                        } else {
-                            msg = org.telegram.messenger.LocaleController.formatString(
-                                    org.telegram.messenger.R.string.MirrlyEnginePortBusyMtproto,
-                                    MirrlyConfig.DEFAULT_MTPROTO_PORT,
-                                    mPort
-                            );
-                        }
-                        org.telegram.ui.Components.BulletinFactory.global().createSimpleBulletin(
-                                org.telegram.messenger.R.raw.chats_infotip,
-                                msg
-                        ).show();
+                        onReady.run();
                     } catch (Throwable t) {
                         FileLog.e(t);
                     }
-                }, 1000);
+                }
             }
-        } catch (Throwable t) {
-            FileLog.e("Failed to start MirrlyEngine", t);
+            return;
+        }
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            try {
+                ensureStartedInternal();
+                ensureDefaultProxyPreconfiguredInternal();
+            } finally {
+                if (onReady != null) {
+                    try {
+                        onReady.run();
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    }
+                }
+            }
+            return;
+        }
+        if (onReady != null) {
+            boolean alreadyStarted = false;
+            synchronized (pendingReadyCallbacks) {
+                if (engineStarted) {
+                    alreadyStarted = true;
+                } else {
+                    pendingReadyCallbacks.add(onReady);
+                }
+            }
+            if (alreadyStarted) {
+                Utilities.globalQueue.postRunnable(onReady);
+                return;
+            }
+        }
+        scheduleAsyncStartAndSync();
+    }
+
+    private static void drainPendingReadyCallbacks() {
+        java.util.ArrayList<Runnable> batch;
+        synchronized (pendingReadyCallbacks) {
+            if (pendingReadyCallbacks.isEmpty()) {
+                return;
+            }
+            batch = new java.util.ArrayList<>(pendingReadyCallbacks);
+            pendingReadyCallbacks.clear();
+        }
+        for (int i = 0; i < batch.size(); i++) {
+            Runnable cb = batch.get(i);
+            if (cb != null) {
+                try {
+                    cb.run();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+            }
+        }
+    }
+
+    private static void scheduleAsyncStartAndSync() {
+        if (engineStarted) {
+            drainPendingReadyCallbacks();
+            return;
+        }
+        if (!asyncStartQueued.compareAndSet(false, true)) {
+            return;
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                ensureStartedInternal();
+                ensureDefaultProxyPreconfiguredInternal();
+                if (proxyProfilesSyncedOnce) {
+                    org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                        boolean updated = syncProxyProfilesInSharedConfigInternal();
+                        if (updated) {
+                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                        }
+                    });
+                }
+            } finally {
+                asyncStartQueued.set(false);
+                drainPendingReadyCallbacks();
+            }
+        });
+    }
+
+    private static void ensureStartedInternal() {
+        synchronized (ENGINE_LOCK) {
+            MirrlyConfig.load();
+            if (!libraryLoaded) {
+                try {
+                    System.loadLibrary("mirrlyengine");
+                    libraryLoaded = true;
+                } catch (Throwable t) {
+                    FileLog.e("Failed to load libmirrlyengine.so", t);
+                    return;
+                }
+            }
+            if (engineStarted) {
+                return;
+            }
+            try {
+                nativeSetTlsEnabled(MirrlyConfig.tlsEnabled);
+                nativeSetTlsClientHelloSplit(MirrlyConfig.tlsClientHelloSplit);
+                int fpRes = nativeSetTlsFingerprintProfile("chrome124");
+                if (fpRes != 0) {
+                    FileLog.e("MirrlyEngine: nativeSetTlsFingerprintProfile failed (" + fpRes + ")");
+                }
+                try {
+                    nativeSetVerboseLogging(org.telegram.messenger.BuildVars.LOGS_ENABLED);
+                } catch (Throwable ignore) {
+                }
+                try {
+                    nativeSetFlowsealPerDcEnabled(MirrlyConfig.flowsealPerDcEnabled);
+                } catch (UnsatisfiedLinkError ignore) {
+                }
+                try {
+                    nativeSetTlsSplitAllDomainsEnabled(MirrlyConfig.tlsSplitAllDomains);
+                    nativeSetWsHttpFallbackEnabled(MirrlyConfig.wsHttpFallback);
+                    nativeSetMediaGatewayMode(MirrlyConfig.mediaGatewayMode);
+                    nativeSetSocks5SafeMediaHandshakeEnabled(MirrlyConfig.socks5SafeMediaHandshake);
+                    nativeSetMediaCdnStripeEnabled(MirrlyConfig.mediaCdnStripe);
+                } catch (UnsatisfiedLinkError ignore) {
+                }
+
+                // CRITICAL: Activate Cloudflare Anycast CDN / Worker upstream tunnel in mirrlyengine!
+                // When userDomain is empty, mirrlyengine uses the embedded Anycast CDN pool with Fast Anycast Race.
+                // This sets CFPROXY_ENABLED=true in the Rust core so SOCKS5 and MTProto bypass RKN blocking.
+                String worker = (MirrlyConfig.cfProxyEnabled && MirrlyConfig.workerDomain != null) ? MirrlyConfig.workerDomain.trim() : "";
+                nativeSetCfProxyConfig(worker, "");
+
+                String secret = MirrlyConfig.getEffectiveMtprotoSecret(generateMtprotoSecret());
+                if (nativeSetSecret(secret) != 0) {
+                    FileLog.e("MirrlyEngine: nativeSetSecret rejected secret");
+                }
+
+                int targetSocksPort = MirrlyConfig.DEFAULT_SOCKS5_PORT;
+                boolean socksBusy = false;
+                String socksErr = nativeStartSocks5(MirrlyConfig.LOCALHOST, targetSocksPort);
+                if ("PORT_BUSY".equals(socksErr)) {
+                    socksBusy = true;
+                    for (int p = targetSocksPort + 1; p < targetSocksPort + 50; p++) {
+                        String err = nativeStartSocks5(MirrlyConfig.LOCALHOST, p);
+                        if (!"PORT_BUSY".equals(err)) {
+                            targetSocksPort = p;
+                            break;
+                        }
+                    }
+                }
+                MirrlyConfig.setEffectiveSocks5Port(targetSocksPort);
+                FileLog.d("MirrlyEngine SOCKS5 listening on 127.0.0.1:" + targetSocksPort);
+
+                int targetMtprotoPort = MirrlyConfig.DEFAULT_MTPROTO_PORT;
+                boolean mtprotoBusy = false;
+                String mtprotoErr = nativeStartMtproto(
+                        MirrlyConfig.LOCALHOST,
+                        targetMtprotoPort,
+                        secret,
+                        DEFAULT_DC_IP_LIST
+                );
+                if ("PORT_BUSY".equals(mtprotoErr)) {
+                    mtprotoBusy = true;
+                    for (int p = targetMtprotoPort + 1; p < targetMtprotoPort + 50; p++) {
+                        String err = nativeStartMtproto(MirrlyConfig.LOCALHOST, p, secret, DEFAULT_DC_IP_LIST);
+                        if (!"PORT_BUSY".equals(err)) {
+                            targetMtprotoPort = p;
+                            break;
+                        }
+                    }
+                }
+                MirrlyConfig.setEffectiveMtprotoPort(targetMtprotoPort);
+                FileLog.d("MirrlyEngine MTProto listening on 127.0.0.1:" + targetMtprotoPort);
+
+                engineStarted = true;
+                notifyNetworkState();
+                if (!ApplicationLoader.isScreenOn) {
+                    notifyScreenSleep();
+                }
+
+                if (socksBusy || mtprotoBusy) {
+                    final int sPort = targetSocksPort;
+                    final boolean sB = socksBusy;
+                    final int mPort = targetMtprotoPort;
+                    final boolean mB = mtprotoBusy;
+                    org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                        try {
+                            String msg;
+                            if (sB && mB) {
+                                msg = org.telegram.messenger.LocaleController.formatString(
+                                        org.telegram.messenger.R.string.MirrlyEnginePortsBusyBoth,
+                                        sPort,
+                                        mPort
+                                );
+                            } else if (sB) {
+                                msg = org.telegram.messenger.LocaleController.formatString(
+                                        org.telegram.messenger.R.string.MirrlyEnginePortBusySocks,
+                                        MirrlyConfig.DEFAULT_SOCKS5_PORT,
+                                        sPort
+                                );
+                            } else {
+                                msg = org.telegram.messenger.LocaleController.formatString(
+                                        org.telegram.messenger.R.string.MirrlyEnginePortBusyMtproto,
+                                        MirrlyConfig.DEFAULT_MTPROTO_PORT,
+                                        mPort
+                                );
+                            }
+                            org.telegram.ui.Components.BulletinFactory.global().createSimpleBulletin(
+                                    org.telegram.messenger.R.raw.chats_infotip,
+                                    msg
+                            ).show();
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        }
+                    }, 1000);
+                }
+            } catch (Throwable t) {
+                FileLog.e("Failed to start MirrlyEngine", t);
+            }
         }
     }
 
@@ -216,138 +380,165 @@ public final class MirrlyEngineController {
         }
         SharedPreferences preferences = context.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         boolean seeded = preferences.getBoolean("mirrly_default_proxy_v1", false);
-        if (!seeded) {
-            ProxySettings socks5Settings = buildSocks5Settings();
+        boolean defaultOnV2 = preferences.getBoolean("mirrly_default_proxy_on_v2", false);
+        if (!seeded || !defaultOnV2) {
+            ProxySettings current = ProxySettings.fromSharedPreferences(preferences);
+            boolean hasExternalCustomProxy = current.isValid() && !MirrlyConfig.LOCALHOST.equals(current.getAddress());
             SharedPreferences.Editor editor = preferences.edit();
-            socks5Settings.toSharedPreferences(editor);
-            editor.putBoolean("proxy_enabled", true);
+            if (!hasExternalCustomProxy) {
+                ProxySettings socks5Settings = buildSocks5Settings();
+                socks5Settings.toSharedPreferences(editor);
+                editor.putBoolean("proxy_enabled", true);
+                ConnectionsManager.setProxySettings(true, socks5Settings);
+            } else if (!preferences.getBoolean("proxy_enabled", false)) {
+                editor.putBoolean("proxy_enabled", true);
+                ConnectionsManager.setProxySettings(true, current);
+            }
             editor.putBoolean("mirrly_default_proxy_v1", true);
+            editor.putBoolean("mirrly_default_proxy_on_v2", true);
             editor.apply();
-            ConnectionsManager.setProxySettings(true, socks5Settings);
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
             if (!engineStarted) {
-                Utilities.globalQueue.postRunnable(() -> {
-                    ensureStarted();
-                    ensureDefaultProxyPreconfiguredInternal();
-                });
+                scheduleAsyncStartAndSync();
                 return;
             }
         } else {
-            ensureStarted();
+            ensureStartedInternal();
         }
         ensureDefaultProxyPreconfiguredInternal();
     }
 
-    private static synchronized void ensureDefaultProxyPreconfiguredInternal() {
-        Context context = ApplicationLoader.applicationContext;
-        if (context == null) {
-            return;
-        }
-        SharedPreferences preferences = context.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
-        boolean seeded = preferences.getBoolean("mirrly_default_proxy_v1", false);
-        ProxySettings currentSettings = ProxySettings.fromSharedPreferences(preferences);
-        boolean isLocalProxy = MirrlyConfig.LOCALHOST.equals(currentSettings.getAddress());
-
-        if (!seeded) {
-            ProxySettings socks5Settings = buildSocks5Settings();
-            SharedPreferences.Editor editor = preferences.edit();
-            socks5Settings.toSharedPreferences(editor);
-            editor.putBoolean("proxy_enabled", true);
-            editor.putBoolean("mirrly_default_proxy_v1", true);
-            editor.apply();
-            ConnectionsManager.setProxySettings(true, socks5Settings);
-        } else if (isLocalProxy) {
-            ProxySettings updatedSettings = null;
-            if (currentSettings.getType() == ProxySettings.Type.MTPROTO) {
-                String secret = MirrlyConfig.getEffectiveMtprotoSecret("");
-                if (currentSettings.getPort() != MirrlyConfig.effectiveMtprotoPort
-                        || !secret.equals(currentSettings.getSecret())) {
-                    updatedSettings = buildMtprotoSettings(secret);
-                }
-            } else if (currentSettings.getType() == ProxySettings.Type.SOCKS5) {
-                if (currentSettings.getPort() != MirrlyConfig.effectiveSocks5Port) {
-                    updatedSettings = buildSocks5Settings();
-                }
+    private static void ensureDefaultProxyPreconfiguredInternal() {
+        synchronized (CONFIG_LOCK) {
+            Context context = ApplicationLoader.applicationContext;
+            if (context == null) {
+                return;
             }
-            if (updatedSettings != null) {
+            SharedPreferences preferences = context.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            boolean seeded = preferences.getBoolean("mirrly_default_proxy_v1", false);
+            ProxySettings currentSettings = ProxySettings.fromSharedPreferences(preferences);
+            boolean isLocalProxy = MirrlyConfig.LOCALHOST.equals(currentSettings.getAddress());
+
+            if (!seeded) {
+                ProxySettings socks5Settings = buildSocks5Settings();
                 SharedPreferences.Editor editor = preferences.edit();
-                updatedSettings.toSharedPreferences(editor);
+                socks5Settings.toSharedPreferences(editor);
+                editor.putBoolean("proxy_enabled", true);
+                editor.putBoolean("mirrly_default_proxy_v1", true);
                 editor.apply();
-                if (preferences.getBoolean("proxy_enabled", false)) {
-                    ConnectionsManager.setProxySettings(true, updatedSettings);
+                ConnectionsManager.setProxySettings(true, socks5Settings);
+            } else if (isLocalProxy) {
+                ProxySettings updatedSettings = null;
+                if (currentSettings.getType() == ProxySettings.Type.MTPROTO) {
+                    String secret = MirrlyConfig.getEffectiveMtprotoSecret("");
+                    if (currentSettings.getPort() != MirrlyConfig.effectiveMtprotoPort
+                            || !secret.equals(currentSettings.getSecret())) {
+                        updatedSettings = buildMtprotoSettings(secret);
+                    }
+                } else if (currentSettings.getType() == ProxySettings.Type.SOCKS5) {
+                    if (currentSettings.getPort() != MirrlyConfig.effectiveSocks5Port) {
+                        updatedSettings = buildSocks5Settings();
+                    }
+                }
+                if (updatedSettings != null) {
+                    SharedPreferences.Editor editor = preferences.edit();
+                    updatedSettings.toSharedPreferences(editor);
+                    editor.apply();
+                    if (preferences.getBoolean("proxy_enabled", false)) {
+                        ConnectionsManager.setProxySettings(true, updatedSettings);
+                    }
                 }
             }
         }
     }
 
-    public static synchronized void syncProxyProfilesInSharedConfig() {
-        ensureStarted();
-        String secret = MirrlyConfig.getEffectiveMtprotoSecret("");
-
-        ProxySettings socks5Settings = buildSocks5Settings();
-        ProxySettings mtprotoSettings = buildMtprotoSettings(secret);
-
-        SharedConfig.ProxyInfo existingSocks = findProxyByType(MirrlyConfig.LOCALHOST, ProxySettings.Type.SOCKS5);
-        int oldSocksPort = (existingSocks != null && existingSocks.settings != null) ? existingSocks.settings.getPort() : 0;
-        SharedConfig.ProxyInfo socks5Info = upsertLocalProxy(ProxySettings.Type.SOCKS5, socks5Settings, 0);
-
-        SharedConfig.ProxyInfo existingMtproto = findProxyByType(MirrlyConfig.LOCALHOST, ProxySettings.Type.MTPROTO);
-        int oldMtprotoPort = (existingMtproto != null && existingMtproto.settings != null) ? existingMtproto.settings.getPort() : 0;
-        String oldMtprotoSecret = (existingMtproto != null && existingMtproto.settings != null) ? existingMtproto.settings.getSecret() : "";
-        int socksIdx = SharedConfig.proxyList.indexOf(socks5Info);
-        SharedConfig.ProxyInfo mtprotoInfo = upsertLocalProxy(ProxySettings.Type.MTPROTO, mtprotoSettings, socksIdx >= 0 ? socksIdx + 1 : 0);
-
-        boolean currentUpdated = false;
-        if (SharedConfig.currentProxy == null) {
-            SharedConfig.currentProxy = socks5Info;
-            currentUpdated = true;
-        } else if (SharedConfig.currentProxy.settings != null
-                && MirrlyConfig.LOCALHOST.equals(SharedConfig.currentProxy.settings.getAddress())) {
-            if (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.SOCKS5) {
-                if (oldSocksPort != MirrlyConfig.effectiveSocks5Port || SharedConfig.currentProxy.settings.getPort() != MirrlyConfig.effectiveSocks5Port) {
-                    SharedConfig.currentProxy = socks5Info;
-                    currentUpdated = true;
-                }
-            } else if (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.MTPROTO) {
-                if (oldMtprotoPort != MirrlyConfig.effectiveMtprotoPort
-                        || !secret.equals(oldMtprotoSecret)
-                        || SharedConfig.currentProxy.settings.getPort() != MirrlyConfig.effectiveMtprotoPort
-                        || !secret.equals(SharedConfig.currentProxy.settings.getSecret())) {
-                    SharedConfig.currentProxy = mtprotoInfo;
-                    currentUpdated = true;
-                }
+    public static void syncProxyProfilesInSharedConfig() {
+        MirrlyConfig.load();
+        if (!engineStarted) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                scheduleAsyncStartAndSync();
+                return;
+            } else {
+                ensureStartedInternal();
             }
         }
+        syncProxyProfilesInSharedConfigInternal();
+    }
 
-        SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
-        int currentPort = preferences.getInt("proxy_port", 0);
-        String currentAddress = preferences.getString("proxy_ip", "");
-        String currentPrefSecret = preferences.getString("proxy_secret", "");
-        if (MirrlyConfig.LOCALHOST.equals(currentAddress) && SharedConfig.currentProxy != null && SharedConfig.currentProxy.settings != null) {
-            if (currentPort != SharedConfig.currentProxy.settings.getPort()
-                    || (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.MTPROTO
-                    && !secret.equals(currentPrefSecret))) {
-                currentUpdated = true;
+    private static boolean syncProxyProfilesInSharedConfigInternal() {
+        synchronized (CONFIG_LOCK) {
+            if (ApplicationLoader.applicationContext == null) {
+                return false;
             }
-        }
+            proxyProfilesSyncedOnce = true;
+            String secret = MirrlyConfig.getEffectiveMtprotoSecret("");
 
-        boolean listSeeded = preferences.getBoolean("mirrly_proxy_list_seeded_v1", false);
-        if (!listSeeded || currentUpdated) {
+            ProxySettings socks5Settings = buildSocks5Settings();
+            ProxySettings mtprotoSettings = buildMtprotoSettings(secret);
+
+            SharedConfig.ProxyInfo existingSocks = findProxyByType(MirrlyConfig.LOCALHOST, ProxySettings.Type.SOCKS5);
+            int oldSocksPort = (existingSocks != null && existingSocks.settings != null) ? existingSocks.settings.getPort() : 0;
+            SharedConfig.ProxyInfo socks5Info = upsertLocalProxy(ProxySettings.Type.SOCKS5, socks5Settings, 0);
+
+            SharedConfig.ProxyInfo existingMtproto = findProxyByType(MirrlyConfig.LOCALHOST, ProxySettings.Type.MTPROTO);
+            int oldMtprotoPort = (existingMtproto != null && existingMtproto.settings != null) ? existingMtproto.settings.getPort() : 0;
+            String oldMtprotoSecret = (existingMtproto != null && existingMtproto.settings != null) ? existingMtproto.settings.getSecret() : "";
+            int socksIdx = SharedConfig.proxyList.indexOf(socks5Info);
+            SharedConfig.ProxyInfo mtprotoInfo = upsertLocalProxy(ProxySettings.Type.MTPROTO, mtprotoSettings, socksIdx >= 0 ? socksIdx + 1 : 0);
+
+            boolean currentUpdated = false;
             if (SharedConfig.currentProxy == null) {
                 SharedConfig.currentProxy = socks5Info;
+                currentUpdated = true;
+            } else if (SharedConfig.currentProxy.settings != null
+                    && MirrlyConfig.LOCALHOST.equals(SharedConfig.currentProxy.settings.getAddress())) {
+                if (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.SOCKS5) {
+                    if (oldSocksPort != MirrlyConfig.effectiveSocks5Port || SharedConfig.currentProxy.settings.getPort() != MirrlyConfig.effectiveSocks5Port) {
+                        SharedConfig.currentProxy = socks5Info;
+                        currentUpdated = true;
+                    }
+                } else if (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.MTPROTO) {
+                    if (oldMtprotoPort != MirrlyConfig.effectiveMtprotoPort
+                            || !secret.equals(oldMtprotoSecret)
+                            || SharedConfig.currentProxy.settings.getPort() != MirrlyConfig.effectiveMtprotoPort
+                            || !secret.equals(SharedConfig.currentProxy.settings.getSecret())) {
+                        SharedConfig.currentProxy = mtprotoInfo;
+                        currentUpdated = true;
+                    }
+                }
             }
-            boolean shouldEnable = !listSeeded || preferences.getBoolean("proxy_enabled", true);
-            SharedPreferences.Editor editor = preferences.edit();
-            SharedConfig.currentProxy.settings.toSharedPreferences(editor);
-            editor.putBoolean("proxy_enabled", shouldEnable);
-            editor.putBoolean("mirrly_proxy_list_seeded_v1", true);
-            editor.apply();
-            if (shouldEnable) {
-                ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
+
+            SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+            int currentPort = preferences.getInt("proxy_port", 0);
+            String currentAddress = preferences.getString("proxy_ip", "");
+            String currentPrefSecret = preferences.getString("proxy_secret", "");
+            if (MirrlyConfig.LOCALHOST.equals(currentAddress) && SharedConfig.currentProxy != null && SharedConfig.currentProxy.settings != null) {
+                if (currentPort != SharedConfig.currentProxy.settings.getPort()
+                        || (SharedConfig.currentProxy.settings.getType() == ProxySettings.Type.MTPROTO
+                        && !secret.equals(currentPrefSecret))) {
+                    currentUpdated = true;
+                }
             }
+
+            boolean listSeeded = preferences.getBoolean("mirrly_proxy_list_seeded_v1", false);
+            if (!listSeeded || currentUpdated) {
+                if (SharedConfig.currentProxy == null) {
+                    SharedConfig.currentProxy = socks5Info;
+                }
+                boolean shouldEnable = !listSeeded || preferences.getBoolean("proxy_enabled", true);
+                SharedPreferences.Editor editor = preferences.edit();
+                SharedConfig.currentProxy.settings.toSharedPreferences(editor);
+                editor.putBoolean("proxy_enabled", shouldEnable);
+                editor.putBoolean("mirrly_proxy_list_seeded_v1", true);
+                editor.apply();
+                if (shouldEnable) {
+                    ConnectionsManager.setProxySettings(true, SharedConfig.currentProxy.settings);
+                }
+            }
+            SharedConfig.saveProxyList();
+            return currentUpdated || !listSeeded;
         }
-        SharedConfig.saveProxyList();
     }
 
     private static ProxySettings buildSocks5Settings() {
@@ -487,7 +678,9 @@ public final class MirrlyEngineController {
         try {
             nativeSetTlsEnabled(enabled);
             String effectiveSecret = MirrlyConfig.getEffectiveMtprotoSecret("");
-            nativeSetSecret(effectiveSecret);
+            if (nativeSetSecret(effectiveSecret) != 0) {
+                FileLog.e("MirrlyEngine: nativeSetSecret rejected secret in applyTlsEnabled");
+            }
         } catch (Throwable t) {
             FileLog.e(t);
         }
@@ -549,6 +742,63 @@ public final class MirrlyEngineController {
         }
     }
 
+    public static void applyTlsSplitAllDomains(boolean enabled) {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeSetTlsSplitAllDomainsEnabled(enabled);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void applyWsHttpFallback(boolean enabled) {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeSetWsHttpFallbackEnabled(enabled);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void applyMediaGatewayMode(int mode) {
+        if (!libraryLoaded) {
+            return;
+        }
+        int clamped = (mode >= 0 && mode <= 2) ? mode : 0;
+        try {
+            nativeSetMediaGatewayMode(clamped);
+            nativeSoftReconnect();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void applySocks5SafeMediaHandshake(boolean enabled) {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeSetSocks5SafeMediaHandshakeEnabled(enabled);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void applyMediaCdnStripe(boolean enabled) {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeSetMediaCdnStripeEnabled(enabled);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
     public static void notifyNetworkState() {
         if (!libraryLoaded || ApplicationLoader.applicationContext == null) {
             return;
@@ -592,10 +842,36 @@ public final class MirrlyEngineController {
             return;
         }
         try {
-            nativeOnScreenWake();
+            // SetScreenState(1, 0) already triggers wake notification and pool warmup on 0 -> 1 transition.
+            nativeOnScreenStateChanged(true, false);
         } catch (Throwable t) {
             FileLog.e(t);
         }
+    }
+
+    public static void notifyScreenSleep(boolean powerSave) {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeOnScreenStateChanged(false, powerSave);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void notifyScreenSleep() {
+        boolean powerSave = false;
+        try {
+            if (ApplicationLoader.applicationContext != null) {
+                android.os.PowerManager pm = (android.os.PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                    powerSave = pm.isPowerSaveMode();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        notifyScreenSleep(powerSave);
     }
 
     public static native String nativeStartSocks5(String ip, int port);
@@ -607,6 +883,8 @@ public final class MirrlyEngineController {
     public static native int nativeSetSecret(String secretHex);
     public static native long nativeOnNetworkStateChanged(boolean connected, boolean isWifi, boolean isCellular);
     public static native void nativeOnScreenWake();
+    public static native void nativeOnScreenStateChanged(boolean screenOn, boolean powerSave);
+    public static native void nativeSetVerboseLogging(boolean enabled);
     public static native void nativeSetCfProxyConfig(String domain, String secret);
     public static native void nativeSetTlsEnabled(boolean enabled);
     public static native boolean nativeIsTlsEnabled();
@@ -619,4 +897,14 @@ public final class MirrlyEngineController {
     public static native boolean nativeSetFlowsealDcDomainsJson(String json);
     public static native void nativeClearFlowsealDcDomains();
     public static native String nativeGetFlowsealDcConfigJson();
+    public static native void nativeSetTlsSplitAllDomainsEnabled(boolean enabled);
+    public static native boolean nativeIsTlsSplitAllDomainsEnabled();
+    public static native void nativeSetWsHttpFallbackEnabled(boolean enabled);
+    public static native boolean nativeIsWsHttpFallbackEnabled();
+    public static native void nativeSetMediaGatewayMode(int mode);
+    public static native int nativeGetMediaGatewayMode();
+    public static native void nativeSetSocks5SafeMediaHandshakeEnabled(boolean enabled);
+    public static native boolean nativeIsSocks5SafeMediaHandshakeEnabled();
+    public static native void nativeSetMediaCdnStripeEnabled(boolean enabled);
+    public static native boolean nativeIsMediaCdnStripeEnabled();
 }

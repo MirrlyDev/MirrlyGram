@@ -167,6 +167,7 @@ add_library(tgcalls STATIC
         tgcalls/tgcalls/MediaManager.cpp
         tgcalls/tgcalls/Message.cpp
         tgcalls/tgcalls/NetworkManager.cpp
+        tgcalls/tgcalls/Socks5SocketFactory.cpp
         tgcalls/tgcalls/SctpDataChannelProviderInterfaceImpl.cpp
         tgcalls/tgcalls/StaticThreads.cpp
         tgcalls/tgcalls/third-party/json11.cpp

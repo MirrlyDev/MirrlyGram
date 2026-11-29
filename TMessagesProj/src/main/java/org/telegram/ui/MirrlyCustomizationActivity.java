@@ -115,6 +115,7 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_ACTION_RESET_GLASS = 39;
     private static final int ID_TOGGLE_DIALOGS_GLASS_HEADER = 40;
     private static final int ID_TOGGLE_LIQUID_GLASS_EVERYWHERE = 41;
+    private static final int ID_GLASS_QUALITY_SELECTOR = 42;
 
     private boolean isApplyingLocally = false;
     private int initialBubbleRadius = 17;
@@ -253,6 +254,9 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                 LocaleController.getString(R.string.MirrlyGlassDialogsHeader),
                 MirrlyConfig.isDialogsGlassHeader()
         ));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            items.add(GlassQualityCell.Factory.of(ID_GLASS_QUALITY_SELECTOR, this));
+        }
         items.add(GlassSliderCell.Factory.of(ID_GLASS_SLIDER_BLUR, this));
         items.add(GlassSliderCell.Factory.of(ID_GLASS_SLIDER_OPACITY, this));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -650,6 +654,14 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                     ((GlassPreviewCell) child).onGlassOrThemeChanged();
                 } else if (child instanceof MonetThemeCardsCell) {
                     ((MonetThemeCardsCell) child).updateColors();
+                } else if (child instanceof GlassQualityCell) {
+                    GlassQualityCell qualityCell = (GlassQualityCell) child;
+                    if (updateEnabled) {
+                        qualityCell.updateEnabledState(true);
+                    }
+                    if (syncValues) {
+                        qualityCell.syncFromConfig();
+                    }
                 } else if (child instanceof GlassSliderCell) {
                     GlassSliderCell slider = (GlassSliderCell) child;
                     if (updateEnabled) {
@@ -671,6 +683,16 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
         if (contentView != null) {
             contentView.invalidate();
         }
+    }
+
+    private void onGlassQualityChanged(int profileIndex) {
+        if (MirrlyConfig.getGlassQualityProfile() == profileIndex) {
+            return;
+        }
+        MirrlyConfig.setGlassQualityProfile(profileIndex);
+        syncItemsWithoutNotify();
+        refreshVisibleGlassControls(true, false);
+        glassEngine.invalidate();
     }
 
     private void onThemeUpdatedSmoothly() {
@@ -1215,6 +1237,134 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                     }
                 }
                 cell.syncFromConfig();
+            }
+
+            @Override
+            public boolean equals(UItem a, UItem b) {
+                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
+            }
+
+            @Override
+            public boolean contentsEquals(UItem a, UItem b) {
+                return true;
+            }
+
+            public static UItem of(int id, MirrlyCustomizationActivity host) {
+                UItem item = UItem.ofFactory(Factory.class);
+                item.id = id;
+                item.object = new WeakReference<>(host);
+                return item;
+            }
+        }
+    }
+
+    /**
+     * 3-step Glass performance profile selector (Eco / Balanced / Maximum) wrapped in a stable UItemFactory.
+     */
+    private static class GlassQualityCell extends LinearLayout implements Theme.Colorable {
+
+        private final Theme.ResourcesProvider resourcesProvider;
+        private final TextView titleView;
+        private final SlideChooseView slideView;
+        private WeakReference<MirrlyCustomizationActivity> hostRef;
+        private boolean controlEnabled = true;
+
+        public GlassQualityCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
+            super(context);
+            this.resourcesProvider = resourcesProvider;
+            setOrientation(VERTICAL);
+
+            titleView = new TextView(context);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(TextUtils.TruncateAt.END);
+            titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+            titleView.setText(LocaleController.getString(R.string.MirrlyGlassQualityTitle));
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+            addView(titleView, LayoutHelper.createLinear(
+                    LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT,
+                    LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT,
+                    18, 10, 18, 0
+            ));
+
+            slideView = new SlideChooseView(context, resourcesProvider);
+            MirrlyUiKit.attachDisallowInterceptTouch(slideView);
+            slideView.setCallback(new SlideChooseView.Callback() {
+                @Override
+                public void onOptionSelected(int index) {
+                    if (!controlEnabled) {
+                        syncFromConfig();
+                        return;
+                    }
+                    MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
+                    if (host != null) {
+                        host.onGlassQualityChanged(index);
+                    }
+                }
+            });
+            addView(slideView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, -2, 0, 2));
+            syncFromConfig();
+            updateEnabledState(false);
+        }
+
+        public void setHost(MirrlyCustomizationActivity host) {
+            this.hostRef = new WeakReference<>(host);
+        }
+
+        public void syncFromConfig() {
+            titleView.setText(LocaleController.getString(R.string.MirrlyGlassQualityTitle));
+            String[] labels = new String[]{
+                    LocaleController.getString(R.string.MirrlyGlassQualityEco),
+                    LocaleController.getString(R.string.MirrlyGlassQualityBalanced),
+                    LocaleController.getString(R.string.MirrlyGlassQualityMax)
+            };
+            slideView.setOptions(MirrlyConfig.getGlassQualityProfile(), labels);
+        }
+
+        public void updateEnabledState(boolean animated) {
+            boolean enabled = MirrlyConfig.isGlassBlurEnabled();
+            controlEnabled = enabled;
+            slideView.setEnabled(enabled);
+            float targetAlpha = enabled ? 1.0f : 0.42f;
+            if (animated && SharedConfig.animationsEnabled()) {
+                animate().alpha(targetAlpha).setDuration(200).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start();
+            } else {
+                animate().cancel();
+                setAlpha(targetAlpha);
+            }
+        }
+
+        @Override
+        public void updateColors() {
+            if (titleView != null) {
+                titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
+            }
+            if (slideView != null) {
+                slideView.invalidate();
+            }
+        }
+
+        public static class Factory extends UItem.UItemFactory<GlassQualityCell> {
+            static {
+                setup(new Factory());
+            }
+
+            @Override
+            public GlassQualityCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+                return new GlassQualityCell(context, resourcesProvider);
+            }
+
+            @Override
+            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+                GlassQualityCell cell = (GlassQualityCell) view;
+                if (item.object instanceof WeakReference) {
+                    Object ref = ((WeakReference<?>) item.object).get();
+                    if (ref instanceof MirrlyCustomizationActivity) {
+                        cell.setHost((MirrlyCustomizationActivity) ref);
+                    }
+                }
+                cell.syncFromConfig();
+                cell.updateEnabledState(false);
             }
 
             @Override
@@ -2218,7 +2368,7 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                     BlurredBackgroundDrawable chipDrawable
             ) {
                 captureCanvas.setRootView(root);
-                captureCanvas.setAllowDownsample(false);
+                captureCanvas.setAllowDownsample(true);
                 captureCanvas.setOffset(0, 0);
                 captureCanvas.setCapture((canvas, pos) -> sceneView.draw(canvas));
                 if (GlassEngine.getCurrentGlassSettings().isBlurEnabled) {

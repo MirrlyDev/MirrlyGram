@@ -226,6 +226,7 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
     public static final float SHARE_BUTTON_OFFSET = 46;
     private final static long IMAGE_LIVE_TIME = 10_000;
     private final ImageView optionsIconView;
+    private final ImageView ghostIconView;
     private final ImageView pipIconView;
     private final FrameLayout muteIconContainer;
     private final RLottieImageView muteIconView;
@@ -1331,12 +1332,30 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
         optionsIconView.setContentDescription(getString(R.string.AccDescrMoreOptions));
         storyContainer.addView(optionsIconView, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 2, 15, 2, 0));
 
+        ghostIconView = new ImageView(context);
+        ghostIconView.setImageResource(R.drawable.msg_stories_stealth);
+        ghostIconView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        ghostIconView.setBackground(Theme.createSelectorDrawable(Color.WHITE));
+        ghostIconView.setContentDescription(LocaleController.getString(R.string.MirrlyGhostSectionStories));
+        storyContainer.addView(ghostIconView, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 2, 15, 2 + 40, 0));
+        ghostIconView.setOnClickListener(v -> {
+            try {
+                AndroidUtilities.vibrateCursor(v);
+            } catch (Exception ignore) {}
+            boolean nextBlocked = org.telegram.messenger.mirrly.MirrlyGhostController.toggleStoryStealth(currentAccount);
+            updateGhostIcon();
+            int resId = nextBlocked ? R.string.MirrlyGhostStoryStealthOn : R.string.MirrlyGhostStoryStealthOff;
+            BulletinFactory.of(storyContainer, resourcesProvider)
+                    .createSimpleBulletin(R.drawable.msg_stories_stealth, LocaleController.getString(resId))
+                    .show();
+        });
+
         pipIconView = new ImageView(context);
         pipIconView.setImageDrawable(sharedResources.pipDrawable);
         pipIconView.setPadding(dp(8), dp(8), dp(8), dp(8));
         pipIconView.setBackground(Theme.createSelectorDrawable(Color.WHITE));
         pipIconView.setContentDescription(getString(R.string.AccDescrPipMode));
-        storyContainer.addView(pipIconView, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 2, 15, 2 + 40, 0));
+        storyContainer.addView(pipIconView, LayoutHelper.createFrame(40, 40, Gravity.RIGHT | Gravity.TOP, 2, 15, 2 + 80, 0));
         pipIconView.setOnClickListener(v -> {
             if (storyViewer != null) {
                 storyViewer.switchToPip();
@@ -2408,6 +2427,7 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
 
         muteIconContainer.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
         optionsIconView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
+        ghostIconView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
         pipIconView.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
         shareButton.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
         likeButtonContainer.setBackground(Theme.createSimpleSelectorRoundRectDrawable(dp(20), Color.TRANSPARENT, ColorUtils.setAlphaComponent(Color.WHITE, 100)));
@@ -5664,8 +5684,26 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
         if (optionsIconView != null) {
             optionsIconView.setVisibility(isBotsPreview() && !isEditBotsPreview() && (currentStory == null || !currentStory.isVideo) ? View.GONE : View.VISIBLE);
         }
+        if (ghostIconView != null) {
+            ghostIconView.setVisibility(isSelf ? View.GONE : View.VISIBLE);
+            updateGhostIcon();
+        }
         if (pipIconView != null) {
             pipIconView.setVisibility(currentStory.isLive && !privacyButton.draw ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void updateGhostIcon() {
+        if (ghostIconView == null) {
+            return;
+        }
+        boolean blocked = org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(currentAccount);
+        if (blocked) {
+            ghostIconView.setColorFilter(new PorterDuffColorFilter(0xFF2EA6FF, PorterDuff.Mode.SRC_IN));
+            ghostIconView.setAlpha(1.0f);
+        } else {
+            ghostIconView.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
+            ghostIconView.setAlpha(0.35f);
         }
     }
 
@@ -7403,6 +7441,12 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
 //        if (closeFriendsBadge.getVisibility() == View.VISIBLE) {
 //            headerRightMargin += dp(40);
 //        }
+        if (ghostIconView != null && ghostIconView.getVisibility() == View.VISIBLE) {
+            headerRightMargin += dp(40);
+        }
+        if (pipIconView != null && pipIconView.getVisibility() == View.VISIBLE) {
+            headerRightMargin += dp(40);
+        }
         if (privacyButton.getVisibility() == View.VISIBLE) {
             headerRightMargin += dp(60);
         }
@@ -7611,7 +7655,7 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
             if (child == null || child == liveCommentsShadowView) {
                 continue;
             }
-            if (child == headerView || child == optionsIconView || child == pipIconView || child == muteIconContainer || child == selfView || child == storyCaptionView || child == privacyButton) {
+            if (child == headerView || child == optionsIconView || child == ghostIconView || child == pipIconView || child == muteIconContainer || child == selfView || child == storyCaptionView || child == privacyButton) {
                 float alpha = 1f;
                 if (child == muteIconContainer) {
                     alpha = muteIconViewAlpha;
@@ -8369,6 +8413,10 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
             headerView.setAlpha(1f - outT);
             optionsIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
             optionsIconView.setAlpha(1f - outT);
+            if (ghostIconView != null) {
+                ghostIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
+                ghostIconView.setAlpha(1f - outT);
+            }
             pipIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
             pipIconView.setAlpha(1f - outT);
             muteIconContainer.setTranslationY(-AndroidUtilities.dp(8) * outT);
@@ -8407,6 +8455,10 @@ public class PeerStoriesView extends SizeNotifierFrameLayout implements Notifica
                 headerView.setAlpha(1f - outT);
                 optionsIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
                 optionsIconView.setAlpha(1f - outT);
+                if (ghostIconView != null) {
+                    ghostIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
+                    ghostIconView.setAlpha(1f - outT);
+                }
                 pipIconView.setTranslationY(-AndroidUtilities.dp(8) * outT);
                 pipIconView.setAlpha(1f - outT);
                 muteIconContainer.setTranslationY(-AndroidUtilities.dp(8) * outT);

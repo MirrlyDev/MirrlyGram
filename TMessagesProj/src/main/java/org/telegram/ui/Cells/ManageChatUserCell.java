@@ -328,12 +328,16 @@ public class ManageChatUserCell extends FrameLayout implements Theme.Colorable {
                     if (subtitleUsername && !TextUtils.isEmpty(username)) {
                         statusTextView.setText(username);
                         statusTextView.setTextColor(statusColor);
-                    } else if (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id)) {
-                        statusTextView.setTextColor(statusOnlineColor);
-                        statusTextView.setText(LocaleController.getString(R.string.Online));
                     } else {
-                        statusTextView.setTextColor(statusColor);
-                        statusTextView.setText(LocaleController.formatUserStatus(currentAccount, currentUser));
+                        boolean isGhostSelf = currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId()
+                                && org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount);
+                        if (!isGhostSelf && (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id))) {
+                            statusTextView.setTextColor(statusOnlineColor);
+                            statusTextView.setText(LocaleController.getString(R.string.Online));
+                        } else {
+                            statusTextView.setTextColor(statusColor);
+                            statusTextView.setText(LocaleController.formatUserStatus(currentAccount, currentUser));
+                        }
                     }
                 }
             }

@@ -2,6 +2,7 @@ apply plugin: 'com.android.application'
 apply plugin: 'org.telegram.build-app-plugin'
 
 repositories {
+    maven { url = uri("$rootDir/Tools/maven") }
     mavenCentral()
     google()
 }

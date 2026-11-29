@@ -90,7 +90,7 @@ If you need a standalone local gateway for other Telegram clients or a system-wi
   * `Balancer`, `Recovery`, `Happy Eyeballs` (RFC 8305), `DoH` resolver, `Network Generation Guard`, and `TrafficGuard` inside the Rust core.
   * Automatic fallback port selection on port conflict, socket reset on network switch or screen wake, and manual `Reconnect Sockets` action.
 * **Edit History & Local Notes**:
-  * **Message Edit History (`MirrlyVaultStorage`)**: saves up to `20` previous revisions of edited messages locally on the device, viewable from the message context menu.
+  * **Message Edit History (`MirrlyVaultStorage`)**: optional (disabled by default) local storage of up to `20` previous revisions of edited messages on the device (excluding secret chats and self-destructing content), viewable from the message context menu.
   * **Local Notes Chat (`MirrlyNotesChatActivity`)**: standalone notes, chat-bound notes, and message-bound notes with a `mirrly_note_badge` indicator inside chat bubbles, offline media attachments, search, filters, pinning, spoilers, multi-select, editing, and forwarding back to chats.
 * **Maps, Notifications, Media & UI**:
   * **Yandex Maps (`YandexMapsProvider`)**: location viewing and sharing via Yandex MapKit `4.19.0-lite` (Android `8.0+`) with route handoff to Yandex Maps.
@@ -125,7 +125,7 @@ Telegram's `tgnet` networking layer connects to a local `127.0.0.1` socket serve
 * **Live Diagnostics**: the diagnostics sheet displays the active mode and local endpoint, engine uptime, active/total connection counts, WebSocket/reset error counts, session TX/RX traffic, and one-tap report copying.
 
 ### Local Vault (`MirrlyVaultStorage`) & Notes Chat (`MirrlyNotesChatActivity`)
-* **Edit History**: stores up to `20` previous text revisions per edited message locally on the device. History capture and clearing are controlled in `Storage and Notes`.
+* **Edit History**: disabled by default; when enabled, stores up to `20` previous text revisions per edited message locally on the device (excluding secret chats and self-destructing content). History capture and clearing are controlled in `Storage and Notes`.
 * **Message, Chat & Standalone Notes**: attach notes to individual messages, whole chats, or write standalone entries inside the Local Notes chat. Messages with attached notes show a `mirrly_note_badge` icon inside the bubble.
 * **Offline Media Notes**: supports photos, videos, round video messages, voice messages, audio files, documents, stickers, GIFs, locations, contacts, polls, and formatted text.
 * **Search & Organization**: full-text search with match counters, filter chips (`All`, `Messages`, `Notes`, `Media`, `Files`, `Voice`, `Spoiler`), top pinned note banner, spoiler masking, multi-select actions, editing, and forwarding notes to Telegram chats.
@@ -214,7 +214,7 @@ Core `MirrlyConfig` and `MirrlyVaultStorage` preferences stored locally on the d
 | `tlsClientHelloSplit` | `true` | `ClientHello` fragmentation when TLS is enabled (`chrome124`) |
 | `cfProxyEnabled` | `true` | Routing through the embedded Cloudflare Anycast CDN pool |
 | `workerDomain` | `""` | Custom Cloudflare Worker WSS domain (optional) |
-| `saveEditHistory` | `true` | Stores up to `20` local revisions per edited message |
+| `saveEditHistory` | `false` | Stores up to `20` local revisions per edited message (excludes secret chats and self-destructing content) |
 | `confirmMediaSend` | `false` | Confirmation dialog before sending stickers |
 | `roundVideoBackCamera` | `false` | Defaults to rear camera when recording round video messages |
 | `mapProvider` | `1` (Yandex) | Built-in Yandex Maps provider (`Android 8.0+`) |
@@ -238,36 +238,17 @@ MirrlyGram V2/
 │       │   └── ui/                # MirrlyGramSettingsActivity, MirrlyNetworkSettingsActivity,
 │       │                          # MirrlyVaultSettingsActivity, MirrlyChatsSettingsActivity,
 │       │                          # MirrlyNotesChatActivity, MirrlyAboutActivity, MirrlyUiKit, MirrlyVaultSheets
-│       ├── jniLibs/               # Prebuilt libmirrlyengine.so (arm64-v8a, armeabi-v7a)
+│       ├── jniLibs/               # Prebuilt native libraries: libmirrlyengine.so (arm64-v8a, armeabi-v7a) and libetgadblock.so
 │       └── res/                   # Resources and localizations (values, values-ru, values-fa)
 ├── TMessagesProj_App/             # Release APK application module (afat / bundleAfat)
 ├── TMessagesProj_Modules/media/   # Media3 modules (ExoPlayer & FFmpeg decoder)
-├── mirrlyengine/                  # Native Rust proxy engine (Tokio runtime)
-│   ├── src/
-│   │   ├── balancer.rs            # Per-DC and network-generation domain scoring
-│   │   ├── bridge.rs              # Runtime lifecycle and management
-│   │   ├── budget.rs              # Dial budget control & DoH deduplication
-│   │   ├── cfproxy.rs             # Cloudflare Anycast CDN, DoH & Happy Eyeballs (RFC 8305)
-│   │   ├── config.rs              # Engine configuration structures
-│   │   ├── crypto.rs              # Cryptographic primitives and secrets
-│   │   ├── faketls.rs             # FakeTLS masquerading and framing
-│   │   ├── generation_guard.rs    # Network generation race guard
-│   │   ├── lib.rs                 # JNI bindings (libmirrlyengine.so)
-│   │   ├── network_profile.rs     # Network profiles and socket tuning
-│   │   ├── node_independence.rs   # Node and route isolation
-│   │   ├── proxy.rs               # MTProto gateway and connection pool
-│   │   ├── recovery.rs            # Connection recovery and flow draining
-│   │   ├── socks5.rs              # SOCKS5 server (127.0.0.1:10889)
-│   │   ├── tls_observability.rs   # TLS handshake counters and observability
-│   │   ├── traffic_guard.rs       # Traffic accounting and guardrails
-│   │   └── ws.rs                  # WebSocket transport and TLS fragmentation
-│   ├── tests/                     # Rust core integration tests
-│   └── Cargo.toml
 ├── Tools/                         # Build & cache cleanup utilities (clean_mirrlygram.ps1)
 ├── docs/assets/                   # Project logo (logo.png)
 ├── buildSrc/ & gradle/            # Gradle Wrapper (8.13) and Telegram build plugins
 └── build.gradle                   # Build config and automatic copy to release/
 ```
+
+> The native Rust proxy engine `mirrlyengine` (Tokio runtime, `SOCKS5` on `127.0.0.1:10889`, `MTProto` on `127.0.0.1:1444`, `Cloudflare Anycast CDN`, `FakeTLS`, `WebSocket` transport) is maintained in a standalone crate and linked into `TMessagesProj/src/main/jniLibs/` as prebuilt `libmirrlyengine.so` binaries.
 
 ### Build Requirements
 
@@ -339,8 +320,26 @@ MirrlyGram V2/
 
 ## 12. Security, Privacy & License
 
-* **On-Device Storage**: message edit history, local notes, and offline media attachments in `MirrlyVaultStorage` stay exclusively on the device and are never uploaded to external servers.
-* **No Tracking**: Mirrlygram includes no ad SDKs or telemetry.
+### Local Storage Protection (`MirrlyVaultStorage`)
+
+* **`AndroidKeyStore` Encryption (`AES-256-GCM`)**: message edit history and local notes are stored outside `SharedPreferences` in per-account binary files `files/mirrly_vault/a<account>/vault_v1.enc`, encrypted via `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit key, randomized IV per write, AAD bound to `MirrlyVault:1:<account>`, atomic `.tmp` + `fsync` + rename writes, and zero plaintext JSON fallback). On upgrade, legacy `mirrly_vault_store` entries are migrated once into encrypted storage and the unencrypted `SharedPreferences` file is deleted.
+* **Account Isolation**: each account uses an isolated `MirrlyVaultStorage` instance, a separate media folder `files/mirrly_vault/a<account>/media/`, and `owner_user_id` ownership verification that wipes stale storage if the logged-in user ID changes.
+* **Automatic Deletion & Logout Cleanup**: deleting messages, expiring ephemeral content, deleting dialogs, or resetting channels in `MessagesStorage` removes bound edit history, notes, and unreferenced offline media. Logging out (`MessagesController.performLogout`) invokes `MirrlyVaultStorage.wipeAccount(currentAccount)`.
+* **Edit History Safeguards**: automatic edit history capture (`saveEditHistory`) defaults to `false`, and secret chats plus self-destructing messages (`ttl > 0`, `ttl_period > 0`) are excluded.
+
+### Third-Party Network Infrastructure & Connection Security
+
+Mirrlygram includes no ad SDKs and no Mirrly analytics or telemetry servers. All third-party network components used by the client, along with transmitted data, endpoints, and security checks, are documented below:
+
+| Component | Activation | Transmitted Data | Network Addresses & Endpoints | Security & Certificate Verification |
+| :--- | :--- | :--- | :--- | :--- |
+| **Yandex MapKit** (`com.yandex.android:maps.mobile:4.19.0-lite`, `YandexMapsProvider`) | Lazily initialized (Android 8.0+) only when maps or location picker/viewer are opened | Build SDK key (`BuildConfig.YANDEX_MAPKIT_API_KEY`), map viewport coordinates for tiles; device coordinates only with OS location permission; `rtext` route parameters when launching external navigation | Yandex MapKit service endpoints (official SDK); external directions `yandexmaps://maps.yandex.ru/?rtext=...` or `https://yandex.ru/maps/?rtext=...` | Official Yandex MapKit HTTPS transport validated against Android system CAs; browser fallback enforces `https://` |
+| **Embedded Proxy Engine** (`mirrlyengine` / `libmirrlyengine.so`) | Active when built-in proxy mode is enabled (local loopback `SOCKS5` `127.0.0.1:10889` scan `10889..10938`, `MTProto` `127.0.0.1:1444` scan `1444..1493`) | Encrypted `tgnet` MTProto traffic only. When Cloudflare CDN/Worker WebSocket relay is active with outer TLS enabled, standard TLS SNI and HTTP Upgrade headers are sent (plus `?dst=<dc_ipv4>` on custom Worker `/apiws`) | Telegram WebSocket edge hosts (`kws1..kws5.web.telegram.org`), Cloudflare Anycast CDN pool or user-supplied `workerDomain`, system DNS (`lookup_host`) + embedded Cloudflare Anycast fallback IPs (IPv4 `162.159.192.1`, `104.16.249.249`, `172.67.74.152`, `188.114.97.1`, `104.21.234.180`, `188.114.96.1`, etc.; IPv6 `2606:4700:4700::1111`, `2606:4700:4700::1001`, etc.) | Outer TLS 1.2/1.3 via `rustls` (`ring`) enforcing strict X.509 chain validation against `webpki_roots::TLS_SERVER_ROOTS` and SNI hostname checks; Anycast IP substitution is restricted to verified Cloudflare domains (`is_cloudflare_domain`); `workerDomain` strips schemes/paths/control chars (`sanitizeWorkerDomain`). Optional FakeTLS (`dd`/`ee` with outer TLS off) uses Telegram `Obfuscated2` |
+| **Remote Proxy Domains List** (`cfproxy.rs` in `mirrlyengine`) | Only when outer TLS (`tlsEnabled`) is enabled and the local `cfproxy-domains.txt` cache has expired | Standard HTTP `GET` (`Host`, generic `User-Agent: Mozilla/5.0 tg-ws-proxy-android`, `Accept-Encoding: identity`, `Connection: close`). **Zero Telegram account IDs, phone numbers, session tokens, or chat payloads are sent** | `https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt` | `fetch_https_text` enforces `https` scheme, TLS via `tokio_rustls` + `webpki_roots::TLS_SERVER_ROOTS` + hostname verification, accepts HTTP `200` only (no insecure redirects), caps response size at `256 KiB`, normalizes and deduplicates lines before merging |
+| **Optional Translation & STT** (`MirrlyTranslatorEngine`, `MirrlySttEngine`) | Only on explicit user action (local Vosk/Whisper STT runs completely offline) | Selected message text and language codes, or decoded voice/video-note audio for cloud STT, plus optional user-provided BYOK key | `translate.googleapis.com`, `clients5.google.com`, `lingva.ml`, `lingva.garudalinux.org`, `lingva.lunar.icu`, `api.mymemory.translated.net`; optional BYOK: `api-free.deepl.com`, `api.deepl.com`, `translate.api.cloud.yandex.net`, `generativelanguage.googleapis.com`, `api.groq.com`, or self-hosted endpoint | `isSafeEndpointUrl` enforces `https://` for all remote hosts (`http://` allowed only for loopback/site-local hosts) with Android platform TLS verification |
+
+### Build Verification & License
+
 * **Build Verification**: every GitHub release lists `SHA-256` checksums for all APKs alongside the official release signing certificate digest (`00:32:69:CB:70:12:DF:37:61:E7:D3:92:79:5C:C3:55:02:43:39:A4:B2:1B:3F:B5:75:A4:C9:2B:CC:DD:25:16`).
 * **License**: distributed under [GNU General Public License v3 (GNU GPLv3)](LICENSE) (upstream [Telegram for Android](https://github.com/DrKLO/Telegram) under [GNU GPLv2+](https://github.com/DrKLO/Telegram/blob/master/LICENSE), embedded `mirrlyengine` core under GNU GPLv3).
 

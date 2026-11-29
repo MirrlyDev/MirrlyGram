@@ -4192,7 +4192,10 @@ public class ChannelAdminLogActivity extends BaseFragment implements Notificatio
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
 
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(contentView::drawList, contentView.getWidth(), contentView.getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     private final RectF tmpViewRectF = new RectF();

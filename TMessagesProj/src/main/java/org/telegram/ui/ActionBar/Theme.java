@@ -7926,6 +7926,10 @@ public class Theme {
         PremiumGradient.getInstance().checkIconColors();
     }
 
+    public static int getDividerColor(ResourcesProvider provider) {
+        return getColor(key_divider, provider);
+    }
+
     public static void createCommonDialogResources(Context context) {
         if (dialogs_countTextPaint == null) {
             dialogs_countTextPaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);

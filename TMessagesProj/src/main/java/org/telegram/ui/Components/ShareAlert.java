@@ -2596,6 +2596,22 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         });
     }
 
+    protected boolean sendFileWithCaption() {
+        return false;
+    }
+
+    protected boolean sendFileCommentSeparately() {
+        return false;
+    }
+
+    protected boolean sendFileAsHighQualityPhoto() {
+        return false;
+    }
+
+    protected boolean sendFileAsPhoto() {
+        return false;
+    }
+
     protected void onSend(LongSparseArray<TLRPC.Dialog> dids, int count, TLRPC.TL_forumTopic topic, boolean showToast) {
 
     }
@@ -3992,7 +4008,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
 
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(iBlur3Capture, containerView.getWidth(), containerView.getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     @Override

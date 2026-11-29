@@ -442,7 +442,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.messagePlayingPlayStateChanged);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.messagePlayingProgressDidChanged);
 
-        MirrlyVaultStorage.cleanupOrphanedMediaFiles();
+        MirrlyVaultStorage.getInstance(currentAccount).cleanupOrphanedMediaFiles();
         if (notesAdaptiveTickPosted && contentView != null) {
             contentView.removeCallbacks(notesAdaptiveTickRunnable);
         }
@@ -1104,7 +1104,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         pinnedNoteUnpinBtn.setBackground(Theme.createSelectorDrawable(Theme.getColor(Theme.key_listSelector, resourceProvider), 1));
         pinnedNoteUnpinBtn.setOnClickListener(v -> {
             if (currentPinnedNote != null) {
-                MirrlyVaultStorage.toggleNotePinned(currentPinnedNote.id);
+                MirrlyVaultStorage.getInstance(currentAccount).toggleNotePinned(currentPinnedNote.id);
                 updatePinnedNoteBar(true);
                 BulletinFactory.of(this).createSimpleBulletin(R.raw.info, getString(R.string.MirrlyNotesUnpinnedToast)).show();
             }
@@ -2174,7 +2174,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 cancelEditMode();
                 return;
             }
-            MirrlyVaultStorage.updateNoteById(target.id, str, entitiesB64, target.spoiler);
+            MirrlyVaultStorage.getInstance(currentAccount).updateNoteById(target.id, str, entitiesB64, target.spoiler);
             cancelEditMode();
             reloadNotes(true);
             BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_save_to_gallery, getString(R.string.MirrlyNotesUpdatedToast)).show();
@@ -2183,7 +2183,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (TextUtils.isEmpty(str)) {
             return;
         }
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 str,
                 entitiesB64,
                 false,
@@ -2206,7 +2206,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (audio == null || TextUtils.isEmpty(path)) {
             return;
         }
-        String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(path, null, "voice", "ogg");
+        String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(path, null, "voice", "ogg");
         if (TextUtils.isEmpty(savedPath)) {
             return;
         }
@@ -2222,7 +2222,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         media.flags |= 1;
         media.document = audio;
         String b64 = MirrlyVaultStorage.encodeMedia(media);
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 "",
                 "",
                 false,
@@ -2242,12 +2242,12 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
     }
 
     private void saveLocalRoundVideoNote(MediaController.PhotoEntry entry, @Nullable VideoEditedInfo editedInfo) {
-        String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(entry.path, null, "round", "mp4");
+        String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(entry.path, null, "round", "mp4");
         if (TextUtils.isEmpty(savedPath)) {
             return;
         }
         Bitmap thumbBmp = SendMessagesHelper.createVideoThumbnail(savedPath, MediaStore.Video.Thumbnails.MINI_KIND);
-        String thumbPath = MirrlyVaultStorage.saveBitmapToNotesThumb(thumbBmp, "round");
+        String thumbPath = MirrlyVaultStorage.getInstance(currentAccount).saveBitmapToNotesThumb(thumbBmp, "round");
 
         int w = editedInfo != null && editedInfo.resultWidth > 0 ? editedInfo.resultWidth : 384;
         int h = editedInfo != null && editedInfo.resultHeight > 0 ? editedInfo.resultHeight : 384;
@@ -2270,7 +2270,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         media.flags |= 1;
         media.document = doc;
 
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 "",
                 "",
                 false,
@@ -2296,7 +2296,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         TLRPC.TL_messageMediaDocument media = new TLRPC.TL_messageMediaDocument();
         media.flags |= 1;
         media.document = sticker;
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 "",
                 "",
                 false,
@@ -2336,7 +2336,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         media.document = doc;
         String caption = entry != null && entry.caption != null ? entry.caption.toString() : "";
         String entitiesB64 = entry != null ? MirrlyVaultStorage.encodeEntities(entry.entities) : "";
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 caption,
                 entitiesB64,
                 false,
@@ -2375,7 +2375,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 if (dot >= 0 && dot < name.length() - 1) {
                     ext = name.substring(dot + 1);
                 }
-                String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(info.path, info.uri, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
+                String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(info.path, info.uri, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
                 if (!TextUtils.isEmpty(savedPath)) {
                     saveCopiedDocumentNote(savedPath, name, resolveMimeFromExt(ext), caption, entitiesB64, info.hasMediaSpoilers, groupedId);
                 }
@@ -2383,12 +2383,12 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             }
 
             if (info.isVideo) {
-                String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(info.path, info.uri, "video", "mp4");
+                String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(info.path, info.uri, "video", "mp4");
                 if (TextUtils.isEmpty(savedPath)) {
                     continue;
                 }
                 Bitmap thumbBmp = SendMessagesHelper.createVideoThumbnail(savedPath, MediaStore.Video.Thumbnails.MINI_KIND);
-                String thumbPath = MirrlyVaultStorage.saveBitmapToNotesThumb(thumbBmp, "video");
+                String thumbPath = MirrlyVaultStorage.getInstance(currentAccount).saveBitmapToNotesThumb(thumbBmp, "video");
 
                 int[] meta = readVideoMetadata(savedPath, info.videoEditedInfo);
                 int w = meta[0];
@@ -2415,7 +2415,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 media.document = doc;
                 media.spoiler = info.hasMediaSpoilers;
 
-                MirrlyVaultStorage.createRichStandaloneNote(
+                MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                         caption,
                         entitiesB64,
                         info.hasMediaSpoilers,
@@ -2432,7 +2432,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                         groupedId
                 );
             } else {
-                String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(info.path, info.uri, "photo", "jpg");
+                String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(info.path, info.uri, "photo", "jpg");
                 if (TextUtils.isEmpty(savedPath)) {
                     continue;
                 }
@@ -2446,7 +2446,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 media.photo = tlPhoto;
                 media.spoiler = info.hasMediaSpoilers;
 
-                MirrlyVaultStorage.createRichStandaloneNote(
+                MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                         caption,
                         entitiesB64,
                         info.hasMediaSpoilers,
@@ -2484,7 +2484,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             if (dot >= 0 && dot < origName.length() - 1) {
                 ext = origName.substring(dot + 1).toLowerCase(Locale.ROOT);
             }
-            String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(src, null, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
+            String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(src, null, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
             if (TextUtils.isEmpty(savedPath)) {
                 continue;
             }
@@ -2506,7 +2506,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 ext = origName.substring(dot + 1);
             }
         }
-        String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(null, uri, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
+        String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(null, uri, "doc", TextUtils.isEmpty(ext) ? "dat" : ext);
         if (TextUtils.isEmpty(savedPath)) {
             return;
         }
@@ -2537,7 +2537,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         media.flags |= 1;
         media.document = doc;
 
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 caption,
                 entitiesB64,
                 spoiler,
@@ -2575,7 +2575,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             if (TextUtils.isEmpty(srcPath)) {
                 continue;
             }
-            String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(srcPath, null, "audio", "mp3");
+            String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(srcPath, null, "audio", "mp3");
             if (TextUtils.isEmpty(savedPath)) {
                 continue;
             }
@@ -2594,7 +2594,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             media.flags |= 1;
             media.document = doc;
 
-            MirrlyVaultStorage.createRichStandaloneNote(
+            MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                     i == 0 ? cap : "",
                     "",
                     false,
@@ -2621,7 +2621,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         String mime = mimeType != null ? mimeType.toLowerCase(Locale.ROOT) : "";
         if (mime.contains("gif") || SendMessagesHelper.shouldSendWebPAsSticker(null, uri)) {
             String ext = mime.contains("webp") ? "webp" : "gif";
-            String savedPath = MirrlyVaultStorage.copyFileToNotesMedia(null, uri, "gif", ext);
+            String savedPath = MirrlyVaultStorage.getInstance(currentAccount).copyFileToNotesMedia(null, uri, "gif", ext);
             if (TextUtils.isEmpty(savedPath)) {
                 return;
             }
@@ -2639,7 +2639,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             TLRPC.TL_messageMediaDocument media = new TLRPC.TL_messageMediaDocument();
             media.flags |= 1;
             media.document = doc;
-            MirrlyVaultStorage.createRichStandaloneNote(
+            MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                     "", "", false, MirrlyVaultStorage.MEDIA_GIF,
                     savedPath, "", MirrlyVaultStorage.encodeMedia(media),
                     new File(savedPath).getName(), doc.mime_type, 0, (int) doc.size, dims[0], dims[1], 0L
@@ -2658,7 +2658,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (location == null) {
             return;
         }
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 "",
                 "",
                 false,
@@ -2687,7 +2687,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         media.last_name = user.last_name != null ? user.last_name : "";
         media.user_id = user.id;
         media.vcard = "";
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 caption != null ? caption : "",
                 "",
                 false,
@@ -2723,7 +2723,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 }
             }
         }
-        MirrlyVaultStorage.createRichStandaloneNote(
+        MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                 caption != null ? caption.toString() : "",
                 "",
                 false,
@@ -2823,7 +2823,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
     }
 
     private void reloadNotes(boolean animated) {
-        List<MirrlyVaultStorage.DossierNote> rawNotes = MirrlyVaultStorage.searchNotes(searchQuery, activeFilter);
+        List<MirrlyVaultStorage.DossierNote> rawNotes = MirrlyVaultStorage.getInstance(currentAccount).searchNotes(searchQuery, activeFilter);
         items.clear();
         long selfId = UserConfig.getInstance(currentAccount).getClientUserId();
         Calendar cal = Calendar.getInstance();
@@ -2953,11 +2953,11 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             replyMsg.date = note.createdAt;
             replyMsg.media = new TLRPC.TL_messageMediaEmpty();
             replyMsg.message = resolveReplyPreviewBody(note);
-            replyObj = new MessageObject(currentAccount, replyMsg, false, false);
+            replyObj = new MessageObject(currentAccount, replyMsg, true, false);
             customReplyTitle = resolveReplyHeaderTitle(note);
         }
 
-        MessageObject messageObject = new MessageObject(currentAccount, msg, false, false);
+        MessageObject messageObject = new MessageObject(currentAccount, msg, true, false);
         messageObject.suppressMirrlyNoteBadge = true;
         if (replyObj != null) {
             messageObject.replyMessageObject = replyObj;
@@ -3073,7 +3073,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (avatarContainer == null) {
             return;
         }
-        int total = MirrlyVaultStorage.getNotesCount();
+        int total = MirrlyVaultStorage.getInstance(currentAccount).getNotesCount();
         if (total == 0) {
             avatarContainer.setSubtitle(getString(R.string.MirrlyNotesSubtitleEmpty));
             return;
@@ -3114,7 +3114,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (pinnedNoteBar == null) {
             return;
         }
-        MirrlyVaultStorage.DossierNote pinned = MirrlyVaultStorage.getLatestPinnedNote();
+        MirrlyVaultStorage.DossierNote pinned = MirrlyVaultStorage.getInstance(currentAccount).getLatestPinnedNote();
         currentPinnedNote = pinned;
         boolean shouldShow = pinned != null && !isSearching;
         if (!shouldShow) {
@@ -3260,7 +3260,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         options.addChecked(activeFilter == MirrlyVaultStorage.FILTER_VOICE, getString(R.string.MirrlyNotesFilterChipVoice), () -> applyFilter(MirrlyVaultStorage.FILTER_VOICE));
         options.addChecked(activeFilter == MirrlyVaultStorage.FILTER_SPOILER, getString(R.string.MirrlyNotesFilterSpoiler), () -> applyFilter(MirrlyVaultStorage.FILTER_SPOILER));
 
-        if (MirrlyVaultStorage.getNotesCount() > 0) {
+        if (MirrlyVaultStorage.getInstance(currentAccount).getNotesCount() > 0) {
             options.addGap();
             options.add(R.drawable.msg_delete, getString(R.string.MirrlyNotesClearAll), true, this::confirmClearAllNotes);
         }
@@ -3285,7 +3285,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         builder.setTitle(getString(R.string.MirrlyVaultClearNotesConfirmTitle));
         builder.setMessage(getString(R.string.MirrlyNotesClearAllConfirmText));
         builder.setPositiveButton(getString(R.string.Delete), (dialog, which) -> {
-            MirrlyVaultStorage.clearDossierNotes();
+            MirrlyVaultStorage.getInstance(currentAccount).clearDossierNotes();
             cancelEditMode();
             reloadNotes(true);
             BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_delete, getString(R.string.MirrlyVaultClearNotesDone)).show();
@@ -3325,7 +3325,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 note.pinned ? R.drawable.msg_unpin : R.drawable.msg_pin,
                 getString(note.pinned ? R.string.MirrlyNotesUnpin : R.string.MirrlyNotesPin),
                 () -> {
-                    MirrlyVaultStorage.DossierNote updated = MirrlyVaultStorage.toggleNotePinned(note.id);
+                    MirrlyVaultStorage.DossierNote updated = MirrlyVaultStorage.getInstance(currentAccount).toggleNotePinned(note.id);
                     reloadNotes(true);
                     if (updated != null) {
                         BulletinFactory.of(this).createSimpleBulletin(
@@ -3339,7 +3339,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 note.spoiler ? R.drawable.msg_spoiler_off : R.drawable.msg_spoiler,
                 getString(note.spoiler ? R.string.MirrlyNotesRemoveSpoiler : R.string.MirrlyNotesHideSpoiler),
                 () -> {
-                    MirrlyVaultStorage.toggleNoteSpoiler(note.id);
+                    MirrlyVaultStorage.getInstance(currentAccount).toggleNoteSpoiler(note.id);
                     reloadNotes(true);
                 }
         );
@@ -3437,12 +3437,12 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             for (int i = 0; i < selected.size(); i++) {
                 ids.add(selected.get(i).id);
             }
-            MirrlyVaultStorage.deleteNotesByIds(ids);
+            MirrlyVaultStorage.getInstance(currentAccount).deleteNotesByIds(ids);
             exitActionMode();
             reloadNotes(true);
             BulletinFactory.of(this).createUndoBulletin(LocaleController.formatString(R.string.MirrlyNotesDeletedManyToast, selected.size()), () -> {
                 for (int i = 0; i < selected.size(); i++) {
-                    MirrlyVaultStorage.restoreNote(selected.get(i));
+                    MirrlyVaultStorage.getInstance(currentAccount).restoreNote(selected.get(i));
                 }
                 reloadNotes(true);
             }, null).show();
@@ -3563,11 +3563,11 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             cancelEditMode();
         }
         Runnable performDelete = () -> {
-            MirrlyVaultStorage.DossierNote removed = MirrlyVaultStorage.deleteNoteById(note.id);
+            MirrlyVaultStorage.DossierNote removed = MirrlyVaultStorage.getInstance(currentAccount).deleteNoteById(note.id);
             reloadNotes(true);
             if (removed != null) {
                 BulletinFactory.of(this).createUndoBulletin(getString(R.string.MirrlyNotesDeletedToast), () -> {
-                    MirrlyVaultStorage.restoreNote(removed);
+                    MirrlyVaultStorage.getInstance(currentAccount).restoreNote(removed);
                     reloadNotes(true);
                 }, null).show();
             }
@@ -4601,6 +4601,63 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         }
     }
 
+    private final RectF tmpNotesBlurHashRectF = new RectF();
+    private final org.telegram.ui.Components.blur3.capture.IBlur3Capture notesChatBlurCapture = new org.telegram.ui.Components.blur3.capture.IBlur3Capture() {
+        @Override
+        public void capture(Canvas canvas, RectF position) {
+            if (contentView != null) {
+                contentView.drawList(canvas, position);
+            }
+        }
+
+        @Override
+        public void captureCalculateHash(org.telegram.ui.Components.blur3.capture.IBlur3Hash builder, RectF position) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || contentView == null || chatListView == null) {
+                builder.unsupported();
+                return;
+            }
+            if ((chatListView.hasActiveEdgeEffects() && chatListView.getOverScrollMode() != View.OVER_SCROLL_NEVER)
+                    || (chatListView.getItemAnimator() != null && chatListView.getItemAnimator().isRunning())) {
+                builder.unsupported();
+                return;
+            }
+            final float listX = chatListView.getX();
+            final float listY = chatListView.getY();
+            builder.add(contentView.getWidth());
+            builder.add(contentView.getHeight());
+            builder.add(Math.round(listX * 2f));
+            builder.add(Math.round(listY * 2f));
+            tmpNotesBlurHashRectF.set(position);
+            tmpNotesBlurHashRectF.offset(-listX, -listY);
+            for (int i = 0, n = chatListView.getChildCount(); i < n; i++) {
+                final View child = chatListView.getChildAt(i);
+                if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0f) {
+                    continue;
+                }
+                final float l = child.getX();
+                final float t = child.getY();
+                if (!tmpNotesBlurHashRectF.intersects(l, t, l + child.getWidth(), t + child.getHeight())) {
+                    continue;
+                }
+                if (child instanceof ChatMessageCell) {
+                    final ChatMessageCell cell = (ChatMessageCell) child;
+                    final MessageObject msg = cell.getMessageObject();
+                    final ImageReceiver photo = cell.getPhotoImage();
+                    if ((photo != null && (photo.getAnimation() != null || photo.getLottieAnimation() != null))
+                            || (msg != null && (msg.isVideo() || msg.isRoundVideo() || msg.isGif() || msg.isAnimatedSticker()))) {
+                        builder.unsupported();
+                        return;
+                    }
+                    builder.add(msg != null ? msg.getId() : 0);
+                }
+                builder.add(child);
+                builder.add(Math.round(l * 2f));
+                builder.add(Math.round(t * 2f));
+                builder.add(Math.round(child.getAlpha() * 255f));
+            }
+        }
+    };
+
     private void invalidateMergedVisibleBlurredPositionsAndSourcesImpl(int flags) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null || contentView == null || chatListView == null) {
             return;
@@ -4610,7 +4667,10 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
             glassPositionsArray.clip(0, chatListView.getY(), contentView.getWidth(), chatListView.getY() + chatListView.getHeight());
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
-        scrollableViewNoiseSuppressor.invalidateResultRenderNodes(contentView::drawList, contentView.getWidth(), contentView.getHeight());
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
+        scrollableViewNoiseSuppressor.invalidateResultRenderNodes(notesChatBlurCapture, contentView.getWidth(), contentView.getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     private final RectF tmpViewRectF = new RectF();
@@ -4863,6 +4923,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                 view = new ChatActionCell(mContext, false, resourceProvider);
             } else {
                 ChatMessageCell cell = new ChatMessageCell(mContext, currentAccount, false, null, resourceProvider);
+                cell.setFullyDraw(true);
                 cell.setDelegate(new ChatMessageCell.ChatMessageCellDelegate() {
                     @Override
                     public boolean canPerformActions() {
@@ -4972,7 +5033,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
                                 note.fileName, note.mimeType, note.mediaDuration, note.mediaSize,
                                 note.mediaWidth, note.mediaHeight, note.groupedId
                         );
-                        MirrlyVaultStorage.restoreNote(updated);
+                        MirrlyVaultStorage.getInstance(currentAccount).restoreNote(updated);
                         cell1.invalidate();
                     }
 

@@ -740,6 +740,7 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
 
     private boolean liquidGlassEffectAllowed;
     private boolean excludeFromGlobalLiquidGlass;
+    private boolean preferGlassSourceWithoutLens;
     private int glassSettingsGeneration = GlassEngine.getGlassSettingsGenerationId();
 
     /** The screen wants the liquid glass here: it is drawn while the glass settings have it on (Android 13+). */
@@ -761,17 +762,44 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
         }
     }
 
+    public void setPreferGlassSourceWithoutLens(boolean prefer) {
+        if (this.preferGlassSourceWithoutLens != prefer) {
+            this.preferGlassSourceWithoutLens = prefer;
+            implInvalidated = true;
+        }
+    }
+
     private boolean isLiquidGlassEffectEnabled() {
         final GlassSettings gs = getGlassSettings();
-        final boolean allowed = liquidGlassEffectAllowed || (gs.isLiquidGlassEverywhere && !excludeFromGlobalLiquidGlass);
-        return allowed && gs.isLiquidGlassEnabled && Build.VERSION.SDK_INT >= 33;
+        if (!gs.isLiquidGlassEnabled || Build.VERSION.SDK_INT < 33 || gs.refractScale <= 0.01f) {
+            return false;
+        }
+        if (liquidGlassEffectAllowed) {
+            return true;
+        }
+        return gs.isLiquidGlassEverywhere
+                && !excludeFromGlobalLiquidGlass
+                && !org.telegram.utils.glass.GlassPowerController.isSecondaryLiquidLensSuspended();
+    }
+
+    @Override
+    public int getRequiredCaptureSourceMask() {
+        resolveImpl();
+        return source != null ? source.getCaptureSourceMask() : 0;
     }
 
     private GlassSource pickSource() {
-        if (!getGlassSettings().isBlurEnabled) {
+        final GlassSettings gs = getGlassSettings();
+        if (!gs.isBlurEnabled) {
             return staticSource;
         }
-        return isLiquidGlassEffectEnabled() ? glassSource : frostedSource;
+        if (isLiquidGlassEffectEnabled()) {
+            return glassSource;
+        }
+        if (preferGlassSourceWithoutLens && gs.isLiquidGlassEnabled && Build.VERSION.SDK_INT >= 33 && glassSource != null) {
+            return glassSource;
+        }
+        return frostedSource;
     }
 
     @Override

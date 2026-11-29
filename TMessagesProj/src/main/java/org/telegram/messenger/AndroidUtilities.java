@@ -257,6 +257,7 @@ public class AndroidUtilities {
     public final static int REPLACING_TAG_TYPE_LINK_NBSP = 3;
     public final static int REPLACING_TAG_TYPE_UNDERLINE = 4;
 
+    public final static String TYPEFACE_ROBOTO_REGULAR = "fonts/rregular.ttf";
     public final static String TYPEFACE_ROBOTO_MEDIUM = "fonts/rmedium.ttf";
     public final static String TYPEFACE_ROBOTO_EXTRA_BOLD = "fonts/rextrabold.ttf";
     public final static String TYPEFACE_ROBOTO_MEDIUM_ITALIC = "fonts/rmediumitalic.ttf";
@@ -264,6 +265,7 @@ public class AndroidUtilities {
     public final static String TYPEFACE_MERRIWEATHER_BOLD = "fonts/mw_bold.ttf";
 
     public static Typeface mediumTypeface;
+    public static Typeface regularTypeface;
     public static ThreadLocal<byte[]> readBufferLocal = new ThreadLocal<>();
     public static ThreadLocal<byte[]> bufferLocal = new ThreadLocal<>();
 
@@ -274,8 +276,19 @@ public class AndroidUtilities {
             } else {
                 mediumTypeface = getTypeface(TYPEFACE_ROBOTO_MEDIUM);
             }
+            if (mediumTypeface == null) {
+                mediumTypeface = Typeface.DEFAULT_BOLD;
+            }
         }
         return mediumTypeface;
+    }
+
+    public static Typeface regular() {
+        if (regularTypeface == null) {
+            Typeface tf = getTypeface(TYPEFACE_ROBOTO_REGULAR);
+            regularTypeface = tf != null ? tf : Typeface.DEFAULT;
+        }
+        return regularTypeface;
     }
 
     private static final Hashtable<String, Typeface> typefaceCache = new Hashtable<>();
@@ -1979,8 +1992,17 @@ public class AndroidUtilities {
                 //igonre
             }
         }
-        if (pathString.endsWith(".attheme")) {
+        if (pathString != null && pathString.endsWith(".attheme")) {
             return false;
+        }
+        if (pathString != null) {
+            try {
+                String savedDirCanonical = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getSavedAttachmentsDir().getCanonicalPath();
+                if (!TextUtils.isEmpty(savedDirCanonical) && pathString.startsWith(savedDirCanonical + File.separator)) {
+                    return false;
+                }
+            } catch (Throwable ignore) {
+            }
         }
         return pathString != null && pathString.toLowerCase().contains("/data/data/" + ApplicationLoader.applicationContext.getPackageName());
     }
@@ -2530,7 +2552,11 @@ public class AndroidUtilities {
                     } else {
                         t = Typeface.createFromAsset(ApplicationLoader.applicationContext.getAssets(), assetPath);
                     }
-                    typefaceCache.put(assetPath, t);
+                    if (t != null) {
+                        typefaceCache.put(assetPath, t);
+                    } else {
+                        return null;
+                    }
                 } catch (Exception e) {
                     if (BuildVars.LOGS_ENABLED) {
                         FileLog.e("Could not get typeface '" + assetPath + "' because " + e.getMessage());

@@ -32,6 +32,7 @@ public class ScreenReceiver extends BroadcastReceiver {
             }
             ApplicationLoader.isScreenOn = false;
             org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onScreenStateChanged(false);
+            org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenSleep();
         } else if (intent.getAction().equals(Intent.ACTION_SCREEN_ON)) {
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("screen on");

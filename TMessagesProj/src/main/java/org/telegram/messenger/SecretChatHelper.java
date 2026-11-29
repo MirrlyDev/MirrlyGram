@@ -166,6 +166,10 @@ public class SecretChatHelper extends BaseController {
         if (!(encryptedChat instanceof TLRPC.TL_encryptedChat)) {
             return;
         }
+        long dialogId = DialogObject.makeEncryptedDialogId(encryptedChat.id);
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockSecretChatRead(currentAccount, dialogId)) {
+            return;
+        }
         TLRPC.TL_decryptedMessageService reqSend = new TLRPC.TL_decryptedMessageService();
         TLRPC.Message message;
 

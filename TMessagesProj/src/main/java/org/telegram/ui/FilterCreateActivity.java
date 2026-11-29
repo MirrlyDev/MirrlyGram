@@ -2241,6 +2241,10 @@ public class FilterCreateActivity extends BaseFragment {
             hasColorKey = false;
         }
 
+        public void setTextColor(int color) {
+            textPaint.setColor(color);
+        }
+
         private boolean hasColorKey;
         private int colorKey;
         private Theme.ResourcesProvider colorResourcesProvider;

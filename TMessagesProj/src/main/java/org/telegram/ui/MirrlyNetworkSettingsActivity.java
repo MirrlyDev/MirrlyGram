@@ -2,12 +2,14 @@ package org.telegram.ui;
 
 import android.view.View;
 
-import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyEngineController;
+import org.telegram.messenger.mirrly.voip.MirrlyCallNodesController;
+import org.telegram.ui.ActionBar.Theme;
+import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -16,7 +18,9 @@ import java.util.ArrayList;
 
 /**
  * Network engine sub-screen featuring segmented transport selector,
- * icon-aligned TLS controls, and native diagnostics access.
+ * icon-aligned TLS controls, per-DC Edge isolation, and clean navigation
+ * to Calls Without VPN & Datacenter Status without duplicating controls
+ * or exposing relay infrastructure.
  */
 public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment implements NotificationCenter.NotificationCenterDelegate {
 
@@ -30,6 +34,10 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
     private static final int ID_OPEN_DATACENTER_STATUS = 9;
     private static final int ID_FLOWSEAL_PER_DC = 10;
     private static final int ID_FLOWSEAL_PER_DC_SHADOW = 11;
+    private static final int ID_OPEN_MEDIA_RESCUE = 12;
+    private static final int ID_OPEN_CALLS_SETTINGS = 21;
+    private static final int ID_MINI_APPS_ENABLED = 24;
+    private static final int ID_VOIP_SHADOW = 23;
 
     private boolean pollingStats = false;
 
@@ -41,7 +49,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
             }
             MirrlyUiKit.EngineSnapshot s = MirrlyUiKit.EngineSnapshot.capture();
             refreshHeroSubtitles(buildHeroSubtitles(s), true);
-            AndroidUtilities.runOnUIThread(this, 1000);
+            org.telegram.messenger.AndroidUtilities.runOnUIThread(this, 1000);
         }
     };
 
@@ -49,6 +57,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
     public boolean onFragmentCreate() {
         MirrlyEngineController.ensureStarted();
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
         return super.onFragmentCreate();
     }
@@ -56,8 +65,9 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
     @Override
     public void onFragmentDestroy() {
         pollingStats = false;
-        AndroidUtilities.cancelRunOnUIThread(statsTicker);
+        org.telegram.messenger.AndroidUtilities.cancelRunOnUIThread(statsTicker);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
@@ -66,15 +76,15 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
     public void onResume() {
         super.onResume();
         pollingStats = true;
-        AndroidUtilities.cancelRunOnUIThread(statsTicker);
-        AndroidUtilities.runOnUIThread(statsTicker, 250);
+        org.telegram.messenger.AndroidUtilities.cancelRunOnUIThread(statsTicker);
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(statsTicker, 250);
     }
 
     @Override
     public void onPause() {
         super.onPause();
         pollingStats = false;
-        AndroidUtilities.cancelRunOnUIThread(statsTicker);
+        org.telegram.messenger.AndroidUtilities.cancelRunOnUIThread(statsTicker);
     }
 
     @Override
@@ -157,6 +167,25 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         : R.string.MirrlyNetworkFlowsealPerDcHintOff)
         ));
 
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkVoipHeader)));
+        items.add(UItem.asButton(
+                ID_OPEN_CALLS_SETTINGS,
+                R.drawable.msg_calls,
+                LocaleController.getString(R.string.MirrlyCallsTitle),
+                MirrlyCallsSettingsActivity.formatCompactClusterSummary()
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_MINI_APPS_ENABLED,
+                R.drawable.msg_bots,
+                LocaleController.getString(R.string.MirrlyCallsMiniAppsToggle),
+                MirrlyConfig.isMiniAppsProxyEnabled()
+        ));
+        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
+        items.add(UItem.asShadow(
+                ID_VOIP_SHADOW,
+                LocaleController.getString(anyBypass ? R.string.MirrlyCallsRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
+        ));
+
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkControlHeader)));
         items.add(UItem.asButton(
                 ID_SOFT_RECONNECT,
@@ -167,6 +196,12 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 ID_OPEN_PROXY_LIST,
                 R.drawable.msg_settings,
                 LocaleController.getString(R.string.MirrlyNetworkProxyList)
+        ));
+        items.add(UItem.asButton(
+                ID_OPEN_MEDIA_RESCUE,
+                R.drawable.msg_media,
+                LocaleController.getString(R.string.MirrlyMediaTitle),
+                MirrlyMediaRescueActivity.getShortHubBadge()
         ));
         items.add(UItem.asButton(
                 ID_OPEN_DATACENTER_STATUS,
@@ -191,11 +226,11 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
             return;
         }
         switch (item.id) {
-            case ID_TLS_ENABLED:
+            case ID_TLS_ENABLED: {
                 boolean nextTls = !MirrlyConfig.tlsEnabled;
                 MirrlyConfig.setTlsEnabled(nextTls);
-                if (view instanceof org.telegram.ui.Cells.TextCell) {
-                    ((org.telegram.ui.Cells.TextCell) view).setChecked(nextTls);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(nextTls);
                 }
                 refreshAll(true);
                 BulletinFactory.of(this).createSimpleBulletin(
@@ -203,23 +238,25 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         LocaleController.getString(nextTls ? R.string.MirrlyNetworkTlsOnToast : R.string.MirrlyNetworkTlsOffToast)
                 ).show();
                 break;
+            }
 
-            case ID_TLS_SPLIT:
+            case ID_TLS_SPLIT: {
                 boolean nextSplit = !MirrlyConfig.tlsClientHelloSplit;
                 MirrlyConfig.setTlsClientHelloSplit(nextSplit);
-                if (view instanceof org.telegram.ui.Cells.TextCell) {
-                    ((org.telegram.ui.Cells.TextCell) view).setChecked(nextSplit);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(nextSplit);
                 }
                 if (listView != null && listView.adapter != null) {
                     listView.adapter.updateWithoutNotify();
                 }
                 break;
+            }
 
-            case ID_FLOWSEAL_PER_DC:
+            case ID_FLOWSEAL_PER_DC: {
                 boolean nextPerDc = !MirrlyConfig.flowsealPerDcEnabled;
                 MirrlyConfig.setFlowsealPerDcEnabled(nextPerDc);
-                if (view instanceof org.telegram.ui.Cells.TextCell) {
-                    ((org.telegram.ui.Cells.TextCell) view).setChecked(nextPerDc);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(nextPerDc);
                 }
                 refreshAll(true);
                 refreshHeroSubtitles(buildHeroSubtitles(MirrlyUiKit.EngineSnapshot.capture()), true);
@@ -230,8 +267,33 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                                 : R.string.MirrlyNetworkFlowsealPerDcOffToast)
                 ).show();
                 break;
+            }
 
-            case ID_SOFT_RECONNECT:
+            case ID_OPEN_CALLS_SETTINGS: {
+                presentFragment(new MirrlyCallsSettingsActivity());
+                break;
+            }
+
+            case ID_MINI_APPS_ENABLED: {
+                boolean nextMini = !MirrlyConfig.isMiniAppsProxyEnabled();
+                MirrlyConfig.setMiniAppsProxyEnabled(nextMini);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(nextMini);
+                }
+                if (nextMini) {
+                    MirrlyCallNodesController.checkAll(false);
+                }
+                refreshAll(true);
+                BulletinFactory.of(this).createSimpleBulletin(
+                        R.raw.info,
+                        LocaleController.getString(nextMini
+                                ? R.string.MirrlyNetworkMiniAppsOnToast
+                                : R.string.MirrlyNetworkMiniAppsOffToast)
+                ).show();
+                break;
+            }
+
+            case ID_SOFT_RECONNECT: {
                 MirrlyEngineController.softReconnect();
                 refreshHeroSubtitles(buildHeroSubtitles(MirrlyUiKit.EngineSnapshot.capture()), true);
                 BulletinFactory.of(this).createSimpleBulletin(
@@ -239,9 +301,14 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         LocaleController.getString(R.string.MirrlyNetworkReconnectedToast)
                 ).show();
                 break;
+            }
 
             case ID_OPEN_PROXY_LIST:
                 presentFragment(new ProxyListActivity());
+                break;
+
+            case ID_OPEN_MEDIA_RESCUE:
+                presentFragment(new MirrlyMediaRescueActivity());
                 break;
 
             case ID_OPEN_DATACENTER_STATUS:
@@ -259,15 +326,15 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.proxySettingsChanged) {
+        if (id == NotificationCenter.proxySettingsChanged || id == NotificationCenter.mirrlyCallSettingsChanged) {
             refreshAll(true);
         } else if (id == NotificationCenter.didSetNewTheme && listView != null && listView.adapter != null) {
             refreshHeroSubtitles(buildHeroSubtitles(MirrlyUiKit.EngineSnapshot.capture()), false);
             listView.adapter.updateWithoutNotify();
             for (int i = 0; i < listView.getChildCount(); i++) {
                 View child = listView.getChildAt(i);
-                if (child instanceof org.telegram.ui.ActionBar.Theme.Colorable) {
-                    ((org.telegram.ui.ActionBar.Theme.Colorable) child).updateColors();
+                if (child instanceof Theme.Colorable) {
+                    ((Theme.Colorable) child).updateColors();
                 }
             }
             listView.invalidate();

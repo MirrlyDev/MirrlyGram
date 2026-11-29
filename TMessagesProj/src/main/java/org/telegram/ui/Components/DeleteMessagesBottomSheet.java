@@ -1126,6 +1126,7 @@ public class DeleteMessagesBottomSheet extends BottomSheetWithRecyclerListView {
             }
         } else {
             org.telegram.messenger.mirrly.MirrlyDeletedStorage deletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+            ArrayList<String> mirrlyUidsToPurge = null;
             for (int k = 0; k < messages.size(); k++) {
                 MessageObject msg = messages.get(k);
                 if (msg != null && msg.isMirrlyDeleted()) {
@@ -1134,8 +1135,15 @@ public class DeleteMessagesBottomSheet extends BottomSheetWithRecyclerListView {
                         msgDid = -inChat.id;
                     }
                     deletedStorage.markForcePhysicalDelete(msgDid, msg.getId());
-                    deletedStorage.deleteRecordByUid(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
+                    if (mirrlyUidsToPurge == null) {
+                        mirrlyUidsToPurge = new ArrayList<>();
+                    }
+                    mirrlyUidsToPurge.add(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
                 }
+            }
+            if (mirrlyUidsToPurge != null && !mirrlyUidsToPurge.isEmpty()) {
+                final ArrayList<String> purgeBatch = mirrlyUidsToPurge;
+                org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> deletedStorage.deleteRecordsByUids(purgeBatch));
             }
             if (!supergroupMessageIds.isEmpty()) {
                 MessagesController.getInstance(currentAccount).deleteMessages(supergroupMessageIds, null, null, -inChat.id, topicId, false, mode);

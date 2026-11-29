@@ -401,6 +401,20 @@ public class NotificationCenter {
     public static final int mirrlyDeletedChatsDidUpdate = totalEvents++;
     public static final int mirrlyPowerStatsUpdated = totalEvents++;
     public static final int mirrlyPowerPolicyChanged = totalEvents++;
+    public static final int mirrlyNotificationSettingsChanged = totalEvents++;
+    public static final int mirrlyVoipNodesCheckDone = totalEvents++;
+    public static final int mirrlyCallSettingsChanged = totalEvents++;
+    public static final int mirrlyGhostModeChanged = totalEvents++;
+    public static final int mirrlyBlockedUsersUpdated = totalEvents++;
+
+    public static final int pluginsUpdated = totalEvents++;
+    public static final int pluginIsNotResponding = totalEvents++;
+    public static final int pluginSettingsRegistered = totalEvents++;
+    public static final int pluginSettingsUnregistered = totalEvents++;
+    public static final int pluginMenuItemsUpdated = totalEvents++;
+    public static final int pluginsPySdkInfoChanged = totalEvents++;
+    public static final int pluginAnalyzerUpdateChanged = totalEvents++;
+    public static final int pluginCatalogUpdated = totalEvents++;
 
     public static boolean alreadyLogged;
 

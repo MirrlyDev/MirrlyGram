@@ -70,6 +70,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 import android.telecom.CallAudioState;
@@ -360,6 +362,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private boolean needSwitchToBluetoothAfterScoActivates;
 	private boolean didDeleteConnectionServiceContact;
 	private Runnable connectingSoundRunnable;
+	private boolean acquiredVoipProxy;
 
 	public String currentBluetoothDeviceName;
 
@@ -829,6 +832,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		if (intent.hasExtra("mute_on_start")) {
 			muteOnStart = intent.getBooleanExtra("mute_on_start", false);
+		} else if ((chatID != 0 || joinConferenceBytes != null) && org.telegram.messenger.mirrly.MirrlyConfig.isCallGroupStartMutedEnabled()) {
+			muteOnStart = true;
+			micMute = true;
 		}
 		byte[]
 			joinConferenceCallBytes = intent.getByteArrayExtra("joinConferenceCall");
@@ -863,6 +869,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		isVideoAvailable = intent.getBooleanExtra("can_video_call", false);
 		notificationsDisabled = intent.getBooleanExtra("notifications_disabled", false);
 		instantAccept = intent.getBooleanExtra("accept", false);
+		final boolean alreadyAcknowledged = intent.getBooleanExtra("already_acknowledged", false);
 		final boolean openFragment = intent.getBooleanExtra("openFragment", false);
 		if (userID != 0) {
 			user = MessagesController.getInstance(currentAccount).getUser(userID);
@@ -992,6 +999,17 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			if (instantAccept) {
 				instantAccept = false;
 				acceptIncomingCall();
+			} else if (alreadyAcknowledged) {
+				if (USE_CONNECTION_SERVICE) {
+					ContactsController.getInstance(currentAccount).createOrUpdateConnectionServiceContact(user.id, user.first_name, user.last_name);
+					TelecomManager tm = (TelecomManager) getSystemService(TELECOM_SERVICE);
+					Bundle extras = new Bundle();
+					extras.putInt("call_type", 1);
+					tm.addNewIncomingCall(addAccountToTelecomManager(), extras);
+					showNotification();
+				} else {
+					startRinging();
+				}
 			} else if (USE_CONNECTION_SERVICE) {
 				acknowledgeCall(false);
 				showNotification();
@@ -1239,15 +1257,6 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			stopSelf();
 			return;
 		}
-		if (Build.VERSION.SDK_INT >= 19 && XiaomiUtilities.isMIUI() && !XiaomiUtilities.isCustomPermissionGranted(XiaomiUtilities.OP_SHOW_WHEN_LOCKED)) {
-			if (((KeyguardManager) getSystemService(KEYGUARD_SERVICE)).inKeyguardRestrictedInputMode()) {
-				if (BuildVars.LOGS_ENABLED) {
-					FileLog.e("MIUI: no permission to show when locked but the screen is locked. ¯\\_(ツ)_/¯");
-				}
-				stopSelf();
-				return;
-			}
-		}
 		TL_phone.receivedCall req = new TL_phone.receivedCall();
 		req.peer = new TLRPC.TL_inputPhoneCall();
 		req.peer.id = privateCall.id;
@@ -1259,7 +1268,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			if (BuildVars.LOGS_ENABLED) {
 				FileLog.w("receivedCall response = " + response);
 			}
-			if (error != null) {
+			if (error != null && (error.text == null || !error.text.contains("ALREADY"))) {
 				if (BuildVars.LOGS_ENABLED) {
 					FileLog.e("error on receivedCall: " + error);
 				}
@@ -3078,7 +3087,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 			final boolean[] first = new boolean[] { isFirst };
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip_" + type + "_" + logId) : VoIPHelper.getLogFilePath(logId, false);
-			tgVoip[type] = NativeInstance.makeGroup(logFilePath, captureDevice[type], type == CAPTURE_DEVICE_SCREEN, type == CAPTURE_DEVICE_CAMERA && SharedConfig.noiseSupression, (ssrc, json) -> {
+			Instance.Proxy voipProxy = obtainVoipProxyIfEnabled();
+			boolean groupNs = type == CAPTURE_DEVICE_CAMERA && SharedConfig.noiseSupression && org.telegram.messenger.mirrly.MirrlyConfig.isCallNoiseSuppressionEnabled();
+			tgVoip[type] = NativeInstance.makeGroup(logFilePath, captureDevice[type], type == CAPTURE_DEVICE_SCREEN, groupNs, (ssrc, json) -> {
 				if (type == CAPTURE_DEVICE_CAMERA) {
 					if (conference != null) {
 						startConferenceGroupCall(false, ssrc, json, !first[0]);
@@ -3214,7 +3225,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 						tgVoip[type].onRequestTimeComplete(taskPtr, ConnectionsManager.getInstance(currentAccount).getCurrentTimeMillis());
 					}
 				}
-			}, conference != null);
+			}, conference != null, voipProxy);
 			tgVoip[type].setOnStateUpdatedListener((state, inTransition) -> updateConnectionState(type, state, inTransition));
 //			if (captureDevice[type] != 0 && type == 0 && convertingVoip != null && convertingVoip.hasVideoCapturer()) {
 //				tgVoip[type].setupOutgoingVideoCreated(captureDevice[type]);
@@ -3574,18 +3585,21 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			final double receiveTimeout = messagesController.callPacketTimeout / 1000.0;
 			final int voipDataSaving = convertDataSavingMode(preferences.getInt("VoipDataSaving", VoIPHelper.getDataSavingDefault()));
 			final Instance.ServerConfig serverConfig = Instance.getGlobalServerConfig();
-			final boolean enableAec = !(sysAecAvailable && serverConfig.useSystemAec);
-			final boolean enableNs = !(sysNsAvailable && serverConfig.useSystemNs);
+			final boolean enableAec = org.telegram.messenger.mirrly.MirrlyConfig.isCallEchoCancellationEnabled() && !(sysAecAvailable && serverConfig.useSystemAec);
+			final boolean enableNs = org.telegram.messenger.mirrly.MirrlyConfig.isCallNoiseSuppressionEnabled() && !(sysNsAvailable && serverConfig.useSystemNs);
+			final boolean enableAgc = org.telegram.messenger.mirrly.MirrlyConfig.isCallAutoGainControlEnabled();
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip" + privateCall.id) : VoIPHelper.getLogFilePath("" + privateCall.id, false);
 			final String statsLogFilePath = VoIPHelper.getLogFilePath("" + privateCall.id, true);
-			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, privateCall.p2p_allowed, enableAec, enableNs, true, false, serverConfig.enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data);
+			final String customParametersJson = org.telegram.messenger.mirrly.MirrlyConfig.buildVoipCustomParametersJson(privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data);
+			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, privateCall.p2p_allowed, enableAec, enableNs, enableAgc, false, serverConfig.enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, customParametersJson);
 			lastLogFilePath = logFilePath;
 
 			// persistent state
 			final String persistentStateFilePath = new File(ApplicationLoader.applicationContext.getCacheDir(), "voip_persistent_state.json").getAbsolutePath();
 
 			// endpoints
-			final boolean forceTcp = preferences.getBoolean("dbg_force_tcp_in_calls", false);
+			final boolean dbgForceTcp = preferences.getBoolean("dbg_force_tcp_in_calls", false);
+			final boolean forceTcp = org.telegram.messenger.mirrly.MirrlyConfig.isCallForceTcpEnabled() || dbgForceTcp;
 			final int endpointType = forceTcp ? Instance.ENDPOINT_TYPE_TCP_RELAY : Instance.ENDPOINT_TYPE_UDP_RELAY;
 			final Instance.Endpoint[] endpoints = new Instance.Endpoint[privateCall.connections.size()];
 			ArrayList<Long> reflectorIds = new ArrayList<>();
@@ -3606,7 +3620,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					endpoints[i].reflectorId = reflectorIdMapping.getOrDefault(endpoints[i].id, 0);
 				}
 			}
-			if (forceTcp) {
+			if (dbgForceTcp && !org.telegram.messenger.mirrly.MirrlyConfig.isCallForceTcpEnabled()) {
 				AndroidUtilities.runOnUIThread(() -> Toast.makeText(VoIPService.this, "This call uses TCP which will degrade its quality.", Toast.LENGTH_SHORT).show());
 			}
 
@@ -3628,7 +3642,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				}
 			}
 			// init
-			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, null, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
+			Instance.Proxy voipProxy = obtainVoipProxyIfEnabled();
+			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, voipProxy, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
 				if (sharedInstance == null || privateCall == null) {
 					return;
 				}
@@ -3831,6 +3846,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			return;
 		}
 		stateListeners.add(l);
+		updateCurrentForegroundType();
 		if (currentState != 0) {
 			l.onStateChanged(currentState);
 		}
@@ -4181,19 +4197,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			builder.setLargeIcon(photo);
 		}
 		try {
-			if (foregroundStarted) {
-				try {
-					stopForeground(true);
-				} catch (Exception e) {
-					FileLog.e(e);
-				}
-			}
-			foregroundStarted = true;
-			if (Build.VERSION.SDK_INT >= 33) {
-				startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = builder.getNotification(), lastForegroundType = getCurrentForegroundType());
-			} else {
-				startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = builder.getNotification());
-			}
+			startForegroundSafe(ID_ONGOING_CALL_NOTIFICATION, builder.getNotification());
 		} catch (Exception e) {
 			if (photo != null && e instanceof IllegalArgumentException) {
 				showNotification(name, null);
@@ -4274,14 +4278,46 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					} else if (vibrate == 3) {
 						duration *= 2;
 					}
-					vibrator.vibrate(new long[]{0, duration, 500}, 0);
+					long[] pattern = new long[]{0, duration, 500};
+					if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+						vibrator.vibrate(
+								VibrationEffect.createWaveform(pattern, 0),
+								new VibrationAttributes.Builder()
+										.setUsage(VibrationAttributes.USAGE_RINGTONE)
+										.build());
+					} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+						vibrator.vibrate(pattern, 0, new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build());
+					} else {
+						vibrator.vibrate(pattern, 0);
+					}
 				}
 			}
 		}
 	}
 
+	private Instance.Proxy obtainVoipProxyIfEnabled() {
+		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+			return null;
+		}
+		if (!acquiredVoipProxy) {
+			if (org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(ApplicationLoader.applicationContext)) {
+				acquiredVoipProxy = true;
+			}
+		} else if (!org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
+			org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(ApplicationLoader.applicationContext);
+		}
+		if (org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
+			return new Instance.Proxy("127.0.0.1", org.telegram.messenger.mirrly.voip.VoipProxyController.getPort(), "", "");
+		}
+		return null;
+	}
+
 	@Override
 	public void onDestroy() {
+		if (acquiredVoipProxy) {
+			acquiredVoipProxy = false;
+			org.telegram.messenger.mirrly.voip.VoipProxyController.releaseForCall();
+		}
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STOPPING ===============");
 		}
@@ -4689,14 +4725,27 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 
 	private void updateServerConfig() {
 		final SharedPreferences preferences = MessagesController.getMainSettings(currentAccount);
-		Instance.setGlobalServerConfig(preferences.getString("voip_server_config", "{}"));
+		Instance.setGlobalServerConfig(sanitizeServerCallConfig(preferences.getString("voip_server_config", "{}")));
 		ConnectionsManager.getInstance(currentAccount).sendRequest(new TL_phone.getCallConfig(), (response, error) -> {
 			if (error == null) {
 				String data = ((TLRPC.TL_dataJSON) response).data;
-				Instance.setGlobalServerConfig(data);
+				Instance.setGlobalServerConfig(sanitizeServerCallConfig(data));
 				preferences.edit().putString("voip_server_config", data).commit();
 			}
 		});
+	}
+
+	private static String sanitizeServerCallConfig(String rawJson) {
+		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled() || TextUtils.isEmpty(rawJson)) {
+			return rawJson;
+		}
+		try {
+			JSONObject obj = new JSONObject(rawJson);
+			obj.put("network_use_mtproto", false);
+			return obj.toString();
+		} catch (Throwable ignore) {
+			return rawJson;
+		}
 	}
 
 	private void showNotification() {
@@ -4873,24 +4922,14 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				} else {
 					bldr.setSmallIcon(R.drawable.call);
 				}
-				foregroundStarted = true;
-				if (Build.VERSION.SDK_INT >= 33) {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build(), lastForegroundType = getCurrentForegroundType());
-				} else {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build());
-				}
+				startForegroundSafe(ID_ONGOING_CALL_NOTIFICATION, bldr.build());
 			} else {
 				NotificationsController.checkOtherNotificationsChannel();
 				Notification.Builder bldr = new Notification.Builder(this, NotificationsController.OTHER_NOTIFICATIONS_CHANNEL)
 						.setContentTitle(LocaleController.getString(R.string.VoipCallEnded))
 						.setShowWhen(false);
 				bldr.setSmallIcon(R.drawable.call);
-				foregroundStarted = true;
-				if (Build.VERSION.SDK_INT >= 33) {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build(), lastForegroundType = getCurrentForegroundType());
-				} else {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build());
-				}
+				startForegroundSafe(ID_ONGOING_CALL_NOTIFICATION, bldr.build());
 			}
 		}
 	}
@@ -5088,6 +5127,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void fetchBluetoothDeviceName() {
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+			return;
+		}
 		if (fetchingBluetoothDeviceName) {
 			return;
 		}
@@ -5489,12 +5531,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			builder.addAction(R.drawable.call, answerTitle, answerPendingIntent);
 			incomingNotification = builder.getNotification();
 		}
-		foregroundStarted = true;
-		if (Build.VERSION.SDK_INT >= 33) {
-			startForeground(foregroundId = ID_INCOMING_CALL_NOTIFICATION, foregroundNotification = incomingNotification, lastForegroundType = getCurrentForegroundType());
-		} else {
-			startForeground(foregroundId = ID_INCOMING_CALL_NOTIFICATION, foregroundNotification = incomingNotification);
-		}
+		startForegroundSafe(ID_INCOMING_CALL_NOTIFICATION, incomingNotification);
 		startRingtoneAndVibration();
 	}
 
@@ -5504,10 +5541,37 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private int lastForegroundType;
 	private boolean gotMediaProjection;
 
-	private int getCurrentForegroundType() {
-		return getCurrentForegroundType(this, gotMediaProjection);
+	private void startForegroundSafe(int id, Notification notification) {
+		foregroundId = id;
+		foregroundNotification = notification;
+		try {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+				lastForegroundType = getCurrentForegroundType(this, gotMediaProjection, true);
+				startForeground(id, notification, lastForegroundType);
+			} else {
+				startForeground(id, notification);
+			}
+			foregroundStarted = true;
+		} catch (Throwable e) {
+			FileLog.e(e);
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+				try {
+					lastForegroundType = getCurrentForegroundType(this, false, false);
+					startForeground(id, notification, lastForegroundType);
+					foregroundStarted = true;
+					return;
+				} catch (Throwable fallbackErr) {
+					FileLog.e(fallbackErr);
+				}
+			}
+		}
 	}
-	private static int getCurrentForegroundType(ContextWrapper context, boolean gotMediaProjection) {
+
+	private int getCurrentForegroundType() {
+		return getCurrentForegroundType(this, gotMediaProjection, true);
+	}
+
+	private static int getCurrentForegroundType(ContextWrapper context, boolean gotMediaProjection, boolean allowWhileInUseTypes) {
 		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
 			return (
 				ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
@@ -5516,28 +5580,29 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
 			);
 		}
-		int type = 0;
-		if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+		int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+				&& context.checkSelfPermission(Manifest.permission.MANAGE_OWN_CALLS) == PackageManager.PERMISSION_GRANTED) {
+			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL;
 		}
-		if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+		final boolean appEligibleForWhileInUse = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE || !ApplicationLoader.mainInterfacePaused;
+		if (allowWhileInUseTypes && appEligibleForWhileInUse) {
+			if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+				type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+			}
+			if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+				type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+			}
+			if (gotMediaProjection) {
+				type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+			}
 		}
-		if (gotMediaProjection) {
-			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-		}
-		type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
 		return type;
 	}
 
 	public void updateCurrentForegroundType() {
-		if (lastForegroundType != getCurrentForegroundType() && foregroundStarted) {
-			stopForeground(true);
-			if (Build.VERSION.SDK_INT >= 33) {
-				startForeground(foregroundId, foregroundNotification, lastForegroundType = getCurrentForegroundType());
-			} else {
-				startForeground(foregroundId, foregroundNotification);
-			}
+		if (foregroundStarted && foregroundNotification != null && lastForegroundType != getCurrentForegroundType()) {
+			startForegroundSafe(foregroundId, foregroundNotification);
 		}
 	}
 

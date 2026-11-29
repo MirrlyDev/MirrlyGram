@@ -934,6 +934,7 @@ public class ChatActivity extends BaseFragment implements
     private boolean chatWasReset;
     private boolean firstUnreadSent;
     private int loadsCount;
+    private int mirrlyBlockedAutoLoadPages;
     private int last_message_id = 0;
     private long mergeDialogId;
     private boolean sentBotStart;
@@ -985,6 +986,7 @@ public class ChatActivity extends BaseFragment implements
     private String textToSet;
     private boolean premiumInvoiceBot;
     private boolean showScrollToMessageError;
+    private boolean jumpingToBeginning;
     private int startLoadFromMessageId;
     private int startReplyTo;
     private int startLoadFromDate;
@@ -1305,6 +1307,7 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_STOP_LIVE_LOCATION = 118;
     public final static int OPTION_MIRRLY_SAVE_NOTE = MirrlyInterfaceConfig.CHAT_OPTION_MIRRLY_SAVE_NOTE;
     public final static int OPTION_MIRRLY_SELECT = MirrlyInterfaceConfig.CHAT_OPTION_SELECT;
+    public final static int OPTION_MIRRLY_READ_UNTIL = MirrlyInterfaceConfig.CHAT_OPTION_MIRRLY_READ_UNTIL;
 
     private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
             NotificationCenter.messagesRead,
@@ -1334,6 +1337,7 @@ public class ChatActivity extends BaseFragment implements
         postponedScrollMessageId = 0;
         nextScrollToMessageId = 0;
         forceNextPinnedMessageId = 0;
+        jumpingToBeginning = false;
         invalidateMessagesVisiblePart();
         showPinnedProgress(false);
     };
@@ -1701,6 +1705,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int change_colors = 27;
     private final static int tag_message = 28;
     private final static int boost_group = 29;
+    private final static int export_image = 97;
 
     private final static int bot_help = 30;
     private final static int bot_settings = 31;
@@ -1738,6 +1743,9 @@ public class ChatActivity extends BaseFragment implements
     private final static int chat_menu_chat_dossier = 76;
     private final static int chat_menu_local_notes = 77;
     private final static int chat_menu_deleted_messages = 78;
+    private final static int chat_menu_ghost_read_on_server = 79;
+    private final static int chat_menu_ghost_settings = 80;
+    private final static int chat_menu_jump_to_beginning = 81;
 
     private final static int id_chat_compose_panel = 1000;
 
@@ -2997,7 +3005,8 @@ public class ChatActivity extends BaseFragment implements
             .addGlobal(NotificationCenter.mirrlyDeletedDidUpdate)
             .addGlobal(NotificationCenter.mirrlyDeletedAppearanceChanged)
             .addGlobal(NotificationCenter.mirrlyChatTagSettingsChanged)
-            .addGlobal(NotificationCenter.mirrlyTranslatorSettingsChanged);
+            .addGlobal(NotificationCenter.mirrlyTranslatorSettingsChanged)
+            .addGlobal(NotificationCenter.mirrlyBlockedUsersUpdated);
 
         if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             observersGroup.add(NotificationCenter.businessLinksUpdated);
@@ -3013,7 +3022,7 @@ public class ChatActivity extends BaseFragment implements
             for (int a = 0, N = pinnedMessageIds.size(); a < N; a++) {
                 Integer id = pinnedMessageIds.get(a);
                 MessageObject object = pinnedMessageObjects.get(id);
-                if (object != null) {
+                if (object != null && !org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, object)) {
                     MessageObject o = new MessageObject(object.currentAccount, object.messageOwner, true, false);
                     o.replyMessageObject = object.replyMessageObject;
                     o.mediaExists = object.mediaExists;
@@ -3593,7 +3602,7 @@ public class ChatActivity extends BaseFragment implements
         final GlassEngine glassEngine = getGlassEngine();
         if (parentChatActivity == null) {
             glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
-            glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
+            glassEngine.setPositionsMerger(new GlassPositionsMerger(dp(64), dp(32)));
             if (scrollableViewNoiseSuppressor != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 glassEngine.addNoiseSuppressor(scrollableViewNoiseSuppressor);
             }
@@ -3781,6 +3790,24 @@ public class ChatActivity extends BaseFragment implements
                     presentFragment(new MirrlyNotesChatActivity());
                 } else if (id == chat_menu_deleted_messages) {
                     presentFragment(new MirrlyDeletedChatActivity(getDialogId(), null, themeDelegate));
+                } else if (id == chat_menu_jump_to_beginning) {
+                    jumpToBeginningOfChat();
+                } else if (id == chat_menu_ghost_read_on_server) {
+                    org.telegram.messenger.mirrly.MirrlyGhostController.sendServerRead(currentAccount, getDialogId());
+                    for (int a = 0; a < messages.size(); a++) {
+                        MessageObject obj = messages.get(a);
+                        if (obj != null && !obj.isOut()) {
+                            obj.setIsRead();
+                        }
+                    }
+                    if (chatAdapter != null) {
+                        chatAdapter.notifyDataSetChanged();
+                    }
+                    BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadOnServerDone)).show();
+                } else if (id == chat_menu_ghost_settings) {
+                    MirrlyGhostChatBottomSheet.show(ChatActivity.this, getResourceProvider(), currentAccount, getDialogId(), null);
+                } else if (id == export_image) {
+                    com.exteragram.messenger.messageexport.MessageExport.open(ChatActivity.this, selectedMessagesIds);
                 } else if (id == copy) {
                     SpannableStringBuilder str = new SpannableStringBuilder();
                     long previousUid = 0;
@@ -4458,9 +4485,14 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
             }
             if (getDialogId() != 0 && getDialogId() != UserObject.VERIFY) {
+                headerItem.lazilyAddSubItem(chat_menu_jump_to_beginning, R.drawable.msg_go_up, LocaleController.getString(R.string.MirrlyJumpToBeginning));
                 headerItem.lazilyAddSubItem(chat_menu_deleted_messages, R.drawable.msg_delete, LocaleController.getString(R.string.MirrlyChatMenuDeletedMessages));
                 headerItem.lazilyAddSubItem(chat_menu_chat_dossier, R.drawable.msg_edit, LocaleController.getString(R.string.MirrlyNotesChatNoteTitle));
                 headerItem.lazilyAddSubItem(chat_menu_local_notes, R.drawable.outline_saved_24, LocaleController.getString(R.string.MirrlyNotesTitle));
+                if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontReadMessages(currentAccount)) {
+                    headerItem.lazilyAddSubItem(chat_menu_ghost_read_on_server, R.drawable.ic_ab_done, LocaleController.getString(R.string.MirrlyGhostReadOnServer));
+                }
+                headerItem.lazilyAddSubItem(chat_menu_ghost_settings, R.drawable.mirrly_settings_ghost, LocaleController.getString(R.string.MirrlyGhostChatMenuSettings));
             }
             if (!isTopic && !ChatObject.isMonoForum(currentChat)) {
                 clearHistoryItem = headerItem.lazilyAddSubItem(clear_history, R.drawable.msg_clear,
@@ -10323,6 +10355,15 @@ public class ChatActivity extends BaseFragment implements
         updateTopicsPanelItem();
     }
 
+    public boolean isTopicsPanelOpen() {
+        return topicsPanel != null && topicsPanel.isOpen();
+    }
+
+    public boolean isMessagePinned(int messageId) {
+        return (pinnedMessageObjects != null && pinnedMessageObjects.containsKey(messageId)) ||
+               (pinnedMessageIds != null && pinnedMessageIds.contains(messageId));
+    }
+
     private void updateTopicsPanelItem() {
         if (topicsPanelItem == null) return;
         final boolean visible = isTopicsSidebarEnabled() && !searchItemVisible && (actionBar == null || !actionBar.isActionModeShowed());
@@ -11124,13 +11165,16 @@ public class ChatActivity extends BaseFragment implements
                 actionModeViews.add(actionMode.addItemWithWidth(forward, R.drawable.msg_forward, dp(48), LocaleController.getString(R.string.Forward)));
             }
             actionModeViews.add(actionMode.addItemWithWidth(share, R.drawable.msg_shareout, dp(48), LocaleController.getString(R.string.ShareFile)));
+            actionModeViews.add(actionMode.addItemWithWidth(export_image, R.drawable.msg_photos, dp(48), LocaleController.getString(R.string.MessageExport)));
             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
         } else {
             actionModeViews.add(actionMode.addItemWithWidth(edit, R.drawable.msg_edit, dp(48), LocaleController.getString(R.string.Edit)));
             actionModeViews.add(actionMode.addItemWithWidth(star, R.drawable.msg_fave, dp(48), LocaleController.getString(R.string.AddToFavorites)));
             actionModeViews.add(actionMode.addItemWithWidth(copy, R.drawable.msg_copy, dp(48), LocaleController.getString(R.string.Copy)));
+            actionModeViews.add(actionMode.addItemWithWidth(export_image, R.drawable.msg_photos, dp(48), LocaleController.getString(R.string.MessageExport)));
             actionModeViews.add(actionMode.addItemWithWidth(delete, R.drawable.msg_delete, dp(48), LocaleController.getString(R.string.Delete)));
         }
+        actionMode.setItemVisibility(export_image, View.GONE);
         actionMode.setItemVisibility(edit, canEditMessagesCount == 1 && selectedMessagesIds[0].size() + selectedMessagesIds[1].size() == 1 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(copy, !isPeerNoForwards() && selectedMessagesCanCopyIds[0].size() + selectedMessagesCanCopyIds[1].size() != 0 ? View.VISIBLE : View.GONE);
         actionMode.setItemVisibility(star, selectedMessagesCanStarIds[0].size() + selectedMessagesCanStarIds[1].size() != 0 ? View.VISIBLE : View.GONE);
@@ -13298,6 +13342,45 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    public void jumpToBeginningOfChat() {
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        if (endReached[0] && chatLayoutManager != null && chatAdapter != null) {
+            int lastVisible = chatLayoutManager.findLastVisibleItemPosition();
+            int totalItems = chatAdapter.getItemCount();
+            if (lastVisible >= totalItems - 3) {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyAlreadyAtBeginning)).show();
+                return;
+            }
+        }
+        wasManualScroll = true;
+        if (textSelectionHelper != null) {
+            textSelectionHelper.cancelTextSelectionRunnable();
+        }
+        if (endReached[0] || isSecretChat()) {
+            MessageObject oldestObj = null;
+            for (int a = messages.size() - 1; a >= 0; a--) {
+                MessageObject obj = messages.get(a);
+                if (obj != null && obj.getId() != 0 && !obj.isDateObject) {
+                    oldestObj = obj;
+                    break;
+                }
+            }
+            if (oldestObj != null) {
+                int loadIdx = (mergeDialogId != 0 && oldestObj.getDialogId() == mergeDialogId) ? 1 : 0;
+                scrollToMessageId(oldestObj.getId(), 0, false, loadIdx, true, 0);
+                return;
+            }
+        }
+        int targetId = 1;
+        if (isTopic || (isThreadChat() && threadMessageId != 0)) {
+            targetId = (int) threadMessageId;
+        }
+        jumpingToBeginning = true;
+        scrollToMessageId(targetId, 0, false, 0, true, 0);
+    }
+
     private boolean approved;
     public void processInlineBotWebView(TLRPC.TL_inlineBotWebView object) {
         final Runnable open = () -> {
@@ -14662,15 +14745,16 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         final long elapsed = SystemClock.uptimeMillis() - lastAdaptiveSampleTimeMs;
-        if (elapsed >= 80L) {
+        if (elapsed >= 115L) {
             cancelAdaptiveGlassContrastTick();
             updateAdaptiveGlassContrast(false);
         } else if (!adaptiveContrastTickPosted && contentView != null) {
             adaptiveContrastTickPosted = true;
-            contentView.postDelayed(adaptiveContrastTickRunnable, Math.max(16L, 84L - elapsed));
+            contentView.postDelayed(adaptiveContrastTickRunnable, Math.max(16L, 118L - elapsed));
         }
     }
 
+    private int lastAdaptiveChatScrollSig = Integer.MIN_VALUE;
     private final GlassContrastHelper.HorizontalAdaptiveBand pinnedNameAdaptiveBand = new GlassContrastHelper.HorizontalAdaptiveBand();
     private final GlassContrastHelper.HorizontalAdaptiveBand pinnedMsgAdaptiveBand = new GlassContrastHelper.HorizontalAdaptiveBand();
 
@@ -14691,9 +14775,15 @@ public class ChatActivity extends BaseFragment implements
                 : chatListView;
 
         final long now = SystemClock.uptimeMillis();
-        if (!forceSample && (now - lastAdaptiveSampleTimeMs < 80L)) {
+        if (!forceSample && (now - lastAdaptiveSampleTimeMs < 115L)) {
             return;
         }
+        final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(sampleTarget);
+        if (!forceSample && scrollSig == lastAdaptiveChatScrollSig) {
+            lastAdaptiveSampleTimeMs = now;
+            return;
+        }
+        lastAdaptiveChatScrollSig = scrollSig;
         lastAdaptiveSampleTimeMs = now;
 
         final float topBackdropLuma = getTopBackdropLuminance();
@@ -15128,7 +15218,7 @@ public class ChatActivity extends BaseFragment implements
                 if (!endReached[0]) {
                     loading = true;
                     waitingForLoad.add(lastLoadIndex);
-                    if (messagesByDays.size() != 0) {
+                    if (messagesByDays.size() != 0 || (maxMessageId[0] > 0 && maxMessageId[0] != Integer.MAX_VALUE)) {
                         getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 50, maxMessageId[0], 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
                     } else {
                         getMessagesController().loadMessages(dialog_id, mergeDialogId, false, 50, 0, 0, !cacheEndReached[0], minDate[0], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
@@ -15369,7 +15459,7 @@ public class ChatActivity extends BaseFragment implements
 
     @Override
     public boolean dismissDialogOnPause(Dialog dialog) {
-        return dialog != chatAttachAlert && dialog != chatThemeBottomSheet && !(dialog instanceof BotWebViewSheet) && super.dismissDialogOnPause(dialog);
+        return dialog != chatAttachAlert && dialog != chatThemeBottomSheet && !(dialog instanceof BotWebViewSheet) && !(dialog instanceof com.exteragram.messenger.messageexport.ui.MessageExportSheet) && super.dismissDialogOnPause(dialog);
     }
 
     int waitingForWebpageId;
@@ -17000,7 +17090,8 @@ public class ChatActivity extends BaseFragment implements
         if (messageObject == null || messageObject.isOut() || !messageObject.isSecretMedia() || messageObject.messageOwner.ttl != 0x7FFFFFFF) {
             return null;
         }
-        final boolean saveDeleted = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages();
+        final boolean saveDeleted = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(dialog_id);
         if (saveDeleted) {
             org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount).precacheEphemeralMediaAsync(messageObject);
         }
@@ -18782,7 +18873,89 @@ public class ChatActivity extends BaseFragment implements
         }
 
         private final IBlur3Capture mDrawListImpl = this::drawListImpl;
-        private final IBlur3Capture mDrawList = this::drawList;
+        private final RectF tmpChatHashRectF = new RectF();
+        private final IBlur3Capture mDrawList = new IBlur3Capture() {
+            @Override
+            public void capture(Canvas canvas, RectF position) {
+                drawList(canvas, position);
+            }
+
+            @Override
+            public void captureCalculateHash(org.telegram.ui.Components.blur3.capture.IBlur3Hash builder, RectF position) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || chatListView == null) {
+                    builder.unsupported();
+                    return;
+                }
+                if (chatListView.hasActiveEdgeEffects() && chatListView.getOverScrollMode() != View.OVER_SCROLL_NEVER) {
+                    builder.unsupported();
+                    return;
+                }
+                if (chatListView.getItemAnimator() != null && chatListView.getItemAnimator().isRunning()) {
+                    builder.unsupported();
+                    return;
+                }
+                if (animatorSearchResultAsListVisibility.getFloatValue() > 0f
+                        || (searchViewPager != null && searchViewPager.getVisibility() == View.VISIBLE && searchViewPager.getAlpha() > 0f)) {
+                    builder.unsupported();
+                    return;
+                }
+                final float listX = chatListView.getX();
+                final float listY = chatListView.getY();
+                builder.add(getWidth());
+                builder.add(getHeight());
+                builder.add(Math.round(listX * 2f));
+                builder.add(Math.round(listY * 2f));
+                builder.add(Math.round(chatListView.getTranslationY() * 2f));
+
+                tmpChatHashRectF.set(position);
+                tmpChatHashRectF.offset(-listX, -listY);
+
+                for (int i = 0, n = chatListView.getChildCount(); i < n; i++) {
+                    final View child = chatListView.getChildAt(i);
+                    if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0f) {
+                        continue;
+                    }
+                    final float l = child.getX();
+                    final float t = child.getY();
+                    if (!tmpChatHashRectF.intersects(l, t, l + child.getWidth(), t + child.getHeight())) {
+                        continue;
+                    }
+                    if (child instanceof ChatMessageCell) {
+                        final ChatMessageCell cell = (ChatMessageCell) child;
+                        final MessageObject msg = cell.getMessageObject();
+                        final ImageReceiver photo = cell.getPhotoImage();
+                        if (photo != null) {
+                            final org.telegram.ui.Components.AnimatedFileDrawable anim = photo.getAnimation();
+                            if (anim != null && anim.isRunning()) {
+                                builder.add((int) (anim.getLastFrameTimestamp() / 50L));
+                            }
+                            final org.telegram.ui.Components.RLottieDrawable lottie = photo.getLottieAnimation();
+                            if (lottie != null && lottie.isRunning()) {
+                                builder.add(lottie.getCurrentFrame() >> 1);
+                            }
+                            final android.graphics.Bitmap bmp = photo.getBitmap();
+                            if (bmp != null && !bmp.isRecycled()) {
+                                builder.add(bmp.getGenerationId());
+                            }
+                        }
+                        if (msg != null && (msg.isVideo() || msg.isRoundVideo())
+                                && MediaController.getInstance().isPlayingMessage(msg)
+                                && !MediaController.getInstance().isMessagePaused()) {
+                            builder.add((int) (SystemClock.uptimeMillis() / 55L));
+                        }
+                        builder.add(msg != null ? msg.getId() : 0);
+                        builder.add(cell.isPressed() ? 1 : 0);
+                        builder.add(cell.getPaddingTop());
+                    }
+                    builder.add(child);
+                    builder.add(Math.round(l * 2f));
+                    builder.add(Math.round(t * 2f));
+                    builder.add(Math.round(child.getAlpha() * 255f));
+                    builder.add(child.getWidth());
+                    builder.add(child.getHeight());
+                }
+            }
+        };
 
         private final RectF tmpRectF2 = new RectF();
 
@@ -20751,6 +20924,10 @@ public class ChatActivity extends BaseFragment implements
                 if (deleteItem != null) {
                     deleteItem.setVisibility(cantDeleteMessagesCount == 0 ? View.VISIBLE : View.GONE);
                 }
+                ActionBarMenuItem exportItem = actionBar.createActionMode().getItem(export_image);
+                if (exportItem != null) {
+                    exportItem.setVisibility(com.exteragram.messenger.messageexport.MessageExport.canExport(this, selectedMessagesIds) ? View.VISIBLE : View.GONE);
+                }
                 hasUnfavedSelected = false;
                 for (int a = 0; a < 2; a++) {
                     for (int b = 0; b < selectedMessagesCanStarIds[a].size(); b++) {
@@ -22276,6 +22453,25 @@ public class ChatActivity extends BaseFragment implements
             if (load_type == 4) {
                 postponedScrollMessageId = startLoadFromMessageId;
             }
+            if (jumpingToBeginning && !messArr.isEmpty()) {
+                boolean found = false;
+                for (int k = 0; k < messArr.size(); k++) {
+                    if (messArr.get(k).getId() == postponedScrollMessageId) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    for (int a = messArr.size() - 1; a >= 0; a--) {
+                        MessageObject obj = messArr.get(a);
+                        if (obj != null && obj.getId() > 0 && !obj.isDateObject) {
+                            postponedScrollMessageId = obj.getId();
+                            startLoadFromMessageId = obj.getId();
+                            break;
+                        }
+                    }
+                }
+            }
 
             if (progressDialog != null) {
                 progressDialog.dismiss();
@@ -22542,6 +22738,7 @@ public class ChatActivity extends BaseFragment implements
         boolean moveCurrentDateObject = false;
         boolean moveCurrentConversionObject = false;
         boolean scrolledToUnread = false;
+        boolean mirrlyFilteredAnyBlocked = false;
         for (int a = 0, N = messArr.size(); a < N; a++) {
             MessageObject obj = messArr.get(N - a - 1);
             TLRPC.MessageAction action = obj.messageOwner.action;
@@ -22652,6 +22849,10 @@ public class ChatActivity extends BaseFragment implements
             if (obj.messageOwner.action instanceof TLRPC.TL_messageActionChannelMigrateFrom) {
                 continue;
             }
+            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, obj)) {
+                mirrlyFilteredAnyBlocked = true;
+                continue;
+            }
 
             final boolean canAnimateMessage = needAnimateToMessage != null && needAnimateToMessage.getId() == messageId && messageId < 0 && chatMode != MODE_SCHEDULED
                 && (chatMode != MODE_QUICK_REPLIES || messages.size() + 1 < getMessagesController().config.quickReplyMessagesLimit.get())
@@ -22672,6 +22873,33 @@ public class ChatActivity extends BaseFragment implements
             }
             if (oldMessage == null && oldMessagesDict != null) {
                 oldMessage = oldMessagesDict.get(messageId);
+            }
+            if (obj != null && obj.messageOwner != null
+                    && chatMode != MODE_SCHEDULED
+                    && chatMode != MODE_QUICK_REPLIES
+                    && chatMode != MODE_WELCOME_MESSAGES
+                    && chatMode != MODE_SAVED) {
+                long effDid = obj.getDialogId() != 0 ? obj.getDialogId() : (loadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id);
+                org.telegram.messenger.mirrly.MirrlyDeletedStorage delStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+                if (effDid != 0 && effDid != getUserConfig().getClientUserId() && !delStorage.peekForcePhysicalDelete(effDid, messageId)) {
+                    if (oldMessage != null && oldMessage.isMirrlyDeleted() && oldMessage.messageOwner != null) {
+                        obj.messageOwner.mirrlyDeleted = true;
+                        if (obj.messageOwner.mirrlyDeletedAt == 0) {
+                            obj.messageOwner.mirrlyDeletedAt = oldMessage.messageOwner.mirrlyDeletedAt;
+                        }
+                        if (oldMessage.messageOwner.mirrlyDeletedByMe) {
+                            obj.messageOwner.mirrlyDeletedByMe = true;
+                        }
+                        if (!TextUtils.isEmpty(oldMessage.messageOwner.mirrlySavedAttachPath)) {
+                            obj.messageOwner.mirrlySavedAttachPath = oldMessage.messageOwner.mirrlySavedAttachPath;
+                            if (TextUtils.isEmpty(obj.messageOwner.attachPath)) {
+                                obj.messageOwner.attachPath = oldMessage.messageOwner.mirrlySavedAttachPath;
+                            }
+                        }
+                    } else if (!obj.isMirrlyDeleted()) {
+                        delStorage.restoreDeletedFlagsIfKnown(obj.messageOwner, effDid);
+                    }
+                }
             }
             messagesDict[loadIndex].put(messageId, obj);
             ArrayList<MessageObject> dayArray = messagesByDays.get(obj.dateKey);
@@ -23204,7 +23432,32 @@ public class ChatActivity extends BaseFragment implements
             updateBottomOverlay();
         }
 
-        if (newRowsCount == 0 && (mergeDialogId != 0 && loadIndex == 0 || currentEncryptedChat != null && !endReached[0])) {
+        if (newRowsCount > 0) {
+            mirrlyBlockedAutoLoadPages = 0;
+        }
+        boolean mirrlyAutoLoadingMore = false;
+        if (mirrlyFilteredAnyBlocked && newRowsCount == 0 && mirrlyBlockedAutoLoadPages < 5 && !paused && chatMode != MODE_PINNED && chatMode != MODE_SCHEDULED && !isQuickRepliesOrWelcomeMessagesMode()) {
+            if (load_type == 1 && !forwardEndReached[loadIndex] && !loadingForward) {
+                mirrlyBlockedAutoLoadPages++;
+                mirrlyAutoLoadingMore = true;
+                loadingForward = true;
+                waitingForLoad.add(lastLoadIndex);
+                long targetDid = loadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id;
+                long targetMerge = loadIndex == 1 ? 0 : mergeDialogId;
+                getMessagesController().loadMessages(targetDid, targetMerge, false, 50, minMessageId[loadIndex], 0, true, maxDate[loadIndex], classGuid, 1, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            } else if (load_type != 1 && !endReached[loadIndex] && !loading) {
+                mirrlyBlockedAutoLoadPages++;
+                mirrlyAutoLoadingMore = true;
+                loading = true;
+                waitingForLoad.add(lastLoadIndex);
+                long targetDid = loadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id;
+                long targetMerge = loadIndex == 1 ? 0 : mergeDialogId;
+                int nextMaxId = (maxMessageId[loadIndex] > 0 && maxMessageId[loadIndex] != Integer.MAX_VALUE) ? maxMessageId[loadIndex] : 0;
+                getMessagesController().loadMessages(targetDid, targetMerge, false, 50, nextMaxId, 0, !cacheEndReached[loadIndex], minDate[loadIndex], classGuid, 0, 0, chatMode, threadMessageId, replyMaxReadId, lastLoadIndex++, isTopic);
+            }
+        }
+
+        if (newRowsCount == 0 && (mirrlyAutoLoadingMore && messages.isEmpty() || mergeDialogId != 0 && loadIndex == 0 || currentEncryptedChat != null && !endReached[0])) {
             first = true;
             if (chatListView != null) {
                 chatListView.setEmptyView(null);
@@ -23287,6 +23540,7 @@ public class ChatActivity extends BaseFragment implements
             }
         }
         chatWasReset = false;
+        jumpingToBeginning = false;
 
         if (isFirstLoading) {
             // Widgets on screen with no height yet are given the open animation's wait to get theirs.
@@ -23361,6 +23615,7 @@ public class ChatActivity extends BaseFragment implements
                 messageEnterTransitionContainer.invalidate();
             }
         } else if (id == NotificationCenter.loadingMessagesFailed) {
+            jumpingToBeginning = false;
             if ((Integer) args[0] == classGuid && args[2] instanceof TLRPC.TL_error) {
                 TLRPC.TL_error e = (TLRPC.TL_error) args[2];
                 if ("FROZEN_METHOD_INVALID".equals(e.text)) {
@@ -23541,7 +23796,13 @@ public class ChatActivity extends BaseFragment implements
                 int mode = (Integer) args[3];
                 if (mode != chatMode && chatMode != MODE_SAVED && chatMode != MODE_SUGGESTIONS) {
                     if (chatMode != MODE_SCHEDULED && mode == MODE_SCHEDULED && !isPaused && LaunchActivity.getSafeLastFragment() == this && messagePreviewParams == null) {
-                        if (!arr.isEmpty() && arr.get(0).getId() < 0) {
+                        if (org.telegram.messenger.mirrly.MirrlyGhostController.isRecentAutoScheduledSend(did)) {
+                            int delaySec = org.telegram.messenger.mirrly.MirrlyGhostController.getLastAutoScheduledDelaySec();
+                            BulletinFactory.of(this).createSimpleBulletin(
+                                    R.raw.done,
+                                    LocaleController.formatString("MirrlyGhostAutoScheduledBulletin", R.string.MirrlyGhostAutoScheduledBulletin, delaySec)
+                            ).show();
+                        } else if (!arr.isEmpty() && arr.get(0).getId() < 0) {
                             openScheduledMessages(arr.get(0).getId(), arr.get(0).messageOwner != null && arr.get(0).messageOwner.video_processing_pending);
                         }
                     }
@@ -24773,16 +25034,33 @@ public class ChatActivity extends BaseFragment implements
             TLRPC.Message message = (TLRPC.Message) args[0];
             MessageObject existMessageObject = messagesDict[0].get(message.id);
             if (existMessageObject != null) {
-                existMessageObject.messageOwner.media = message.media;
-                existMessageObject.messageOwner.attachPath = message.attachPath;
-                if (message.mirrlyDeleted) {
+                boolean preserveOldMedia = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                        && (existMessageObject.isMirrlyDeleted() || (existMessageObject.messageOwner != null && (!TextUtils.isEmpty(existMessageObject.messageOwner.mirrlySavedAttachPath) || existMessageObject.messageOwner.mirrlyDeleted)))
+                        && org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(message);
+                if (!preserveOldMedia) {
+                    existMessageObject.messageOwner.media = message.media;
+                    existMessageObject.messageOwner.attachPath = message.attachPath;
+                } else {
+                    if (TextUtils.isEmpty(existMessageObject.messageOwner.attachPath) && !TextUtils.isEmpty(existMessageObject.messageOwner.mirrlySavedAttachPath)) {
+                        existMessageObject.messageOwner.attachPath = existMessageObject.messageOwner.mirrlySavedAttachPath;
+                    }
                     existMessageObject.messageOwner.mirrlyDeleted = true;
-                    existMessageObject.messageOwner.mirrlyDeletedAt = message.mirrlyDeletedAt;
-                    existMessageObject.messageOwner.mirrlyDeletedByMe = message.mirrlyDeletedByMe;
-                    existMessageObject.messageOwner.mirrlySavedAttachPath = message.mirrlySavedAttachPath;
-                    existMessageObject.messageOwner.ttl = message.ttl;
-                    existMessageObject.messageOwner.destroyTime = message.destroyTime;
-                    existMessageObject.messageOwner.destroyTimeMillis = message.destroyTimeMillis;
+                    existMessageObject.messageOwner.ttl = 0;
+                    existMessageObject.messageOwner.destroyTime = 0;
+                    existMessageObject.messageOwner.destroyTimeMillis = 0;
+                    existMessageObject.forceExpired = false;
+                    existMessageObject.checkMediaExistance();
+                }
+                if (message.mirrlyDeleted || preserveOldMedia) {
+                    existMessageObject.messageOwner.mirrlyDeleted = true;
+                    existMessageObject.messageOwner.mirrlyDeletedAt = message.mirrlyDeletedAt != 0 ? message.mirrlyDeletedAt : (existMessageObject.messageOwner.mirrlyDeletedAt != 0 ? existMessageObject.messageOwner.mirrlyDeletedAt : (int) (System.currentTimeMillis() / 1000L));
+                    existMessageObject.messageOwner.mirrlyDeletedByMe = message.mirrlyDeletedByMe || existMessageObject.messageOwner.mirrlyDeletedByMe;
+                    if (!TextUtils.isEmpty(message.mirrlySavedAttachPath)) {
+                        existMessageObject.messageOwner.mirrlySavedAttachPath = message.mirrlySavedAttachPath;
+                    }
+                    existMessageObject.messageOwner.ttl = 0;
+                    existMessageObject.messageOwner.destroyTime = 0;
+                    existMessageObject.messageOwner.destroyTimeMillis = 0;
                     existMessageObject.forceExpired = false;
                     existMessageObject.checkMediaExistance();
                 }
@@ -25631,12 +25909,32 @@ public class ChatActivity extends BaseFragment implements
                 });
             }
         } else if (id == NotificationCenter.mirrlyDeletedDidUpdate || id == NotificationCenter.mirrlyDeletedAppearanceChanged) {
+            if (id == NotificationCenter.mirrlyDeletedDidUpdate
+                    && chatMode != MODE_SCHEDULED
+                    && chatMode != MODE_QUICK_REPLIES
+                    && chatMode != MODE_WELCOME_MESSAGES
+                    && chatMode != MODE_SAVED
+                    && dialog_id != 0
+                    && dialog_id != getUserConfig().getClientUserId()) {
+                org.telegram.messenger.mirrly.MirrlyDeletedStorage delStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+                for (int i = 0, n = messages.size(); i < n; i++) {
+                    MessageObject mo = messages.get(i);
+                    if (mo != null && mo.messageOwner != null && !mo.isDateObject) {
+                        long moDid = mo.getDialogId() != 0 ? mo.getDialogId() : dialog_id;
+                        delStorage.restoreDeletedFlagsIfKnown(mo.messageOwner, moDid);
+                    }
+                }
+            }
             if (chatListView != null) {
                 AndroidUtilities.forEachViews(chatListView, view -> {
                     if (view instanceof ChatMessageCell) {
                         ((ChatMessageCell) view).updateMirrlyDeletedState(false);
                     }
                 });
+                chatListView.invalidate();
+            }
+            if (fragmentView != null) {
+                fragmentView.invalidate();
             }
         } else if (id == NotificationCenter.goingToPreviewTheme) {
             isPauseOnThemePreview = true;
@@ -26067,6 +26365,38 @@ public class ChatActivity extends BaseFragment implements
                         }
                         cell.invalidate();
                     }
+                }
+            }
+        } else if (id == NotificationCenter.mirrlyBlockedUsersUpdated) {
+            int updatedAccount = args != null && args.length > 0 && args[0] instanceof Integer ? (Integer) args[0] : -1;
+            if (updatedAccount == -1 || updatedAccount == currentAccount) {
+                if (currentUser != null && !UserObject.isReplyUser(currentUser)) {
+                    boolean oldValue = userBlocked;
+                    userBlocked = getMessagesController().blockePeers.indexOfKey(currentUser.id) >= 0
+                            || org.telegram.messenger.mirrly.MirrlyBlockedUsersController.isPeerBlocked(currentAccount, currentUser.id);
+                    if (oldValue != userBlocked) {
+                        updateBottomOverlay();
+                    }
+                }
+                updatePinnedMessageView(true);
+                if (avatarContainer != null) {
+                    avatarContainer.updateSubtitle(true);
+                }
+                if (dialog_id != getUserConfig().getClientUserId()
+                        && (chatMode == MODE_DEFAULT || chatMode == MODE_SUGGESTIONS)
+                        && !isQuickRepliesOrWelcomeMessagesMode()
+                        && fragmentView != null) {
+                    mirrlyBlockedAutoLoadPages = 0;
+                    resetForReload();
+                    firstLoadMessages();
+                } else {
+                    for (int i = 0, n = messages.size(); i < n; i++) {
+                        MessageObject msg = messages.get(i);
+                        if (msg != null) {
+                            msg.forceUpdate = true;
+                        }
+                    }
+                    updateVisibleRows();
                 }
             }
         } else if (id == NotificationCenter.didLoadChatAdmins) {
@@ -26582,7 +26912,7 @@ public class ChatActivity extends BaseFragment implements
     private Pattern sponsoredUrlPattern;
     private MessageObject botSponsoredMessage;
     private void addSponsoredMessages(boolean animated) {
-        if (sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {
+        if (sponsoredMessagesAdded || chatMode != 0 || !ChatObject.isChannel(currentChat) && !UserObject.isBot(currentUser) || !forwardEndReached[0] || org.telegram.messenger.mirrly.MirrlyConfig.isHideSponsoredMessagesEnabled() || getUserConfig().isPremium() && getMessagesController().isSponsoredDisabled() || isReport()) {
             return;
         }
         MessagesController.SponsoredMessagesInfo res = getMessagesController().getSponsoredMessages(dialog_id);
@@ -27288,6 +27618,15 @@ public class ChatActivity extends BaseFragment implements
                 if (obj.messageOwner instanceof TLRPC.TL_messageEmpty) {
                     continue;
                 }
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, obj)) {
+                    currentMaxDate = Math.max(currentMaxDate, obj.messageOwner.date);
+                    if (messageId > 0) {
+                        last_message_id = Math.max(last_message_id, messageId);
+                    } else if (currentEncryptedChat != null) {
+                        last_message_id = Math.min(last_message_id, messageId);
+                    }
+                    continue;
+                }
                 if (!isTopic && threadMessageObject != null && obj.isReply() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionPinMessage)) {
                     int mid = obj.getReplyAnyMsgId();
                     if (threadMessageObject.getId() == mid) {
@@ -27422,6 +27761,22 @@ public class ChatActivity extends BaseFragment implements
                     continue;
                 }
                 if (obj.messageOwner instanceof TLRPC.TL_messageEmpty) {
+                    continue;
+                }
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, obj)) {
+                    if (minDate[0] == 0 || obj.messageOwner.date < minDate[0]) {
+                        minDate[0] = obj.messageOwner.date;
+                    }
+                    if (!MessageObject.isEphemeralMessageId(messageId)) {
+                        if (messageId > 0) {
+                            maxMessageId[0] = Math.min(messageId, maxMessageId[0]);
+                            minMessageId[0] = Math.max(messageId, minMessageId[0]);
+                        } else if (currentEncryptedChat != null) {
+                            maxMessageId[0] = Math.max(messageId, maxMessageId[0]);
+                            minMessageId[0] = Math.min(messageId, minMessageId[0]);
+                        }
+                    }
+                    maxDate[0] = Math.max(maxDate[0], obj.messageOwner.date);
                     continue;
                 }
                 if (threadMessageObject != null && threadMessageObject.messageOwner.replies != null && obj.isReply() && !(obj.messageOwner.action instanceof TLRPC.TL_messageActionPinMessage)) {
@@ -27982,16 +28337,32 @@ public class ChatActivity extends BaseFragment implements
 
         int commentsDeleted = 0;
         final org.telegram.messenger.mirrly.MirrlyDeletedStorage mirrlyDeletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
-        final boolean mirrlySaveDeletedEnabled = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages();
+        final boolean mirrlySaveDeletedEnabled = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(dialog_id);
         final long mirrlySelfUserId = getUserConfig().getClientUserId();
         final boolean mirrlyEligibleChatMode = chatMode != MODE_SCHEDULED
                 && chatMode != MODE_QUICK_REPLIES
                 && chatMode != MODE_WELCOME_MESSAGES
                 && chatMode != MODE_SAVED;
+        HashSet<MessageObject> mirrlyNewlyPreserved = null;
+        HashSet<MessageObject> mirrlyTouchedPreserved = null;
+        HashSet<Long> mirrlyTouchedGroups = null;
+        final int mirrlyDeletedTimestamp = (int) (System.currentTimeMillis() / 1000L);
         for (int a = 0; a < size; a++) {
             Integer mid = markAsDeletedMessages.get(a);
-            MessageObject obj = chatAdapter != null && chatAdapter.isFiltered ? filteredMessagesDict.get(mid) : messagesDict[loadIndex].get(mid);
-            final long objDid = obj != null && obj.getDialogId() != 0 ? obj.getDialogId() : (loadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id);
+            int objLoadIndex = loadIndex;
+            MessageObject mainObj = messagesDict[loadIndex].get(mid);
+            if (mainObj == null && channelId == 0 && mergeDialogId != 0 && loadIndex == 0) {
+                mainObj = messagesDict[1].get(mid);
+                if (mainObj != null) {
+                    objLoadIndex = 1;
+                }
+            }
+            MessageObject filtObj = filteredMessagesDict != null ? filteredMessagesDict.get(mid) : null;
+            MessageObject obj = (chatAdapter != null && chatAdapter.isFiltered)
+                    ? (filtObj != null ? filtObj : mainObj)
+                    : mainObj;
+            final long objDid = obj != null && obj.getDialogId() != 0 ? obj.getDialogId() : (objLoadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id);
             final boolean isForcePhysicalDelete = obj != null && mirrlyDeletedStorage.peekForcePhysicalDelete(objDid, mid);
             final boolean eligibleObject = obj != null
                     && !obj.deleted
@@ -28006,18 +28377,57 @@ public class ChatActivity extends BaseFragment implements
             final boolean canPreserveNow = eligibleObject && mirrlySaveDeletedEnabled;
             final boolean isMirrlyPreserved = canPreserveNow || (eligibleObject && obj.isMirrlyDeleted());
             if (isMirrlyPreserved) {
+                final boolean keepByMe = mirrlyDeletedStorage.peekPendingKeepByMe(objDid, mid);
                 final boolean justMarkedDeleted = !obj.isMirrlyDeleted();
                 if (justMarkedDeleted) {
                     obj.messageOwner.mirrlyDeleted = true;
                     if (obj.messageOwner.mirrlyDeletedAt == 0) {
-                        obj.messageOwner.mirrlyDeletedAt = (int) (System.currentTimeMillis() / 1000L);
+                        obj.messageOwner.mirrlyDeletedAt = mirrlyDeletedTimestamp;
                     }
-                    if (mirrlyDeletedStorage.peekPendingKeepByMe(objDid, mid)) {
+                    if (keepByMe) {
                         obj.messageOwner.mirrlyDeletedByMe = true;
                     }
                     if (obj.isSecretMedia()) {
                         mirrlyDeletedStorage.precacheEphemeralMediaAsync(obj);
                     }
+                    if (mirrlyNewlyPreserved == null) {
+                        mirrlyNewlyPreserved = new HashSet<>();
+                    }
+                    mirrlyNewlyPreserved.add(obj);
+                }
+                if (mainObj != null && mainObj != obj && mainObj.messageOwner != null) {
+                    mainObj.messageOwner.mirrlyDeleted = true;
+                    if (mainObj.messageOwner.mirrlyDeletedAt == 0) {
+                        mainObj.messageOwner.mirrlyDeletedAt = mirrlyDeletedTimestamp;
+                    }
+                    if (keepByMe) {
+                        mainObj.messageOwner.mirrlyDeletedByMe = true;
+                    }
+                }
+                if (filtObj != null && filtObj != obj && filtObj.messageOwner != null) {
+                    filtObj.messageOwner.mirrlyDeleted = true;
+                    if (filtObj.messageOwner.mirrlyDeletedAt == 0) {
+                        filtObj.messageOwner.mirrlyDeletedAt = mirrlyDeletedTimestamp;
+                    }
+                    if (keepByMe) {
+                        filtObj.messageOwner.mirrlyDeletedByMe = true;
+                    }
+                }
+                if (mirrlyTouchedPreserved == null) {
+                    mirrlyTouchedPreserved = new HashSet<>();
+                }
+                mirrlyTouchedPreserved.add(obj);
+                if (mainObj != null) {
+                    mirrlyTouchedPreserved.add(mainObj);
+                }
+                if (filtObj != null) {
+                    mirrlyTouchedPreserved.add(filtObj);
+                }
+                if (obj.getGroupId() != 0) {
+                    if (mirrlyTouchedGroups == null) {
+                        mirrlyTouchedGroups = new HashSet<>();
+                    }
+                    mirrlyTouchedGroups.add(obj.getGroupId());
                 }
                 if (selectedObject == obj || selectedObjectGroup != null && selectedObjectGroup == groupedMessagesMap.get(obj.getGroupId())) {
                     closeMenu();
@@ -28025,25 +28435,9 @@ public class ChatActivity extends BaseFragment implements
                 if (editingMessageObject == obj) {
                     hideFieldPanel(true);
                 }
-                if (selectedMessagesIds[loadIndex].indexOfKey(mid) >= 0) {
+                if (selectedMessagesIds[objLoadIndex].indexOfKey(mid) >= 0) {
                     updatedSelected = true;
                     addToSelectedMessages(obj, false, updatedSelectedLast = (a == size - 1));
-                }
-                if (chatListView != null) {
-                    AndroidUtilities.forEachViews(chatListView, view -> {
-                        if (view instanceof ChatMessageCell) {
-                            ChatMessageCell cell = (ChatMessageCell) view;
-                            MessageObject cellObj = cell.getMessageObject();
-                            MessageObject.GroupedMessages cellGroup = cell.getCurrentMessagesGroup();
-                            if (cellObj == obj || (cellGroup != null && cellGroup.messages != null && cellGroup.messages.contains(obj))) {
-                                if (justMarkedDeleted) {
-                                    cell.animateMirrlyDeletedTransition();
-                                } else {
-                                    cell.updateMirrlyDeletedState(false);
-                                }
-                            }
-                        }
-                    });
                 }
                 continue;
             }
@@ -28209,6 +28603,42 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
+        if (mirrlyTouchedPreserved != null && !mirrlyTouchedPreserved.isEmpty()) {
+            final HashSet<MessageObject> finalNewly = mirrlyNewlyPreserved;
+            final HashSet<MessageObject> finalTouched = mirrlyTouchedPreserved;
+            final HashSet<Long> finalGroups = mirrlyTouchedGroups;
+            if (chatListView != null) {
+                AndroidUtilities.forEachViews(chatListView, view -> {
+                    if (view instanceof ChatMessageCell) {
+                        ChatMessageCell cell = (ChatMessageCell) view;
+                        MessageObject cellObj = cell.getMessageObject();
+                        MessageObject.GroupedMessages cellGroup = cell.getCurrentMessagesGroup();
+                        boolean match = (cellObj != null && finalTouched.contains(cellObj))
+                                || (cellGroup != null && finalGroups != null && finalGroups.contains(cellGroup.groupId));
+                        if (match) {
+                            boolean animateCell = (cellObj != null && finalNewly != null && finalNewly.contains(cellObj));
+                            if (!animateCell && cellGroup != null && cellGroup.messages != null && finalNewly != null) {
+                                for (int gi = 0, gn = cellGroup.messages.size(); gi < gn; gi++) {
+                                    if (finalNewly.contains(cellGroup.messages.get(gi))) {
+                                        animateCell = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (animateCell) {
+                                cell.animateMirrlyDeletedTransition();
+                            } else {
+                                cell.updateMirrlyDeletedState(false);
+                            }
+                        }
+                    }
+                });
+                chatListView.invalidate();
+            }
+            if (fragmentView != null) {
+                fragmentView.invalidate();
+            }
+        }
         if (updatedReplies) {
             updateReplyMessageHeader(true);
         }
@@ -28290,40 +28720,47 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
             if (chatAdapter != null && !chatAdapter.isFrozen) {
-                int prevHintRow = chatAdapter.hintRow;
-                int prevHintRow2 = chatAdapter.hintRow2;
-                int prevLoadingUpRow = chatAdapter.loadingUpRow;
-                int prevLoadingDownRow = chatAdapter.loadingDownRow;
-                int prevUserNameTimeRow = chatAdapter.userNameTimeRow;
-                int prevUserPhotoTimeRow = chatAdapter.userPhotoTimeRow;
-                for (int a = 0, N = removedIndexes.size(); a < N; a++) {
-                    final int pos = removedIndexes.get(a);
-                    chatAdapter.notifyItemRemoved(pos, thanosMessagesIndexes.contains(pos));
-                }
-                if (!isThreadChat() || messages.size() <= 3) {
-                    removeUnreadPlane(false);
-                }
-                if (chatAdapter.getMessages().isEmpty()) {
-                    if (prevLoadingUpRow >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
-                    }
-                    if (prevLoadingDownRow >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
-                    }
-                    if (prevHintRow >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
-                    }
-                    if (prevHintRow2 >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
-                    }
-                    if (prevUserNameTimeRow >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
-                    }
-                    if (prevUserPhotoTimeRow >= 0) {
-                        chatAdapter.notifyItemRemoved(0);
+                if (removedIndexes.size() > 1) {
+                    chatAdapter.notifyMessagesRemovedBatch(removedIndexes, thanosMessagesIndexes);
+                    if (!isThreadChat() || messages.size() <= 3) {
+                        removeUnreadPlane(false);
                     }
                 } else {
-                    chatAdapter.notifyItemRangeChanged(chatAdapter.messagesStartRow, chatAdapter.getMessages().size());
+                    int prevHintRow = chatAdapter.hintRow;
+                    int prevHintRow2 = chatAdapter.hintRow2;
+                    int prevLoadingUpRow = chatAdapter.loadingUpRow;
+                    int prevLoadingDownRow = chatAdapter.loadingDownRow;
+                    int prevUserNameTimeRow = chatAdapter.userNameTimeRow;
+                    int prevUserPhotoTimeRow = chatAdapter.userPhotoTimeRow;
+                    for (int a = 0, N = removedIndexes.size(); a < N; a++) {
+                        final int pos = removedIndexes.get(a);
+                        chatAdapter.notifyItemRemoved(pos, thanosMessagesIndexes.contains(pos));
+                    }
+                    if (!isThreadChat() || messages.size() <= 3) {
+                        removeUnreadPlane(false);
+                    }
+                    if (chatAdapter.getMessages().isEmpty()) {
+                        if (prevLoadingUpRow >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                        if (prevLoadingDownRow >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                        if (prevHintRow >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                        if (prevHintRow2 >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                        if (prevUserNameTimeRow >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                        if (prevUserPhotoTimeRow >= 0) {
+                            chatAdapter.notifyItemRemoved(0);
+                        }
+                    } else {
+                        chatAdapter.notifyItemRangeChanged(chatAdapter.messagesStartRow, chatAdapter.getMessages().size());
+                    }
                 }
             }
             updateVisibleRows();
@@ -28454,6 +28891,47 @@ public class ChatActivity extends BaseFragment implements
                         messageObject.mediaExists = old.mediaExists;
                     } else {
                         messageObject.checkMediaExistance();
+                    }
+                }
+                if (old.messageOwner != null && messageObject.messageOwner != null) {
+                    long effDid = messageObject.getDialogId() != 0 ? messageObject.getDialogId() : (loadIndex == 1 && mergeDialogId != 0 ? mergeDialogId : dialog_id);
+                    org.telegram.messenger.mirrly.MirrlyDeletedStorage delStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+                    if (effDid != 0 && effDid != getUserConfig().getClientUserId() && !delStorage.peekForcePhysicalDelete(effDid, old.getId())) {
+                        boolean preserveOldMedia = org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                                && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(effDid)
+                                && (old.isMirrlyDeleted() || !TextUtils.isEmpty(old.messageOwner.mirrlySavedAttachPath) || delStorage.hasDeletedRecord(effDid, old.getId()))
+                                && org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(messageObject.messageOwner);
+                        if (preserveOldMedia && !org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(old.messageOwner)) {
+                            messageObject.messageOwner.media = old.messageOwner.media;
+                            messageObject.messageOwner.attachPath = !TextUtils.isEmpty(old.messageOwner.mirrlySavedAttachPath) ? old.messageOwner.mirrlySavedAttachPath : old.messageOwner.attachPath;
+                            messageObject.messageOwner.mirrlySavedAttachPath = old.messageOwner.mirrlySavedAttachPath;
+                            messageObject.messageOwner.mirrlyDeleted = true;
+                            messageObject.messageOwner.mirrlyDeletedAt = old.messageOwner.mirrlyDeletedAt != 0 ? old.messageOwner.mirrlyDeletedAt : (int) (System.currentTimeMillis() / 1000L);
+                            messageObject.messageOwner.mirrlyDeletedByMe = old.messageOwner.mirrlyDeletedByMe;
+                            messageObject.messageOwner.ttl = 0;
+                            messageObject.messageOwner.destroyTime = 0;
+                            messageObject.messageOwner.destroyTimeMillis = 0;
+                            messageObject.forceExpired = false;
+                            messageObject.setType();
+                            messageObject.checkMediaExistance();
+                            messageObject.generateThumbs(false);
+                        } else if (old.isMirrlyDeleted()) {
+                            messageObject.messageOwner.mirrlyDeleted = true;
+                            if (messageObject.messageOwner.mirrlyDeletedAt == 0) {
+                                messageObject.messageOwner.mirrlyDeletedAt = old.messageOwner.mirrlyDeletedAt;
+                            }
+                            if (old.messageOwner.mirrlyDeletedByMe) {
+                                messageObject.messageOwner.mirrlyDeletedByMe = true;
+                            }
+                            if (!TextUtils.isEmpty(old.messageOwner.mirrlySavedAttachPath)) {
+                                messageObject.messageOwner.mirrlySavedAttachPath = old.messageOwner.mirrlySavedAttachPath;
+                                if (TextUtils.isEmpty(messageObject.messageOwner.attachPath)) {
+                                    messageObject.messageOwner.attachPath = old.messageOwner.mirrlySavedAttachPath;
+                                }
+                            }
+                        } else if (!messageObject.isMirrlyDeleted()) {
+                            delStorage.restoreDeletedFlagsIfKnown(messageObject.messageOwner, effDid);
+                        }
                     }
                 }
                 messagesDict[loadIndex].put(old.getId(), messageObject);
@@ -30090,6 +30568,22 @@ public class ChatActivity extends BaseFragment implements
                 pinnedMessageObject = messagesDict[0].get(currentPinnedMessageId);
             }
             pinned_msg_id = currentPinnedMessageId;
+            if (pinnedMessageObject != null && org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, pinnedMessageObject)) {
+                pinnedMessageObject = null;
+                pinned_msg_id = 0;
+                for (int i = 0, n = pinnedMessageIds.size(); i < n; i++) {
+                    int candidateId = pinnedMessageIds.get(i);
+                    MessageObject candidate = pinnedMessageObjects.get(candidateId);
+                    if (candidate == null) {
+                        candidate = messagesDict[0].get(candidateId);
+                    }
+                    if (candidate != null && !org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, candidate)) {
+                        pinnedMessageObject = candidate;
+                        pinned_msg_id = candidateId;
+                        break;
+                    }
+                }
+            }
         } else {
             pinnedMessageObject = null;
             pinned_msg_id = 0;
@@ -31529,6 +32023,7 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onResume() {
         super.onResume();
+        com.exteragram.messenger.messageexport.ChatScreenshotExportBridge.onChatResumed(this);
         checkShowBlur(false);
         activityResumeTime = System.currentTimeMillis();
         if (openImport && getSendMessagesHelper().getImportingHistory(dialog_id) != null) {
@@ -31745,6 +32240,7 @@ public class ChatActivity extends BaseFragment implements
     @Override
     public void onPause() {
         super.onPause();
+        com.exteragram.messenger.messageexport.ChatScreenshotExportBridge.onChatPaused(this);
         scrolling = false;
         if (scrimPopupWindow != null) {
             scrimPopupWindow.setPauseNotifications(false);
@@ -35128,11 +35624,17 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void saveMessageToGallery(MessageObject messageObject) {
-        String path = messageObject.messageOwner.attachPath;
+        String path = messageObject.messageOwner != null ? messageObject.messageOwner.attachPath : null;
         if (!TextUtils.isEmpty(path)) {
             File temp = new File(path);
             if (!temp.exists()) {
                 path = null;
+            }
+        }
+        if (TextUtils.isEmpty(path)) {
+            File resolved = org.telegram.messenger.mirrly.MirrlyDeletedStorage.resolveReadableFileForMessage(currentAccount, messageObject);
+            if (resolved != null && resolved.exists()) {
+                path = resolved.getAbsolutePath();
             }
         }
         if (TextUtils.isEmpty(path)) {
@@ -35175,7 +35677,22 @@ public class ChatActivity extends BaseFragment implements
                 return;
             }
         }
-        MediaController.saveFile(path, getParentActivity(), messageObject.isVideo() ? 1 : 0, null, null);
+        final String finalSavedPath = path;
+        boolean isVideoOrRound = messageObject.isVideo() || messageObject.isRoundVideo();
+        MediaController.saveFile(path, getParentActivity(), isVideoOrRound ? 1 : 0, null, null, uri -> {
+            if (messageObject.isMirrlyDeleted() || (messageObject.messageOwner != null && (!TextUtils.isEmpty(messageObject.messageOwner.mirrlySavedAttachPath) || messageObject.messageOwner.mirrlyDeleted))) {
+                String kind = messageObject.isRoundVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_ROUND : (messageObject.isVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_VIDEO : org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_PHOTO);
+                org.telegram.messenger.mirrly.MirrlyDeletedStorage.exportSavedAttachmentToPublicDownloadsAsync(
+                        finalSavedPath,
+                        kind,
+                        messageObject.getFileName(),
+                        messageObject.getMimeType(),
+                        messageObject.messageOwner != null ? messageObject.messageOwner.date : 0,
+                        messageObject.getDialogId(),
+                        messageObject.getId()
+                );
+            }
+        });
     }
 
     private void processSelectedOption(int option) {
@@ -35186,7 +35703,9 @@ public class ChatActivity extends BaseFragment implements
         switch (option) {
             case 9991: {
                 final MessageObject targetObj = selectedObject;
-                CharSequence currentTxt = targetObj.messageText != null ? targetObj.messageText : (targetObj.messageOwner != null ? targetObj.messageOwner.message : "");
+                CharSequence currentTxt = (targetObj.messageOwner != null && targetObj.messageOwner.message != null)
+                        ? targetObj.messageOwner.message
+                        : (targetObj.messageText != null ? targetObj.messageText : "");
                 MirrlyVaultSheets.showEditHistorySheet(this, targetObj.getDialogId(), targetObj.getId(), currentTxt);
                 break;
             }
@@ -35206,7 +35725,7 @@ public class ChatActivity extends BaseFragment implements
                 if (TextUtils.isEmpty(noteText)) {
                     BulletinFactory.of(this).createErrorBulletin(LocaleController.getString(R.string.MirrlyChatMenuSaveToNotesEmpty), themeDelegate).show();
                 } else {
-                    MirrlyVaultStorage.DossierNote saved = MirrlyVaultStorage.createRichStandaloneNote(
+                    MirrlyVaultStorage.DossierNote saved = MirrlyVaultStorage.getInstance(currentAccount).createRichStandaloneNote(
                             noteText,
                             entitiesB64Holder[0] != null ? entitiesB64Holder[0] : "",
                             false,
@@ -35239,6 +35758,28 @@ public class ChatActivity extends BaseFragment implements
                 if (targetObj != null && !actionBar.isActionModeShowed() && !isReport() && !inPreviewMode && !isInsideContainer
                         && (chatActivityEnterView == null || (!chatActivityEnterView.isRecordingAudioVideo() && !chatActivityEnterView.isRecordLocked()))) {
                     startSelectionActionMode(targetObj, false);
+                }
+                return;
+            }
+            case OPTION_MIRRLY_READ_UNTIL: {
+                final MessageObject targetObj = selectedObject;
+                selectedObject = null;
+                selectedObjectGroup = null;
+                selectedObjectToEditCaption = null;
+                closeMenu(true);
+                if (targetObj != null && targetObj.getId() > 0) {
+                    int date = targetObj.messageOwner != null ? targetObj.messageOwner.date : (int) (System.currentTimeMillis() / 1000);
+                    org.telegram.messenger.mirrly.MirrlyGhostController.sendServerReadUntil(currentAccount, dialog_id, targetObj.getId(), date, getThreadId());
+                    for (int a = 0; a < messages.size(); a++) {
+                        MessageObject obj = messages.get(a);
+                        if (obj != null && obj.getId() <= targetObj.getId() && !obj.isOut()) {
+                            obj.setIsRead();
+                        }
+                    }
+                    if (chatAdapter != null) {
+                        chatAdapter.notifyDataSetChanged();
+                    }
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadUntilSuccess)).show();
                 }
                 return;
             }
@@ -35664,6 +36205,12 @@ public class ChatActivity extends BaseFragment implements
                         }
                     }
                     if (TextUtils.isEmpty(path)) {
+                        File resolved = org.telegram.messenger.mirrly.MirrlyDeletedStorage.resolveReadableFileForMessage(currentAccount, selectedObject);
+                        if (resolved != null && resolved.exists()) {
+                            path = resolved.getAbsolutePath();
+                        }
+                    }
+                    if (TextUtils.isEmpty(path)) {
                         File f = FileLoader.getInstance(currentAccount).getPathToMessage(selectedObject.messageOwner);
                         if (f != null && f.exists()) {
                             path = f.getPath();
@@ -35681,9 +36228,22 @@ public class ChatActivity extends BaseFragment implements
                             path = f.getPath();
                         }
                     }
+                    final String finalDlPath = path;
                     MediaController.saveFile(path, getParentActivity(), 2, fileName, selectedObject.getDocument() != null ? selectedObject.getDocument().mime_type : "", uri -> {
                         if (getParentActivity() == null) {
                             return;
+                        }
+                        if (selectedObject.isMirrlyDeleted() || (selectedObject.messageOwner != null && (!TextUtils.isEmpty(selectedObject.messageOwner.mirrlySavedAttachPath) || selectedObject.messageOwner.mirrlyDeleted))) {
+                            String kind = selectedObject.isRoundVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_ROUND : (selectedObject.isVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_VIDEO : (selectedObject.isVoice() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_VOICE : org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_PHOTO));
+                            org.telegram.messenger.mirrly.MirrlyDeletedStorage.exportSavedAttachmentToPublicDownloadsAsync(
+                                    finalDlPath,
+                                    kind,
+                                    selectedObject.getFileName(),
+                                    selectedObject.getMimeType(),
+                                    selectedObject.messageOwner != null ? selectedObject.messageOwner.date : 0,
+                                    selectedObject.getDialogId(),
+                                    selectedObject.getId()
+                            );
                         }
                         final BulletinFactory.FileType fileType;
                         if (photo) {
@@ -39321,6 +39881,11 @@ public class ChatActivity extends BaseFragment implements
 
                     @Override
                     public void didPressReplyMessage(ChatActionCell cell, int id) {
+                        MessageObject actionObj = cell.getMessageObject();
+                        if (actionObj != null && org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, actionObj)) {
+                            BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyBlockedMessageHiddenToast)).show();
+                            return;
+                        }
                         Runnable scroll = () -> {
                             MessageObject messageObject = cell.getMessageObject();
                             scrollToMessageId(id, messageObject.getId(), true, messageObject.getDialogId() == mergeDialogId ? 1 : 0, true, 0);
@@ -40434,6 +40999,80 @@ public class ChatActivity extends BaseFragment implements
             }
         }
 
+        public void notifyMessagesRemovedBatch(ArrayList<Integer> removedIndexes, ArrayList<Integer> thanosMessagesIndexes) {
+            if (removedIndexes == null || removedIndexes.isEmpty()) {
+                return;
+            }
+            if (removedIndexes.size() == 1) {
+                final int pos = removedIndexes.get(0);
+                notifyItemRemoved(pos, thanosMessagesIndexes != null && thanosMessagesIndexes.contains(pos));
+                return;
+            }
+            if (BuildVars.LOGS_ENABLED) {
+                FileLog.d("notify messages removed batch count=" + removedIndexes.size());
+            }
+            final int prevRowCount = rowCount;
+            updateRowsInternal();
+            final boolean canAnimateBatch = fragmentBeginToShow
+                    && removedIndexes.size() <= 12
+                    && !getMessages().isEmpty()
+                    && (prevRowCount - rowCount) == removedIndexes.size();
+            boolean allRemovedIndicesValid = true;
+            if (canAnimateBatch) {
+                for (int a = 0, N = removedIndexes.size(); a < N; a++) {
+                    int pos = removedIndexes.get(a);
+                    if (pos < 0 || pos >= prevRowCount - a) {
+                        allRemovedIndicesValid = false;
+                        break;
+                    }
+                }
+            }
+            if (!canAnimateBatch || !allRemovedIndicesValid) {
+                chatListView.setItemAnimator(null);
+                try {
+                    super.notifyDataSetChanged();
+                } catch (Exception e) {
+                    FileLog.e(e);
+                }
+                return;
+            }
+            if (chatListView.getItemAnimator() != chatListItemAnimator) {
+                chatListView.setItemAnimator(chatListItemAnimator);
+            }
+            if (thanosMessagesIndexes != null && !thanosMessagesIndexes.isEmpty()
+                    && chatListItemAnimator != null && chatListView.getItemAnimator() == chatListItemAnimator) {
+                int prepared = 0;
+                for (int i = 0, n = chatListView.getChildCount(); i < n && prepared < 8; i++) {
+                    View child = chatListView.getChildAt(i);
+                    if (child instanceof ChatMessageCell) {
+                        MessageObject cellMsg = ((ChatMessageCell) child).getMessageObject();
+                        if (cellMsg != null && cellMsg.deletedByThanos) {
+                            RecyclerView.ViewHolder holder = chatListView.getChildViewHolder(child);
+                            if (holder != null) {
+                                chatListItemAnimator.prepareThanos(holder);
+                                prepared++;
+                            }
+                        }
+                    }
+                }
+            }
+            try {
+                for (int a = 0, N = removedIndexes.size(); a < N; a++) {
+                    super.notifyItemRemoved(removedIndexes.get(a));
+                }
+                if (messagesStartRow >= 0 && !getMessages().isEmpty() && messagesStartRow + getMessages().size() <= rowCount) {
+                    super.notifyItemRangeChanged(messagesStartRow, getMessages().size());
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+                chatListView.setItemAnimator(null);
+                try {
+                    super.notifyDataSetChanged();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
         public void notifyItemRemoved(int position, boolean thanos) {
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("notify item removed " + position + (thanos ? " with thanos effect" : ""));
@@ -41419,7 +42058,7 @@ public class ChatActivity extends BaseFragment implements
         public void didPressTime(ChatMessageCell cell) {
             if (cell != null && cell.getMessageObject() != null && !cell.getMessageObject().isImportedForward()) {
                 MessageObject msg = cell.getMessageObject();
-                if (org.telegram.messenger.mirrly.MirrlyVaultStorage.hasDossierNote(msg.getDialogId(), msg.getId())) {
+                if (org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).hasDossierNote(msg.getDialogId(), msg.getId())) {
                     MirrlyVaultSheets.showDossierSheet(ChatActivity.this, msg, ChatActivity.this::updateVisibleRows);
                     return;
                 }
@@ -43150,6 +43789,10 @@ public class ChatActivity extends BaseFragment implements
             }
             MessageObject messageObject = cell.getMessageObject();
             if (messageObject == null) return;
+            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject)) {
+                BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyBlockedMessageHiddenToast)).show();
+                return;
+            }
             if (messageObject.isReplyToStory() && messageObject.messageOwner.replyStory != null) {
                 if (messageObject.messageOwner.replyStory instanceof TL_stories.TL_storyItemDeleted) {
                     BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.story_bomb1, LocaleController.getString(R.string.StoryNotFound)).show();
@@ -43816,6 +44459,9 @@ public class ChatActivity extends BaseFragment implements
                     presentFragment(fragment);
                 }
             } else if (message.type == MessageObject.TYPE_FILE || message.type == MessageObject.TYPE_TEXT) {
+                if (com.exteragram.messenger.ExteraFileHandler.open(ChatActivity.this, message)) {
+                    return;
+                }
                 if (message.getDocumentName().toLowerCase().endsWith("attheme")) {
                     File locFile = null;
                     if (message.messageOwner.attachPath != null && message.messageOwner.attachPath.length() != 0) {
@@ -48005,6 +48651,35 @@ public class ChatActivity extends BaseFragment implements
                             items.add(LocaleController.getString(R.string.SaveToDownloads));
                             options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
                             icons.add(R.drawable.msg_download);
+                        } else if (selectedObject.isRoundVideo()) {
+                            boolean allowSaveRound = (!noforwardsOrPaidMedia && !selectedObject.isRoundOnce())
+                                    || selectedObject.isMirrlyDeleted()
+                                    || org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                                    || (selectedObject.messageOwner != null && !TextUtils.isEmpty(selectedObject.messageOwner.mirrlySavedAttachPath));
+                            if (allowSaveRound) {
+                                items.add(LocaleController.getString(R.string.SaveToGallery));
+                                options.add(OPTION_SAVE_TO_GALLERY);
+                                icons.add(R.drawable.msg_gallery);
+                                items.add(LocaleController.getString(R.string.SaveToDownloads));
+                                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                                icons.add(R.drawable.msg_download);
+                                items.add(LocaleController.getString(R.string.ShareFile));
+                                options.add(OPTION_SHARE);
+                                icons.add(R.drawable.msg_shareout);
+                            }
+                        } else if (selectedObject.isVoice()) {
+                            boolean allowSaveVoice = (!noforwardsOrPaidMedia && !selectedObject.isVoiceOnce())
+                                    || selectedObject.isMirrlyDeleted()
+                                    || org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                                    || (selectedObject.messageOwner != null && !TextUtils.isEmpty(selectedObject.messageOwner.mirrlySavedAttachPath));
+                            if (allowSaveVoice) {
+                                items.add(LocaleController.getString(R.string.SaveToDownloads));
+                                options.add(OPTION_SAVE_TO_DOWNLOADS_OR_MUSIC);
+                                icons.add(R.drawable.msg_download);
+                                items.add(LocaleController.getString(R.string.ShareFile));
+                                options.add(OPTION_SHARE);
+                                icons.add(R.drawable.msg_shareout);
+                            }
                         }
                     }
                 } else if (type == 3 && !noforwardsOrPaidMedia) {
@@ -48014,9 +48689,13 @@ public class ChatActivity extends BaseFragment implements
                         icons.add(R.drawable.msg_gif);
                     }
                 } else if (type == 4) {
-                    if (!noforwardsOrPaidMedia && !selectedObject.hasRevealedExtendedMedia()) {
+                    boolean allowSaveType4 = !noforwardsOrPaidMedia
+                            || selectedObject.isMirrlyDeleted()
+                            || org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                            || (selectedObject.messageOwner != null && !TextUtils.isEmpty(selectedObject.messageOwner.mirrlySavedAttachPath));
+                    if (allowSaveType4 && !selectedObject.hasRevealedExtendedMedia()) {
                         if (selectedObject.isVideo()) {
-                            if (!selectedObject.needDrawBluredPreview()) {
+                            if (!selectedObject.needDrawBluredPreview() || allowSaveType4) {
                                 items.add(LocaleController.getString(R.string.SaveToGallery));
                                 options.add(OPTION_SAVE_TO_GALLERY);
                                 icons.add(R.drawable.msg_gallery);
@@ -48044,7 +48723,7 @@ public class ChatActivity extends BaseFragment implements
                             options.add(OPTION_SHARE);
                             icons.add(R.drawable.msg_shareout);
                         } else {
-                            if (!selectedObject.needDrawBluredPreview()) {
+                            if (!selectedObject.needDrawBluredPreview() || allowSaveType4) {
                                 items.add(LocaleController.getString(R.string.SaveToGallery));
                                 options.add(OPTION_SAVE_TO_GALLERY);
                                 icons.add(R.drawable.msg_gallery);
@@ -48369,6 +49048,18 @@ public class ChatActivity extends BaseFragment implements
             icons.add(R.drawable.outline_saved_24);
         }
 
+        if (MirrlyInterfaceConfig.isMessageMenuItemVisible(MirrlyInterfaceConfig.MSG_READ_UNTIL)
+                && selectedObject != null
+                && !selectedObject.isOut()
+                && selectedObject.getId() > 0
+                && !selectedObject.isSponsored()
+                && !selectedObject.isExpiredStory()
+                && chatMode != MODE_SCHEDULED) {
+            items.add(LocaleController.getString(R.string.MirrlyMsgMenuItemReadUntil));
+            options.add(OPTION_MIRRLY_READ_UNTIL);
+            icons.add(R.drawable.msg_markread);
+        }
+
         if (showWelcomeMessageRevertOption(primaryMessage)) {
             items.add(getString(R.string.WelcomeMessageRevert));
             options.add(OPTION_WELCOME_REVERT);
@@ -48376,13 +49067,15 @@ public class ChatActivity extends BaseFragment implements
         }
 
         if (selectedObject != null && selectedObject.messageOwner != null) {
-            if (org.telegram.messenger.mirrly.MirrlyVaultStorage.hasEditHistory(selectedObject.getDialogId(), selectedObject.getId())
-                    || (selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0) {
+            boolean hasSavedHistory = org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).hasEditHistory(selectedObject.getDialogId(), selectedObject.getId());
+            if (hasSavedHistory
+                    || ((selectedObject.messageOwner.flags & TLRPC.MESSAGE_FLAG_EDITED) != 0
+                    && !org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(selectedObject.getDialogId(), selectedObject.messageOwner))) {
                 items.add(LocaleController.getString(R.string.MirrlyChatMenuEditHistory));
                 options.add(9991);
                 icons.add(R.drawable.msg_recent);
             }
-            boolean hasLocalNote = org.telegram.messenger.mirrly.MirrlyVaultStorage.hasDossierNote(selectedObject.getDialogId(), selectedObject.getId());
+            boolean hasLocalNote = org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).hasDossierNote(selectedObject.getDialogId(), selectedObject.getId());
             items.add(LocaleController.getString(hasLocalNote ? R.string.MirrlyChatMenuOpenNote : R.string.MirrlyChatMenuAddNote));
             options.add(9992);
             icons.add(hasLocalNote ? R.drawable.outline_saved_24 : R.drawable.msg_edit);
@@ -49154,6 +49847,12 @@ public class ChatActivity extends BaseFragment implements
                     scrimPopupWindow.dismiss();
                 }
             };
+        } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN) {
+            if (view != null) {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            }
+            jumpToBeginningOfChat();
+            return true;
         } else {
             return false;
         }
@@ -49373,19 +50072,28 @@ public class ChatActivity extends BaseFragment implements
         return topicsTabs != null ? topicsTabs.getTabsVisibleSpaceWithPadding(position, dp(7)) : 0;
     }
 
+    private boolean lastChatBlurNeedFrosted;
+
     private void invalidateBlurCaptures(int flags) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null) {
             return;
         }
 
-        if (BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_POSITIONS)) {
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        if (BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_POSITIONS)
+                || BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_LITE_MODE)
+                || lastChatBlurNeedFrosted != needFrosted) {
+            lastChatBlurNeedFrosted = needFrosted;
             GlassPositionsArray glassPositionsArray = glassEngine.getAllVisibleDrawablesWithDisplayListPositionsMerged();
-            glassPositionsArray.outset(dp(48), dp(48));
+            final int outset = (GlassEngine.getCurrentGlassSettings().isLiquidGlassEnabled && !needFrosted) ? dp(14) : dp(48);
+            glassPositionsArray.outset(outset, outset);
             glassPositionsArray.clip(0, chatListView.getY(), chatListView.getWidth(), chatListView.getY() + chatListView.getHeight());
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
 
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(contentView.mDrawList, contentView.getWidth(), contentView.getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     private final Rect clipBoundsTmp = new Rect();

@@ -280,6 +280,11 @@ public final class ProfileButtonsGlass {
         public void drawDownsampled(@NonNull Canvas canvas, @NonNull RectF boundsRelativeRoot, int targetDownsample, float targetOriginX, float targetOriginY) {
             ((GlassFadeBlurredDrawable.GlassFadeDownsampledSource) current()).drawDownsampled(canvas, boundsRelativeRoot, targetDownsample, targetOriginX, targetOriginY);
         }
+
+        @Override
+        public int getCaptureSourceMask() {
+            return current().getCaptureSourceMask();
+        }
     }
 
     private final class Source implements GlassSource, BlurredBackgroundDrawableViewFactory.DrawableOwner, GlassFadeBlurredDrawable.GlassFadeDownsampledSource {
@@ -394,6 +399,19 @@ public final class ProfileButtonsGlass {
                     canvas.restore();
                 }
             }
+        }
+
+        @Override
+        public int getCaptureSourceMask() {
+            int mask = 0;
+            final float simple = simpleSource != null ? simpleProgress : 0f;
+            if (simple < 1f && photoProgress > 0f && photoSource != null) {
+                mask |= photoSource.getCaptureSourceMask();
+            }
+            if (simple > 0f && simpleSource != null) {
+                mask |= simpleSource.getCaptureSourceMask();
+            }
+            return mask;
         }
 
         /** The button over the colored header, as {@link ProfileActionsView} had it; the rect goes beyond its bounds by outset. */

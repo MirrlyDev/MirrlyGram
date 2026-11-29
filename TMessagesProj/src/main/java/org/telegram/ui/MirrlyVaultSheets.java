@@ -61,7 +61,8 @@ public final class MirrlyVaultSheets {
         }
         Context context = fragment.getParentActivity();
         Theme.ResourcesProvider resourcesProvider = fragment.getResourceProvider();
-        List<MirrlyVaultStorage.EditRevision> history = MirrlyVaultStorage.getEditHistory(dialogId, msgId);
+        int currentAccount = fragment.getCurrentAccount();
+        List<MirrlyVaultStorage.EditRevision> history = MirrlyVaultStorage.getInstance(currentAccount).getEditHistory(dialogId, msgId);
 
         LinearLayout root = new LinearLayout(context);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -214,7 +215,7 @@ public final class MirrlyVaultSheets {
         String resolvedAuthorName = resolveAuthorName(currentAccount, messageObject, resolvedPeerTitle);
         String resolvedQuotePreview = secretChat ? "" : extractQuotePreview(messageObject);
 
-        MirrlyVaultStorage.DossierNote existing = MirrlyVaultStorage.getDossierNoteRecord(dialogId, msgId);
+        MirrlyVaultStorage.DossierNote existing = MirrlyVaultStorage.getInstance(currentAccount).getDossierNoteRecord(dialogId, msgId);
         if (existing != null) {
             if (TextUtils.isEmpty(resolvedPeerTitle)) {
                 resolvedPeerTitle = existing.peerTitle;
@@ -582,14 +583,15 @@ public final class MirrlyVaultSheets {
                 sheet.dismiss();
                 return;
             }
-            MirrlyVaultStorage.DossierNote removed = MirrlyVaultStorage.deleteNoteById(existing.id);
+            MirrlyVaultStorage vault = MirrlyVaultStorage.getInstance(currentAccount);
+            MirrlyVaultStorage.DossierNote removed = vault.deleteNoteById(existing.id);
             sheet.dismiss();
             if (onSaved != null) {
                 onSaved.run();
             }
             if (removed != null) {
                 BulletinFactory.of(fragment).createUndoBulletin(LocaleController.getString(R.string.MirrlyNotesDeletedToast), () -> {
-                    MirrlyVaultStorage.restoreNote(removed);
+                    vault.restoreNote(removed);
                     if (onSaved != null) {
                         onSaved.run();
                     }
@@ -598,9 +600,10 @@ public final class MirrlyVaultSheets {
         });
 
         saveBtn.setOnClickListener(v -> {
+            MirrlyVaultStorage vault = MirrlyVaultStorage.getInstance(currentAccount);
             String noteText = editText.getText() != null ? editText.getText().toString() : "";
             MirrlyVaultStorage.DossierNote previous = existing;
-            MirrlyVaultStorage.DossierNote saved = MirrlyVaultStorage.saveMessageOrChatNote(
+            MirrlyVaultStorage.DossierNote saved = vault.saveMessageOrChatNote(
                     dialogId,
                     msgId,
                     noteText,
@@ -617,7 +620,7 @@ public final class MirrlyVaultSheets {
             }
             if (saved == null && previous != null) {
                 BulletinFactory.of(fragment).createUndoBulletin(LocaleController.getString(R.string.MirrlyNotesDeletedToast), () -> {
-                    MirrlyVaultStorage.restoreNote(previous);
+                    vault.restoreNote(previous);
                     if (onSaved != null) {
                         onSaved.run();
                     }

@@ -7792,7 +7792,8 @@ public class AlertsCreator {
                 && !quickReplies
                 && mode != ChatActivity.MODE_WELCOME_MESSAGES
                 && dialogId != UserConfig.getInstance(currentAccount).getClientUserId()
-                && org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages();
+                && org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(dialogId);
 
         if (scheduled) {
             final int schedule_date, schedule_repeat_period;
@@ -8226,7 +8227,9 @@ public class AlertsCreator {
 
         AlertDialog.OnButtonClickListener deleteAction = (dialogInterface, i) -> {
             final org.telegram.messenger.mirrly.MirrlyDeletedStorage deletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+            ArrayList<String> mirrlyUidsToPurge = null;
             if (allAlreadyMirrlyDeleted) {
+                mirrlyUidsToPurge = new ArrayList<>(mirrlyTargets.size());
                 for (int k = 0; k < mirrlyTargets.size(); k++) {
                     MessageObject msg = mirrlyTargets.get(k);
                     long msgDid = msg.getDialogId();
@@ -8234,7 +8237,7 @@ public class AlertsCreator {
                         msgDid = dialogId;
                     }
                     deletedStorage.markForcePhysicalDelete(msgDid, msg.getId());
-                    deletedStorage.deleteRecordByUid(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
+                    mirrlyUidsToPurge.add(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
                 }
             } else if (canMirrlyPrompt) {
                 if (deleteEverywhereChoice[0]) {
@@ -8246,7 +8249,10 @@ public class AlertsCreator {
                         }
                         deletedStorage.markForcePhysicalDelete(msgDid, msg.getId());
                         if (msg.isMirrlyDeleted()) {
-                            deletedStorage.deleteRecordByUid(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
+                            if (mirrlyUidsToPurge == null) {
+                                mirrlyUidsToPurge = new ArrayList<>();
+                            }
+                            mirrlyUidsToPurge.add(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
                         }
                     }
                     if (showMirrlyChoiceUi && rememberMirrlyChoice[0]) {
@@ -8264,7 +8270,10 @@ public class AlertsCreator {
                         }
                         if (msg.isMirrlyDeleted()) {
                             deletedStorage.markForcePhysicalDelete(msgDid, msg.getId());
-                            deletedStorage.deleteRecordByUid(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
+                            if (mirrlyUidsToPurge == null) {
+                                mirrlyUidsToPurge = new ArrayList<>();
+                            }
+                            mirrlyUidsToPurge.add(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(msgDid, msg.getId()));
                         } else {
                             deletedStorage.markPendingLocalDeleteAsKeepByMe(msgDid, msg.getId());
                         }
@@ -8273,6 +8282,10 @@ public class AlertsCreator {
                         org.telegram.messenger.mirrly.MirrlyConfig.setDeletedLocalDeletePolicy(org.telegram.messenger.mirrly.MirrlyConfig.DELETED_LOCAL_POLICY_ALWAYS_KEEP);
                     }
                 }
+            }
+            if (mirrlyUidsToPurge != null && !mirrlyUidsToPurge.isEmpty()) {
+                final ArrayList<String> purgeBatch = mirrlyUidsToPurge;
+                Utilities.globalQueue.postRunnable(() -> deletedStorage.deleteRecordsByUids(purgeBatch));
             }
             ArrayList<Integer> ids = null;
             long thisDialogId = dialogId;

@@ -180,6 +180,14 @@ public final class MirrlyQuickActionRouter {
                 toggleThemeWithReveal(host, anchorView);
                 break;
             }
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE: {
+                int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(account);
+                BulletinFactory.of(host).createSimpleBulletin(
+                        res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
+                        LocaleController.getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
+                ).show();
+                break;
+            }
             case MirrlyInterfaceConfig.QUICK_DEVICES: {
                 host.presentFragment(new SessionsActivity(0));
                 break;
@@ -490,6 +498,8 @@ public final class MirrlyQuickActionRouter {
                 return R.drawable.msg_theme;
             case MirrlyInterfaceConfig.QUICK_WALLET:
                 return R.drawable.ic_gram;
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return R.drawable.mirrly_settings_ghost;
             case MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT:
                 return R.drawable.msg_openin;
             default:
@@ -552,6 +562,8 @@ public final class MirrlyQuickActionRouter {
                 return LocaleController.getString(R.string.MirrlyQuickShortAppearance);
             case MirrlyInterfaceConfig.QUICK_WALLET:
                 return LocaleController.getString(R.string.MirrlyQuickShortWallet);
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return LocaleController.getString(R.string.MirrlyGhostShortcutShort);
             case MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT:
                 return resolveCustomChatTitle(account, customDialogId, storedChatTitle);
             default:
@@ -614,6 +626,8 @@ public final class MirrlyQuickActionRouter {
                 return LocaleController.getString(R.string.MirrlyQuickNameAppearance);
             case MirrlyInterfaceConfig.QUICK_WALLET:
                 return LocaleController.getString(R.string.MirrlyQuickNameWallet);
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return LocaleController.getString(R.string.MirrlySettingsGhostTitle);
             case MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT: {
                 String title = resolveCustomChatTitle(account, customDialogId, storedChatTitle);
                 return !TextUtils.isEmpty(title)

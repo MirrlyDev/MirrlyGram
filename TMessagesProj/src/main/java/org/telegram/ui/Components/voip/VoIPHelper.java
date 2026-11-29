@@ -75,12 +75,37 @@ public class VoIPHelper {
 	private static final int VOIP_SUPPORT_ID = 4244000;
 
 	public static void startCall(TLRPC.User user, boolean videoCall, boolean canVideoCall, final Activity activity, TLRPC.UserFull userFull, AccountInstance accountInstance) {
+		startCallInternal(user, videoCall, canVideoCall, activity, userFull, accountInstance, false);
+	}
+
+	private static void startCallInternal(TLRPC.User user, boolean videoCall, boolean canVideoCall, final Activity activity, TLRPC.UserFull userFull, AccountInstance accountInstance, boolean confirmed) {
 		if (accountInstance == null ? MessagesController.getInstance(UserConfig.selectedAccount).isFrozen() : accountInstance.getMessagesController().isFrozen()) {
 			AccountFrozenAlert.show(accountInstance == null ? UserConfig.selectedAccount : accountInstance.getCurrentAccount());
 			return;
 		}
 		if (userFull != null && userFull.phone_calls_private) {
 			AlertsCreator.showCallsForbidden(activity, accountInstance.getCurrentAccount(), user.id, null);
+			return;
+		}
+		if (!confirmed && activity != null && user != null
+				&& VoIPService.getSharedInstance() == null
+				&& org.telegram.messenger.mirrly.MirrlyConfig.isCallConfirmOutgoingEnabled()) {
+			String name = ContactsController.formatName(user.first_name, user.last_name);
+			AlertDialog.Builder confirmBuilder = new AlertDialog.Builder(activity)
+					.setTitle(LocaleController.getString(videoCall ? R.string.MirrlyCallsConfirmVideoTitle : R.string.MirrlyCallsConfirmAudioTitle))
+					.setMessage(LocaleController.formatString(
+							videoCall ? R.string.MirrlyCallsConfirmVideoMessage : R.string.MirrlyCallsConfirmAudioMessage,
+							name
+					))
+					.setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+					.setPositiveButton(LocaleController.getString(R.string.Call), (dialog, which) ->
+							startCallInternal(user, videoCall, canVideoCall, activity, userFull, accountInstance, true)
+					);
+			try {
+				confirmBuilder.show();
+			} catch (Exception e) {
+				FileLog.e(e);
+			}
 			return;
 		}
 		if (ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() != ConnectionsManager.ConnectionStateConnected) {

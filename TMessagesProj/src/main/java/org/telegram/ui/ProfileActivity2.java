@@ -779,7 +779,12 @@ public class ProfileActivity2 extends BaseFragment implements
         if (user != null) {
             title.setText(UserObject.getUserName(user));
             if (self) {
-                subtitle.setText(getString(R.string.Online));
+                if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount)) {
+                    isOnline[0] = false;
+                    subtitle.setText(LocaleController.getString("MirrlyGhostSelfInvisible", R.string.MirrlyGhostSelfInvisible));
+                } else {
+                    subtitle.setText(getString(R.string.Online));
+                }
             } else if (dialogId == UserObject.VERIFY) {
                 subtitle.setText(getString(R.string.VerifyCodesNotifications));
             } else if (dialogId == 333000 || user.id == 777000 || user.id == 42777) {

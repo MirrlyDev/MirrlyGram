@@ -234,10 +234,13 @@ public class ThanosEffect extends TextureView {
     }
 
     public void cancel(View view) {
+        if (view == null) {
+            return;
+        }
         boolean found = false;
         for (int i = 0; i < toSet.size(); ++i) {
             ToSet set = toSet.get(i);
-            if (set.view == view) {
+            if (set.view == view || (set.views != null && set.views.contains(view))) {
                 if (set.doneCallback != null) {
                     ensureRunOnUIThread(set.doneCallback);
                     set.doneCallback = null;
@@ -247,7 +250,7 @@ public class ThanosEffect extends TextureView {
                 found = true;
             }
         }
-        if (!found) {
+        if (!found && drawThread != null) {
             drawThread.cancel(view);
         }
     }
@@ -596,6 +599,9 @@ public class ThanosEffect extends TextureView {
             for (int i = 0; i < pendingAnimations.size(); ++i) {
                 totalHeight += pendingAnimations.get(i).viewHeight;
             }
+            if (totalHeight <= 0) {
+                return 1f;
+            }
             return (float) animation.viewHeight / totalHeight;
         }
 
@@ -656,9 +662,18 @@ public class ThanosEffect extends TextureView {
 
         private final ArrayList<Animation> toAddAnimations = new ArrayList<>();
         public void animateGroup(ArrayList<View> views, Runnable whenDone) {
+            if (views == null || views.isEmpty()) {
+                if (whenDone != null) {
+                    AndroidUtilities.runOnUIThread(whenDone);
+                }
+                return;
+            }
             if (!alive.get()) {
                 for (int i = 0; i < views.size(); ++i) {
-                    views.get(i).setVisibility(GONE);
+                    View view = views.get(i);
+                    if (view != null) {
+                        view.setVisibility(GONE);
+                    }
                 }
                 if (whenDone != null) {
                     AndroidUtilities.runOnUIThread(whenDone);
@@ -670,24 +685,43 @@ public class ThanosEffect extends TextureView {
                 return;
             }
             Animation animation = new Animation(views, whenDone);
+            if (animation.bitmap == null || animation.bitmap.isRecycled()) {
+                for (int i = 0; i < views.size(); ++i) {
+                    View view = views.get(i);
+                    if (view != null) {
+                        view.setVisibility(GONE);
+                    }
+                }
+                if (whenDone != null) {
+                    AndroidUtilities.runOnUIThread(whenDone);
+                }
+                return;
+            }
             running = true;
             postRunnable(() -> addAnimationInternal(animation));
         }
         public void animate(View view, float durationMultipier, Runnable whenDone) {
-            if (!alive.get()) {
+            if (!alive.get() || view == null) {
                 if (view != null) {
                     view.setVisibility(GONE);
                 }
                 if (whenDone != null) {
                     AndroidUtilities.runOnUIThread(whenDone);
                 }
-                if (destroy != null) {
+                if (!alive.get() && destroy != null) {
                     AndroidUtilities.runOnUIThread(destroy);
                     destroy = null;
                 }
                 return;
             }
             Animation animation = new Animation(view, durationMultipier, whenDone);
+            if (animation.bitmap == null || animation.bitmap.isRecycled()) {
+                view.setVisibility(GONE);
+                if (whenDone != null) {
+                    AndroidUtilities.runOnUIThread(whenDone);
+                }
+                return;
+            }
             Handler handler = getHandler();
             running = true;
             postRunnable(() -> addAnimationInternal(animation));
@@ -726,18 +760,29 @@ public class ThanosEffect extends TextureView {
         }
 
         public void animate(Matrix matrix, Bitmap bitmap, Runnable whenStart, Runnable whenDone) {
-            if (!alive.get()) {
+            if (!alive.get() || matrix == null || bitmap == null || bitmap.isRecycled()) {
                 AndroidUtilities.runOnUIThread(() -> {
                     ensureRunOnUIThread(whenStart);
                     if (whenDone != null) {
                         AndroidUtilities.runOnUIThread(whenDone);
                     }
                 });
-                ensureRunOnUIThread(destroy);
-                destroy = null;
+                if (!alive.get()) {
+                    ensureRunOnUIThread(destroy);
+                    destroy = null;
+                }
                 return;
             }
             Animation animation = new Animation(matrix, bitmap, whenStart, whenDone);
+            if (animation.viewWidth <= 0 || animation.viewHeight <= 0) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    ensureRunOnUIThread(whenStart);
+                    if (whenDone != null) {
+                        AndroidUtilities.runOnUIThread(whenDone);
+                    }
+                });
+                return;
+            }
             Handler handler = getHandler();
             running = true;
             postRunnable(() -> addAnimationInternal(animation));
@@ -755,6 +800,17 @@ public class ThanosEffect extends TextureView {
         }
 
         private void addAnimationInternal(Animation animation) {
+            if (animation == null || animation.bitmap == null || animation.bitmap.isRecycled() || animation.viewWidth <= 0 || animation.viewHeight <= 0) {
+                if (animation != null) {
+                    if (animation.startCallback != null) {
+                        AndroidUtilities.runOnUIThread(animation.startCallback);
+                        animation.startCallback = null;
+                    }
+                    animation.done(true);
+                }
+                running = !pendingAnimations.isEmpty();
+                return;
+            }
             GLES31.glGenTextures(1, animation.texture, 0);
             GLES20.glBindTexture(GL10.GL_TEXTURE_2D, animation.texture[0]);
             GLES20.glTexParameteri(GL10.GL_TEXTURE_2D, GL10.GL_TEXTURE_MIN_FILTER, GL10.GL_LINEAR);
@@ -834,31 +890,65 @@ public class ThanosEffect extends TextureView {
             }
 
             public Animation(ArrayList<View> views, Runnable whenDone) {
+                doneCallback = whenDone;
+                if (views == null || views.isEmpty()) {
+                    return;
+                }
                 this.views.addAll(views);
                 int mleft = Integer.MAX_VALUE, mright = Integer.MIN_VALUE;
                 int mtop = Integer.MAX_VALUE, mbottom = Integer.MIN_VALUE;
                 for (int i = 0; i < views.size(); ++i) {
                     View view = views.get(i);
+                    if (view == null) {
+                        continue;
+                    }
                     mleft = Math.min(mleft, (int) view.getX());
                     mright = Math.max(mright, (int) view.getX() + view.getWidth());
                     mtop = Math.min(mtop, (int) view.getY());
                     mbottom = Math.max(mbottom, (int) view.getY() + view.getHeight());
                 }
+                if (mleft == Integer.MAX_VALUE || mright == Integer.MIN_VALUE || mtop == Integer.MAX_VALUE || mbottom == Integer.MIN_VALUE) {
+                    return;
+                }
                 top = mtop;
                 left = mleft;
                 viewWidth = mright - mleft;
                 viewHeight = mbottom - mtop;
-                doneCallback = whenDone;
+                if (viewWidth <= 0 || viewHeight <= 0) {
+                    return;
+                }
+                try {
+                    bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888);
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                    bitmap = null;
+                    return;
+                }
                 startCallback = () -> {
                     for (int j = 0; j < views.size(); ++j) {
-                        views.get(j).setVisibility(View.GONE);
-                        if (views.get(j) instanceof ChatMessageCell) {
-                            ((ChatMessageCell) views.get(j)).setCheckBoxVisible(false, false);
-                            ((ChatMessageCell) views.get(j)).setChecked(false, false, false);
+                        View v = views.get(j);
+                        if (v == null) {
+                            continue;
+                        }
+                        v.setVisibility(View.GONE);
+                        if (v instanceof ChatMessageCell) {
+                            ((ChatMessageCell) v).setCheckBoxVisible(false, false);
+                            ((ChatMessageCell) v).setChecked(false, false, false);
                         }
                     }
                 };
 //                longevity = 1.6f * .6f;
+
+                View firstView = views.get(0);
+                if (firstView == null
+                        || !(firstView.getParent() instanceof RecyclerListView)
+                        || !(((RecyclerListView) firstView.getParent()).getParent() instanceof ChatActivity.ChatActivityFragmentView)) {
+                    bitmap.recycle();
+                    bitmap = null;
+                    return;
+                }
+                RecyclerListView chatListView = (RecyclerListView) firstView.getParent();
+                ChatActivity.ChatActivityFragmentView contentView = (ChatActivity.ChatActivityFragmentView) chatListView.getParent();
 
                 for (int i = 0; i < views.size(); ++i) {
                     if (views.get(i) instanceof ChatMessageCell) {
@@ -866,13 +956,7 @@ public class ThanosEffect extends TextureView {
                     }
                 }
 
-                bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888);
                 final Canvas canvas = new Canvas(bitmap);
-                if (views.size() <= 0) return;
-                if (!(views.get(0).getParent() instanceof RecyclerListView)) return;
-                RecyclerListView chatListView = (RecyclerListView) views.get(0).getParent();
-                if (!(chatListView.getParent() instanceof ChatActivity.ChatActivityFragmentView)) return;
-                ChatActivity.ChatActivityFragmentView contentView = (ChatActivity.ChatActivityFragmentView) chatListView.getParent();
                 ChatActivity chatActivity = contentView.getChatActivity();
                 final ArrayList<MessageObject.GroupedMessages> drawingGroups = new ArrayList<>(10);
                 ArrayList<ChatMessageCell> drawTimeAfter = new ArrayList<>();
@@ -1151,6 +1235,10 @@ public class ThanosEffect extends TextureView {
             }
 
             public Animation(View view, float durationMultipier, Runnable whenDone) {
+                doneCallback = whenDone;
+                if (view == null) {
+                    return;
+                }
                 this.views.add(view);
                 viewWidth = view.getWidth();
                 viewHeight = view.getHeight();
@@ -1160,13 +1248,26 @@ public class ThanosEffect extends TextureView {
                     viewWidth = Math.max(1, ((BaseCell) view).getBoundsRight() - ((BaseCell) view).getBoundsLeft());
                     left += ((BaseCell) view).getBoundsLeft();
                 }
-                doneCallback = whenDone;
+                if (viewWidth <= 0 || viewHeight <= 0) {
+                    return;
+                }
+                try {
+                    bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888);
+                } catch (Throwable e) {
+                    FileLog.e(e);
+                    bitmap = null;
+                    return;
+                }
                 startCallback = () -> {
                     for (int j = 0; j < views.size(); ++j) {
-                        views.get(j).setVisibility(View.GONE);
-                        if (views.get(j) instanceof ChatMessageCell) {
-                            ((ChatMessageCell) views.get(j)).setCheckBoxVisible(false, false);
-                            ((ChatMessageCell) views.get(j)).setChecked(false, false, false);
+                        View v = views.get(j);
+                        if (v == null) {
+                            continue;
+                        }
+                        v.setVisibility(View.GONE);
+                        if (v instanceof ChatMessageCell) {
+                            ((ChatMessageCell) v).setCheckBoxVisible(false, false);
+                            ((ChatMessageCell) v).setChecked(false, false, false);
                         }
                     }
                 };
@@ -1174,7 +1275,6 @@ public class ThanosEffect extends TextureView {
                 timeScale /= 1f + (durationMultipier - 1f) / 3f;
 //                longevity = 1.5f * Utilities.clamp(viewWidth / (float) AndroidUtilities.displaySize.x, .6f, 0.2f);
 
-                bitmap = Bitmap.createBitmap(viewWidth, viewHeight, Bitmap.Config.ARGB_8888);
                 final Canvas canvas = new Canvas(bitmap);
                 int saveCount = canvas.save();
                 canvas.translate(-left, 0);

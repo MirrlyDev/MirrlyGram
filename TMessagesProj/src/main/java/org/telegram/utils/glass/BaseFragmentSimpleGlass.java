@@ -24,6 +24,7 @@ import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.BlurredBackgroundWithFadeDrawable;
 import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
+import org.telegram.ui.Components.blur3.capture.IBlur3Hash;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.utils.glass.source.GlassSourceColor;
 import org.telegram.utils.glass.source.GlassSourceCrossfade;
@@ -67,7 +68,7 @@ public class BaseFragmentSimpleGlass {
     public BaseFragmentSimpleGlass(GlassEngine engine, GlassEngine.ThemedColorDelegate themedColor) {
         glassEngine = engine;
         glassEngine.setGlassInvalidationListener(this::invalidate);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
+        glassEngine.setPositionsMerger(new GlassPositionsMerger(dp(72), dp(36)));
 
         glassBackgroundSourceColor = new GlassSourceColor();
         glassBackgroundSourceColor.setColor(themedColor.getThemedColor());
@@ -211,7 +212,42 @@ public class BaseFragmentSimpleGlass {
         this.contentView = contentView;
         this.clipView = listView;
         listView.setCaptureSectionsDecoratorAllowed(true);
-        capture = (canvas, position) -> Blur3Utils.captureRelativeParent(listView, canvas, position, listView, contentView);
+        capture = new IBlur3Capture() {
+            private final android.graphics.RectF tmpHashRect = new android.graphics.RectF();
+
+            @Override
+            public void capture(android.graphics.Canvas canvas, android.graphics.RectF position) {
+                Blur3Utils.captureRelativeParent(listView, canvas, position, listView, contentView);
+            }
+
+            @Override
+            public void captureCalculateHash(IBlur3Hash builder, android.graphics.RectF position) {
+                if (listView.getItemAnimator() != null && listView.getItemAnimator().isRunning()) {
+                    builder.unsupported();
+                    return;
+                }
+                Blur3Utils.captureCalculateHashRelativeParent(listView, builder, position, listView, contentView);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tmpHashRect.set(position);
+                    tmpHashRect.offset(-listView.getX(), -listView.getY());
+                    for (int i = 0, n = listView.getChildCount(); i < n; i++) {
+                        final View child = listView.getChildAt(i);
+                        if (child == null || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0f) {
+                            continue;
+                        }
+                        final float l = child.getX();
+                        final float t = child.getY();
+                        if (tmpHashRect.intersects(l, t, l + child.getWidth(), t + child.getHeight())) {
+                            builder.add(Math.round(l * 2f));
+                            builder.add(Math.round(t * 2f));
+                            builder.add(Math.round(child.getAlpha() * 255f));
+                            builder.add(child.getWidth());
+                            builder.add(child.getHeight());
+                        }
+                    }
+                }
+            }
+        };
         glassEngine.addScrolledView(listView);
 
         listView.setClipToPadding(false);
@@ -301,15 +337,25 @@ public class BaseFragmentSimpleGlass {
             }
         }
 
+        int capturedCount = 0;
         if (glassCaptureSourceCanvas != null) {
+            final boolean forceCapture = BitwiseUtils.hasFlag(flags,
+                    GlassEngine.FLAG_INVALIDATED_OTHER
+                            | GlassEngine.FLAG_INVALIDATED_THEMED
+                            | GlassEngine.FLAG_INVALIDATED_LITE_MODE);
             glassCaptureSourceCanvas.setCapture(capture);
             glassCaptureSourceCanvas.setRootView(contentView);
+            glassCaptureSourceCanvas.setActiveSourceMask(glassEngine.getActiveCaptureSourceMask());
             glassCaptureSourceCanvas.setAllowDownsample(!glassEngine.hasScrollEdges());
             glassCaptureSourceCanvas.setOffset(glassEngine.getScrollOffsetX(), glassEngine.getScrollOffsetY());
-            glassCaptureSourceCanvas.invalidate();
+            capturedCount = glassCaptureSourceCanvas.invalidate(forceCapture);
         }
+        glassEngine.reportActualCaptureCount(capturedCount);
 
-        if (onCaptured != null) {
+        if (onCaptured != null && (capturedCount > 0
+                || BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_POSITIONS
+                        | GlassEngine.FLAG_INVALIDATED_LITE_MODE
+                        | GlassEngine.FLAG_INVALIDATED_THEMED))) {
             onCaptured.run();
         }
     }

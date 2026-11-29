@@ -22,4 +22,9 @@ public final class GlassSourceWrapped implements GlassSource {
             sourceInternal.draw(canvas, left, top, right, bottom);
         }
     }
+
+    @Override
+    public int getCaptureSourceMask() {
+        return sourceInternal != null ? sourceInternal.getCaptureSourceMask() : 0;
+    }
 }

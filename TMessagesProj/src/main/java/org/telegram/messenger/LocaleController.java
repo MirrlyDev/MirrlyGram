@@ -2963,6 +2963,14 @@ public class LocaleController {
     }
 
     public static String formatUserStatus(int currentAccount, TLRPC.User user, boolean[] isOnline, boolean[] madeShorter) {
+        boolean isGhostSelf = user != null && (user.self || user.id == UserConfig.getInstance(currentAccount).getClientUserId())
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount);
+        if (isGhostSelf) {
+            if (isOnline != null) {
+                isOnline[0] = false;
+            }
+            return getString("MirrlyGhostSelfInvisible", R.string.MirrlyGhostSelfInvisible);
+        }
         if (user != null && user.status != null && user.status.expires == 0) {
             if (user.status instanceof TLRPC.TL_userStatusRecently) {
                 user.status.expires = user.status.by_me ? -1000 : -100;
@@ -4822,12 +4830,27 @@ public class LocaleController {
         if (value == null || isExcludedStringRes(stringRes)) {
             return value;
         }
+        if (key == null && stringRes != 0 && ApplicationLoader.applicationContext != null) {
+            try {
+                key = ApplicationLoader.applicationContext.getResources().getResourceEntryName(stringRes);
+            } catch (Exception ignore) {
+            }
+        }
         return MirrlyBrandFormatter.format(key, value);
     }
 
     private static boolean isExcludedStringRes(@StringRes int res) {
         if (res == 0) {
             return false;
+        }
+        if (ApplicationLoader.applicationContext != null) {
+            try {
+                String resName = ApplicationLoader.applicationContext.getResources().getResourceEntryName(res);
+                if (resName != null && (resName.startsWith("Plugin") || resName.startsWith("plugin") || resName.startsWith("extera") || resName.startsWith("Extera"))) {
+                    return true;
+                }
+            } catch (Exception ignore) {
+            }
         }
         return res == R.string.AppName
                 || res == R.string.AppNameBeta

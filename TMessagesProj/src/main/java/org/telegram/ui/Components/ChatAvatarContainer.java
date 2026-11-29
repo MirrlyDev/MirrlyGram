@@ -1434,6 +1434,13 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             useOnlineColor = true;
             setTypingAnimation(true);
         }
+        if (parentFragment != null && newSubtitle != null && newSubtitle.length() > 0 && printString == null) {
+            long did = parentFragment.getDialogId();
+            org.telegram.messenger.mirrly.MirrlyGhostConfig.DialogExclusion ex = org.telegram.messenger.mirrly.MirrlyGhostConfig.getDialogExclusion(currentAccount, did);
+            if (ex != null && !ex.isDefault()) {
+                newSubtitle = newSubtitle + " • " + LocaleController.getString(R.string.MirrlyGhostChatBadgeOverridden);
+            }
+        }
         lastSubtitleColorKey = useOnlineColor ? Theme.key_chat_status : Theme.key_actionBarDefaultSubtitle;
         if (lastSubtitle == null) {
             if (subtitleTextView != null) {
@@ -1668,7 +1675,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             for (int a = 0; a < info.participants.participants.size(); a++) {
                 TLRPC.ChatParticipant participant = info.participants.participants.get(a);
                 TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(participant.user_id);
-                if (user != null && user.status != null && (user.status.expires > currentTime || user.id == UserConfig.getInstance(currentAccount).getClientUserId()) && user.status.expires > 10000) {
+                boolean isGhostSelf = user != null && user.id == UserConfig.getInstance(currentAccount).getClientUserId()
+                        && org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount);
+                if (user != null && user.status != null && !isGhostSelf && (user.status.expires > currentTime || user.id == UserConfig.getInstance(currentAccount).getClientUserId()) && user.status.expires > 10000) {
                     onlineCount++;
                 }
             }

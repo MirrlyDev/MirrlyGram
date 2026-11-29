@@ -1,0 +1,53 @@
+# Plugins
+-keep class com.exteragram.messenger.ExteraConfig { *; }
+-keep class com.exteragram.messenger.ExteraConfigKt { *; }
+-keep class com.exteragram.messenger.ExteraServices { *; }
+-keep class com.exteragram.messenger.utils.AppUtils { *; }
+-keep class com.exteragram.messenger.utils.IntentsController { *; }
+-keep class com.exteragram.messenger.api.** { *; }
+-keep class com.exteragram.messenger.plugins.** { *; }
+-keep class !org.telegram.messenger.R,!org.telegram.messenger.R$*,org.telegram.messenger.* { *; }
+-keep class org.telegram.messenger.R
+-keep class org.telegram.messenger.R$* { public static <fields>; }
+-keep class androidx.collection.LongSparseArray { *; }
+-keep class androidx.collection.SparseArrayCompat { *; }
+-keep class androidx.core.content.ContextCompat { *; }
+-keep class androidx.core.content.FileProvider { *; }
+-keep class org.telegram.ui.LaunchActivity { *; }
+-keep class org.telegram.ui.ActionBar.AlertDialog { *; }
+-keep class org.telegram.ui.ActionBar.AlertDialog$* { *; }
+-keep class org.telegram.ui.ActionBar.BaseFragment { *; }
+-keep class org.telegram.ui.ActionBar.BottomSheet { *; }
+-keep class org.telegram.ui.ActionBar.BottomSheet$* { *; }
+-keep class org.telegram.ui.ActionBar.Theme { *; }
+-keep class org.telegram.ui.ActionBar.Theme$* { *; }
+-keep class org.telegram.ui.Cells.ChatMessageCell { *; }
+-keep class org.telegram.ui.Components.Bulletin { *; }
+-keep class org.telegram.ui.Components.Bulletin$* { *; }
+-keep class org.telegram.ui.Components.BulletinFactory { *; }
+-keep class org.telegram.ui.Components.BulletinFactory$* { *; }
+-keep class org.telegram.ui.Components.EditTextBoldCursor { *; }
+-keep class org.telegram.ui.Components.LayoutHelper { *; }
+-keep class org.telegram.ui.Components.MediaActionDrawable { *; }
+-keep class org.telegram.ui.Components.OutlineTextContainerView { *; }
+-keep class org.telegram.ui.Components.RLottieDrawable { *; }
+-keep class org.telegram.ui.Components.RLottieImageView { *; }
+-keep class org.telegram.ui.Components.UItem { *; }
+-keep class org.telegram.ui.Components.UItem$* { *; }
+-keep class org.telegram.ui.Components.UniversalAdapter { *; }
+-keep class org.telegram.ui.Components.UniversalAdapter$* { *; }
+-keep class org.telegram.ui.Stories.recorder.ButtonWithCounterView { *; }
+-keep class de.robv.android.xposed.** { *; }
+-keep class com.exteragram.hook.ExteraHook { *; }
+-keep class android_utils.** { *; }
+-keep class client_utils.** { *; }
+-keep class org.mvel2.** { *; }
+-dontwarn org.mvel2.**
+-keep class okhttp3.** { *; }
+-keep class com.google.android.material.** { *; }
+-keep class com.android.dx.** { *; }
+-keep class kotlin.** { *; }
+-dontwarn androidx.car.app.SurfaceCallback
+-dontwarn androidx.car.app.SurfaceContainer
+-dontwarn java.awt.Component
+-dontwarn javax.script.**

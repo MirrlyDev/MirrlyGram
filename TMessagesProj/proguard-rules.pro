@@ -85,6 +85,9 @@
 
 -keep class org.telegram.tgnet.** { *; }
 -keep class org.telegram.messenger.mirrly.** { *; }
+-keep class org.telegram.ui.Mirrly** { *; }
+-keep class org.telegram.ui.Mirrly**$* { *; }
+-keep class * extends org.telegram.ui.Components.UItem$UItemFactory { *; }
 
 # JLatexMath: macro/atom classes are loaded reflectively by Class.forName
 -keep class org.scilab.forge.jlatexmath.** { *; }

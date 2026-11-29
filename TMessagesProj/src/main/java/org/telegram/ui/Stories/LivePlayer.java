@@ -137,6 +137,7 @@ public class LivePlayer implements NotificationCenter.NotificationCenterDelegate
     private long recordingVideoCapturer;
 
     private int mySource;
+    private boolean acquiredVoipProxy;
 
     public LivePlayer(
         Context context,
@@ -225,6 +226,20 @@ public class LivePlayer implements NotificationCenter.NotificationCenterDelegate
 
     private void init() {
         if (destroyed) return;
+
+        Instance.Proxy voipProxy = null;
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+            if (!acquiredVoipProxy) {
+                if (org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(org.telegram.messenger.ApplicationLoader.applicationContext)) {
+                    acquiredVoipProxy = true;
+                }
+            } else if (!org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
+                org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(org.telegram.messenger.ApplicationLoader.applicationContext);
+            }
+            if (org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
+                voipProxy = new Instance.Proxy("127.0.0.1", org.telegram.messenger.mirrly.voip.VoipProxyController.getPort(), "", "");
+            }
+        }
 
         instance = NativeInstance.makeGroup(
                 VoIPHelper.getLogFilePath("live_" + inputCall.id),
@@ -569,7 +584,8 @@ public class LivePlayer implements NotificationCenter.NotificationCenterDelegate
                         }
                     }
                 },
-                false
+                false,
+                voipProxy
         );
         instance.setOnStateUpdatedListener(new Instance.OnStateUpdatedListener() {
             @Override
@@ -664,6 +680,10 @@ public class LivePlayer implements NotificationCenter.NotificationCenterDelegate
     public void destroy() {
         if (this.destroyed) return;
         this.destroyed = true;
+        if (acquiredVoipProxy) {
+            acquiredVoipProxy = false;
+            org.telegram.messenger.mirrly.voip.VoipProxyController.releaseForCall();
+        }
         setPolling(false);
 
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.storyGroupCallUpdated);

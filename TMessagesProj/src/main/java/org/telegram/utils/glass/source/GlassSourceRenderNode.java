@@ -32,6 +32,8 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
     public GlassSource underSource;
 
     private GlassSource glassCaptureSourceCanvas;
+    @Nullable
+    private GlassFadeBlurredDrawable.GlassFadeDownsampledSource downsampledDelegate;
 
     private boolean noClip;
 
@@ -67,6 +69,14 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
     @RequiresApi(api = Build.VERSION_CODES.S)
     public void setGlassCaptureSourceCanvas(GlassCaptureSourceCanvas glassCaptureSourceCanvas, GlassCaptureSourceCanvas.SourceIndex sourceIndex) {
         this.glassCaptureSourceCanvas = glassCaptureSourceCanvas.getSource(sourceIndex);
+    }
+
+    public boolean setDownsampledDelegate(@Nullable GlassFadeBlurredDrawable.GlassFadeDownsampledSource delegate) {
+        if (this.downsampledDelegate != delegate) {
+            this.downsampledDelegate = delegate;
+            return true;
+        }
+        return false;
     }
 
     public void setUnderSource(GlassSource underSource) {
@@ -151,6 +161,8 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
             glassCaptureSourceCanvas.draw(canvas, left, top, right, bottom);
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableNoiseSuppressor != null) {
             scrollableNoiseSuppressor.drawInline(canvas, scrollableNoiseSuppressorIndex);
+        } else if (downsampledDelegate instanceof GlassSource) {
+            ((GlassSource) downsampledDelegate).draw(canvas, left, top, right, bottom);
         } else {
             canvas.drawRenderNode(renderNode);
         }
@@ -162,8 +174,10 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
 
     @Nullable
     private GlassFadeBlurredDrawable.GlassFadeDownsampledSource getDownsampledCapture() {
-        return glassCaptureSourceCanvas instanceof GlassFadeBlurredDrawable.GlassFadeDownsampledSource
-            ? (GlassFadeBlurredDrawable.GlassFadeDownsampledSource) glassCaptureSourceCanvas : null;
+        if (glassCaptureSourceCanvas instanceof GlassFadeBlurredDrawable.GlassFadeDownsampledSource) {
+            return (GlassFadeBlurredDrawable.GlassFadeDownsampledSource) glassCaptureSourceCanvas;
+        }
+        return downsampledDelegate;
     }
 
     @Override
@@ -198,23 +212,35 @@ public final class GlassSourceRenderNode implements GlassSource, BlurredBackgrou
     @Override
     public void drawDownsampled(@NonNull Canvas canvas, @NonNull RectF boundsRelativeRoot, int targetDownsample, float targetOriginX, float targetOriginY) {
         final GlassFadeBlurredDrawable.GlassFadeDownsampledSource capture = getDownsampledCapture();
-        if (underSource != null || capture == null) {
+        if (underSource != null) {
             canvas.save();
             canvas.scale(1f / targetDownsample, 1f / targetDownsample);
             canvas.translate(-targetOriginX, -targetOriginY);
-            if (underSource != null) {
-                // the node goes beyond the bounds by its padding
-                final int outset = targetDownsample * 2;
-                underSource.draw(canvas, boundsRelativeRoot.left - outset, boundsRelativeRoot.top - outset, boundsRelativeRoot.right + outset, boundsRelativeRoot.bottom + outset);
-            }
-            if (capture == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableNoiseSuppressor != null) {
-                scrollableNoiseSuppressor.drawInline(canvas, scrollableNoiseSuppressorIndex);
-            }
+            // the node goes beyond the bounds by its padding
+            final int outset = targetDownsample * 2;
+            underSource.draw(canvas, boundsRelativeRoot.left - outset, boundsRelativeRoot.top - outset, boundsRelativeRoot.right + outset, boundsRelativeRoot.bottom + outset);
             canvas.restore();
         }
         if (capture != null) {
             capture.drawDownsampled(canvas, boundsRelativeRoot, targetDownsample, targetOriginX, targetOriginY);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && scrollableNoiseSuppressor != null) {
+            scrollableNoiseSuppressor.drawDownsampled(canvas, scrollableNoiseSuppressorIndex, boundsRelativeRoot, targetDownsample, targetOriginX, targetOriginY);
         }
+    }
+
+    @Override
+    public int getCaptureSourceMask() {
+        int mask = underSource != null ? underSource.getCaptureSourceMask() : 0;
+        if (glassCaptureSourceCanvas != null) {
+            mask |= glassCaptureSourceCanvas.getCaptureSourceMask();
+        } else if (scrollableNoiseSuppressor != null) {
+            if (scrollableNoiseSuppressorIndex == DownscaleScrollableNoiseSuppressor.DRAW_FROSTED_GLASS) {
+                mask |= CAPTURE_MASK_FROSTED;
+            } else {
+                mask |= CAPTURE_MASK_GLASS;
+            }
+        }
+        return mask;
     }
 
     public GlassSource getFallbackSource() {

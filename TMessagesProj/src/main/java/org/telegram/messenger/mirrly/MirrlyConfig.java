@@ -16,6 +16,9 @@ import org.telegram.utils.settings.SharedSettings;
 import org.telegram.messenger.BuildConfig;
 
 import android.os.Build;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class MirrlyConfig {
@@ -23,6 +26,7 @@ public final class MirrlyConfig {
     private static final String PREFS_NAME = "mirrly_config";
     private static final String KEY_TLS_DEFAULT_MIGRATED_V1 = "tls_default_disabled_migrated_v1";
     private static final String KEY_PORTS_DEFAULT_MIGRATED_V1 = "ports_default_10889_1444_migrated_v1";
+    private static final String KEY_ALL_BYPASS_DEFAULT_ON_V2 = "all_bypass_default_on_migrated_v2";
 
     public static final int MAP_PROVIDER_GOOGLE = 0;
     public static final int MAP_PROVIDER_YANDEX = 1;
@@ -37,8 +41,10 @@ public final class MirrlyConfig {
     public static volatile int effectiveSocks5Port = DEFAULT_SOCKS5_PORT;
     public static volatile int effectiveMtprotoPort = DEFAULT_MTPROTO_PORT;
 
-    public static volatile boolean saveEditHistory = true;
+    public static volatile boolean saveEditHistory = false;
     public static volatile boolean saveDeletedMessages = false;
+    private static final Set<Long> deletedMessagesExcludedDialogs = new HashSet<>();
+    private static final Object deletedMessagesExcludedLock = new Object();
     public static volatile boolean saveDeletedChats = false;
     public static volatile int deletedMessageAlphaPercent = 30;
     public static volatile boolean deletedTrashIconEnabled = true;
@@ -50,15 +56,61 @@ public final class MirrlyConfig {
     public static final int MIN_DELETED_ALPHA_PERCENT = 15;
     public static final int MAX_DELETED_ALPHA_PERCENT = 100;
     public static volatile boolean confirmMediaSend = false;
+    public static volatile boolean cleanMediaFingerprints = true;
+    public static volatile boolean hideSponsoredMessages = true;
+    public static volatile boolean enableAdBlock = true;
+    public static volatile boolean messageExportWatermark = true;
+    public static volatile boolean messageExportAuthors = true;
+    public static volatile boolean messageExportTime = true;
+    public static volatile boolean messageExportSource = true;
     public static volatile boolean roundVideoBackCamera = false;
     public static volatile boolean inChatSendSound = true;
     public static volatile boolean inChatReceiveSound = true;
     public static volatile boolean disableAllVibrations = false;
     public static volatile boolean showOwnChatTag = false;
     public static volatile int ownChatTagStyle = OWN_CHAT_TAG_PILL_ABOVE;
+    public static volatile boolean hideBlockedUsers = false;
+    public static volatile boolean hideBlockedDialogs = true;
+    public static volatile boolean hideBlockedRepliesForwards = true;
     public static volatile boolean tlsEnabled = false;
+    public static volatile boolean voipProxyEnabled = true;
+    public static volatile boolean miniAppsProxyEnabled = true;
+    public static volatile boolean voipAutoFailover = true;
+
+    public static final int NODE_FILTER_ALL = 0;
+    public static final int NODE_FILTER_WHITE_LISTS = 1;
+    public static final int NODE_FILTER_RU_ONLY = 2;
+    public static final int NODE_FILTER_FOREIGN_ONLY = 3;
+
+    public static volatile int voipNodeFilterMode = NODE_FILTER_ALL;
+
+    public static final int CALL_AUDIO_QUALITY_ECO = 0;
+    public static final int CALL_AUDIO_QUALITY_STANDARD = 1;
+    public static final int CALL_AUDIO_QUALITY_HD = 2;
+    public static final int CALL_AUDIO_QUALITY_STUDIO = 3;
+
+    public static final int CALL_VIDEO_QUALITY_ECO = 0;
+    public static final int CALL_VIDEO_QUALITY_STANDARD = 1;
+    public static final int CALL_VIDEO_QUALITY_HD = 2;
+
+    public static volatile int callAudioQuality = CALL_AUDIO_QUALITY_STANDARD;
+    public static volatile int callVideoQuality = CALL_VIDEO_QUALITY_STANDARD;
+    public static volatile boolean callNoiseSuppression = true;
+    public static volatile boolean callEchoCancellation = true;
+    public static volatile boolean callAutoGainControl = true;
+    public static volatile boolean callForceTcp = false;
+    public static volatile boolean callConfirmOutgoing = false;
+    public static volatile boolean callGroupStartMuted = false;
     public static volatile boolean tlsClientHelloSplit = true;
     public static volatile boolean flowsealPerDcEnabled = false;
+    public static final int MEDIA_GATEWAY_DEFAULT = 0;
+    public static final int MEDIA_GATEWAY_FLOWSEAL_220 = 1;
+    public static final int MEDIA_GATEWAY_PASSTHROUGH = 2;
+    public static volatile boolean tlsSplitAllDomains = false;
+    public static volatile boolean wsHttpFallback = false;
+    public static volatile int mediaGatewayMode = MEDIA_GATEWAY_DEFAULT;
+    public static volatile boolean socks5SafeMediaHandshake = false;
+    public static volatile boolean mediaCdnStripe = false;
     public static volatile boolean cfProxyEnabled = true;
     public static volatile String workerDomain = "";
     public static volatile String mtprotoSecret = "";
@@ -72,6 +124,10 @@ public final class MirrlyConfig {
     private static volatile int monetMode = 0;
     private static volatile int monetPaletteSignature = 0;
     private static final ConcurrentHashMap<Long, String> CHAT_TRANSLATE_LANG_CACHE = new ConcurrentHashMap<>();
+    public static final int GLASS_QUALITY_ECO = 0;
+    public static final int GLASS_QUALITY_BALANCED = 1;
+    public static final int GLASS_QUALITY_MAX = 2;
+
     public static volatile float glassBlurScale = 1.0f;
     public static volatile float glassOpacityScale = 1.0f;
     public static volatile float glassSaturationScale = 1.0f;
@@ -80,10 +136,22 @@ public final class MirrlyConfig {
     public static volatile float glassRimScale = 1.0f;
     public static volatile boolean dialogsGlassHeader = true;
     public static volatile boolean glassLiquidEverywhere = true;
+    public static volatile int glassQualityProfile = GLASS_QUALITY_BALANCED;
 
     public static final int POWER_PUSH_INTERVAL_3_MIN = 3;
     public static final int POWER_PUSH_INTERVAL_10_MIN = 10;
     public static final int POWER_PUSH_INTERVAL_20_MIN = 20;
+
+    public static final int POWER_PUSH_WIFI_5_MIN = 5;
+    public static final int POWER_PUSH_WIFI_10_MIN = 10;
+    public static final int POWER_PUSH_WIFI_20_MIN = 20;
+
+    public static final int POWER_PUSH_MOBILE_2_MIN = 2;
+    public static final int POWER_PUSH_MOBILE_3_MIN = 3;
+    public static final int POWER_PUSH_MOBILE_10_MIN = 10;
+
+    public static final int PUSH_MODE_FOREGROUND = 0;
+    public static final int PUSH_MODE_BACKGROUND_STEALTH = 1;
 
     public static final int POWER_ECO_FLAG_PUSH_INTERVAL = 1;
     public static final int POWER_ECO_FLAG_LIQUID_EVERYWHERE = 1 << 1;
@@ -95,6 +163,14 @@ public final class MirrlyConfig {
     public static volatile int powerAutoEcoLevel = 0;
     public static volatile boolean powerFollowSystemSaver = false;
     public static volatile int powerPushIntervalMinutes = POWER_PUSH_INTERVAL_3_MIN;
+    public static volatile int powerPushWifiIntervalMinutes = POWER_PUSH_WIFI_20_MIN;
+    public static volatile int powerPushMobileIntervalMinutes = POWER_PUSH_MOBILE_3_MIN;
+    public static volatile int pushServiceMode = PUSH_MODE_FOREGROUND;
+    public static volatile boolean keepDeletedInNotifications = true;
+    public static volatile boolean quietNotificationsWhenScreenOn = false;
+    public static volatile boolean notifActionReply = true;
+    public static volatile boolean notifActionMarkRead = true;
+    public static volatile boolean notifActionMute1h = true;
     public static volatile int powerEcoMask = POWER_ECO_MASK_DEFAULT;
 
     private static volatile boolean loaded = false;
@@ -107,6 +183,7 @@ public final class MirrlyConfig {
             loadInternal();
         }
         MirrlyInterfaceConfig.load();
+        MirrlyGhostConfig.load();
     }
 
     private static synchronized void loadInternal() {
@@ -135,25 +212,77 @@ public final class MirrlyConfig {
             editor.putBoolean(KEY_PORTS_DEFAULT_MIGRATED_V1, true);
             editor.apply();
         }
-        saveEditHistory = prefs.getBoolean("save_edit_history", true);
+        if (!prefs.getBoolean(KEY_ALL_BYPASS_DEFAULT_ON_V2, false)) {
+            prefs.edit()
+                    .putBoolean("voip_proxy_enabled", true)
+                    .putBoolean("mini_apps_proxy_enabled", true)
+                    .putBoolean("voip_auto_failover", true)
+                    .putBoolean("cf_proxy_enabled", true)
+                    .putBoolean(KEY_ALL_BYPASS_DEFAULT_ON_V2, true)
+                    .commit();
+        }
+        saveEditHistory = prefs.getBoolean("save_edit_history", false);
         saveDeletedMessages = prefs.getBoolean("save_deleted_messages", false);
+        String excludedStr = prefs.getString("deleted_messages_excluded_chats", "");
+        synchronized (deletedMessagesExcludedLock) {
+            deletedMessagesExcludedDialogs.clear();
+            if (!TextUtils.isEmpty(excludedStr)) {
+                String[] parts = excludedStr.split(",");
+                for (String p : parts) {
+                    try {
+                        long did = Long.parseLong(p.trim());
+                        if (did != 0) {
+                            deletedMessagesExcludedDialogs.add(did);
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                }
+            }
+        }
         saveDeletedChats = prefs.getBoolean("save_deleted_chats", false);
         deletedMessageAlphaPercent = normalizeDeletedAlphaPercent(prefs.getInt("deleted_message_alpha_percent", 30));
         deletedTrashIconEnabled = prefs.getBoolean("deleted_trash_icon_enabled", true);
         deletedTrashIconColor = prefs.getInt("deleted_trash_icon_color", 0);
         deletedLocalDeletePolicy = normalizeDeletedLocalPolicy(prefs.getInt("deleted_local_delete_policy", DELETED_LOCAL_POLICY_ASK));
         confirmMediaSend = prefs.getBoolean("confirm_media_send", false);
+        cleanMediaFingerprints = prefs.getBoolean("clean_media_fingerprints", true);
+        hideSponsoredMessages = prefs.getBoolean("hide_sponsored_messages", true);
+        enableAdBlock = prefs.getBoolean("enable_adblock", true);
+        messageExportWatermark = prefs.getBoolean("message_export_watermark", true);
+        messageExportAuthors = prefs.getBoolean("message_export_authors", true);
+        messageExportTime = prefs.getBoolean("message_export_time", true);
+        messageExportSource = prefs.getBoolean("message_export_source", true);
         roundVideoBackCamera = prefs.getBoolean("round_video_back_camera", false);
         inChatSendSound = prefs.getBoolean("in_chat_send_sound", true);
         inChatReceiveSound = prefs.getBoolean("in_chat_receive_sound", true);
         disableAllVibrations = prefs.getBoolean("disable_all_vibrations", false);
         showOwnChatTag = prefs.getBoolean("show_own_chat_tag", false);
         ownChatTagStyle = normalizeOwnChatTagStyle(prefs.getInt("own_chat_tag_style", OWN_CHAT_TAG_PILL_ABOVE));
+        hideBlockedUsers = prefs.getBoolean("hide_blocked_users", false);
+        hideBlockedDialogs = prefs.getBoolean("hide_blocked_dialogs", true);
+        hideBlockedRepliesForwards = prefs.getBoolean("hide_blocked_replies_forwards", true);
         tlsEnabled = prefs.getBoolean("tls_enabled", false);
+        voipProxyEnabled = prefs.getBoolean("voip_proxy_enabled", true);
+        miniAppsProxyEnabled = prefs.getBoolean("mini_apps_proxy_enabled", true);
+        voipAutoFailover = prefs.getBoolean("voip_auto_failover", true);
+        voipNodeFilterMode = normalizeVoipNodeFilterMode(prefs.getInt("voip_node_filter_mode", NODE_FILTER_ALL));
+        callAudioQuality = normalizeCallAudioQuality(prefs.getInt("call_audio_quality", CALL_AUDIO_QUALITY_STANDARD));
+        callVideoQuality = normalizeCallVideoQuality(prefs.getInt("call_video_quality", CALL_VIDEO_QUALITY_STANDARD));
+        callNoiseSuppression = prefs.getBoolean("call_noise_suppression", true);
+        callEchoCancellation = prefs.getBoolean("call_echo_cancellation", true);
+        callAutoGainControl = prefs.getBoolean("call_auto_gain_control", true);
+        callForceTcp = prefs.getBoolean("call_force_tcp", false);
+        callConfirmOutgoing = prefs.getBoolean("call_confirm_outgoing", false);
+        callGroupStartMuted = prefs.getBoolean("call_group_start_muted", false);
         tlsClientHelloSplit = prefs.getBoolean("tls_client_hello_split", true);
         flowsealPerDcEnabled = prefs.getBoolean("flowseal_per_dc_enabled", false);
+        tlsSplitAllDomains = prefs.getBoolean("media_tls_split_all_domains", false);
+        wsHttpFallback = prefs.getBoolean("media_ws_http_fallback", false);
+        mediaGatewayMode = normalizeMediaGatewayMode(prefs.getInt("media_gateway_mode", MEDIA_GATEWAY_DEFAULT));
+        socks5SafeMediaHandshake = prefs.getBoolean("media_socks5_safe_handshake", false);
+        mediaCdnStripe = prefs.getBoolean("media_cdn_stripe", false);
         cfProxyEnabled = prefs.getBoolean("cf_proxy_enabled", true);
-        workerDomain = prefs.getString("worker_domain", "");
+        workerDomain = sanitizeWorkerDomain(prefs.getString("worker_domain", ""));
         mtprotoSecret = prefs.getString("mtproto_secret", "");
         mapProvider = MAP_PROVIDER_YANDEX;
         effectiveSocks5Port = prefs.getInt("effective_socks5_port", DEFAULT_SOCKS5_PORT);
@@ -174,13 +303,31 @@ public final class MirrlyConfig {
         glassRimScale = Utilities.clamp(prefs.getFloat("glass_rim_scale", 1.0f), 2.0f, 0.0f);
         dialogsGlassHeader = prefs.getBoolean("dialogs_glass_header", true);
         glassLiquidEverywhere = prefs.getBoolean("glass_liquid_everywhere", true);
+        glassQualityProfile = normalizeGlassQualityProfile(prefs.getInt("glass_quality_profile", GLASS_QUALITY_BALANCED));
         powerAutoEcoLevel = Math.max(0, Math.min(100, prefs.getInt("power_auto_eco_level", 0)));
         powerFollowSystemSaver = prefs.getBoolean("power_follow_system_saver", false);
-        powerPushIntervalMinutes = normalizePowerPushInterval(prefs.getInt("power_push_interval_min", POWER_PUSH_INTERVAL_3_MIN));
+        int legacyPushMin = normalizePowerPushInterval(prefs.getInt("power_push_interval_min", POWER_PUSH_INTERVAL_3_MIN));
+        powerPushIntervalMinutes = legacyPushMin;
+        powerPushWifiIntervalMinutes = normalizePowerPushWifiInterval(
+                prefs.getInt("power_push_wifi_interval_min", POWER_PUSH_WIFI_20_MIN)
+        );
+        int defaultMobileMin = prefs.contains("power_push_interval_min") && legacyPushMin >= POWER_PUSH_MOBILE_10_MIN
+                ? POWER_PUSH_MOBILE_10_MIN
+                : POWER_PUSH_MOBILE_3_MIN;
+        powerPushMobileIntervalMinutes = normalizePowerPushMobileInterval(
+                prefs.getInt("power_push_mobile_interval_min", defaultMobileMin)
+        );
+        pushServiceMode = normalizePushServiceMode(prefs.getInt("push_service_mode", PUSH_MODE_FOREGROUND));
+        keepDeletedInNotifications = prefs.getBoolean("notif_keep_deleted", true);
+        quietNotificationsWhenScreenOn = prefs.getBoolean("notif_quiet_screen_on", false);
+        notifActionReply = prefs.getBoolean("notif_action_reply", true);
+        notifActionMarkRead = prefs.getBoolean("notif_action_mark_read", true);
+        notifActionMute1h = prefs.getBoolean("notif_action_mute_1h", true);
         powerEcoMask = prefs.getInt("power_eco_mask", POWER_ECO_MASK_DEFAULT);
         loaded = true;
-        MirrlyVaultStorage.warmupAsync();
-        MirrlyDeletedStorage.warmupAllAccountsAsync();
+        MirrlyVaultStorage.warmupAllAccountsAsync();
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(MirrlyDeletedStorage::warmupAllAccountsAsync);
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(MirrlyBlockedUsersController::warmupAllAccountsAsync);
     }
 
     public static boolean isMonetAmoled() {
@@ -444,6 +591,35 @@ public final class MirrlyConfig {
         AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyGlassSettingsDidChange));
     }
 
+    public static int normalizeGlassQualityProfile(int profile) {
+        if (profile <= GLASS_QUALITY_ECO) {
+            return GLASS_QUALITY_ECO;
+        }
+        if (profile >= GLASS_QUALITY_MAX) {
+            return GLASS_QUALITY_MAX;
+        }
+        return GLASS_QUALITY_BALANCED;
+    }
+
+    public static int getGlassQualityProfile() {
+        load();
+        return glassQualityProfile;
+    }
+
+    public static void setGlassQualityProfile(int profile) {
+        load();
+        int normalized = normalizeGlassQualityProfile(profile);
+        if (glassQualityProfile == normalized) {
+            return;
+        }
+        glassQualityProfile = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("glass_quality_profile", normalized).apply();
+        }
+        GlassEngine.notifyGlassSettingsChanged();
+        AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyGlassSettingsDidChange));
+    }
+
     public static void resetGlassDefaults() {
         load();
         glassBlurScale = 1.0f;
@@ -452,6 +628,7 @@ public final class MirrlyConfig {
         glassRefractScale = 1.0f;
         glassThicknessDp = 11;
         glassRimScale = 1.0f;
+        glassQualityProfile = GLASS_QUALITY_BALANCED;
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit()
                     .putFloat("glass_blur_scale", glassBlurScale)
@@ -460,6 +637,7 @@ public final class MirrlyConfig {
                     .putFloat("glass_refract_scale", glassRefractScale)
                     .putInt("glass_thickness_dp", glassThicknessDp)
                     .putFloat("glass_rim_scale", glassRimScale)
+                    .putInt("glass_quality_profile", glassQualityProfile)
                     .apply();
         }
         GlassEngine.notifyGlassSettingsChanged();
@@ -968,6 +1146,76 @@ public final class MirrlyConfig {
         getPrefs().edit().putBoolean("confirm_media_send", value).apply();
     }
 
+    public static boolean isCleanMediaFingerprintsEnabled() {
+        load();
+        return cleanMediaFingerprints;
+    }
+
+    public static void setCleanMediaFingerprintsEnabled(boolean value) {
+        cleanMediaFingerprints = value;
+        getPrefs().edit().putBoolean("clean_media_fingerprints", value).apply();
+    }
+
+    public static boolean isHideSponsoredMessagesEnabled() {
+        load();
+        return hideSponsoredMessages;
+    }
+
+    public static void setHideSponsoredMessagesEnabled(boolean value) {
+        hideSponsoredMessages = value;
+        getPrefs().edit().putBoolean("hide_sponsored_messages", value).apply();
+    }
+
+    public static boolean isAdBlockEnabled() {
+        load();
+        return enableAdBlock;
+    }
+
+    public static void setAdBlockEnabled(boolean value) {
+        enableAdBlock = value;
+        getPrefs().edit().putBoolean("enable_adblock", value).apply();
+    }
+
+    public static boolean isMessageExportWatermarkEnabled() {
+        load();
+        return messageExportWatermark;
+    }
+
+    public static void setMessageExportWatermarkEnabled(boolean value) {
+        messageExportWatermark = value;
+        getPrefs().edit().putBoolean("message_export_watermark", value).apply();
+    }
+
+    public static boolean isMessageExportAuthorsEnabled() {
+        load();
+        return messageExportAuthors;
+    }
+
+    public static void setMessageExportAuthorsEnabled(boolean value) {
+        messageExportAuthors = value;
+        getPrefs().edit().putBoolean("message_export_authors", value).apply();
+    }
+
+    public static boolean isMessageExportTimeEnabled() {
+        load();
+        return messageExportTime;
+    }
+
+    public static void setMessageExportTimeEnabled(boolean value) {
+        messageExportTime = value;
+        getPrefs().edit().putBoolean("message_export_time", value).apply();
+    }
+
+    public static boolean isMessageExportSourceEnabled() {
+        load();
+        return messageExportSource;
+    }
+
+    public static void setMessageExportSourceEnabled(boolean value) {
+        messageExportSource = value;
+        getPrefs().edit().putBoolean("message_export_source", value).apply();
+    }
+
     public static boolean isRoundVideoBackCamera() {
         load();
         return roundVideoBackCamera;
@@ -1069,12 +1317,347 @@ public final class MirrlyConfig {
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatTagSettingsChanged);
     }
 
+    public static boolean isHideBlockedUsers() {
+        load();
+        return hideBlockedUsers;
+    }
+
+    public static void setHideBlockedUsers(boolean value) {
+        load();
+        if (hideBlockedUsers == value) {
+            return;
+        }
+        hideBlockedUsers = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("hide_blocked_users", value).apply();
+        }
+        if (value) {
+            MirrlyBlockedUsersController.syncAllActiveAccounts(false);
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyBlockedUsersUpdated, -1)
+        );
+    }
+
+    public static boolean isHideBlockedDialogs() {
+        load();
+        return hideBlockedDialogs;
+    }
+
+    public static void setHideBlockedDialogs(boolean value) {
+        load();
+        if (hideBlockedDialogs == value) {
+            return;
+        }
+        hideBlockedDialogs = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("hide_blocked_dialogs", value).apply();
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyBlockedUsersUpdated, -1)
+        );
+    }
+
+    public static boolean isHideBlockedRepliesForwards() {
+        load();
+        return hideBlockedRepliesForwards;
+    }
+
+    public static void setHideBlockedRepliesForwards(boolean value) {
+        load();
+        if (hideBlockedRepliesForwards == value) {
+            return;
+        }
+        hideBlockedRepliesForwards = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("hide_blocked_replies_forwards", value).apply();
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyBlockedUsersUpdated, -1)
+        );
+    }
+
     public static void setTlsEnabled(boolean value) {
         tlsEnabled = value;
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("tls_enabled", value).apply();
         }
         MirrlyEngineController.applyTlsEnabled(value);
+    }
+
+    public static boolean isVoipProxyEnabled() {
+        load();
+        return voipProxyEnabled;
+    }
+
+    public static void setVoipProxyEnabled(boolean value) {
+        load();
+        voipProxyEnabled = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("voip_proxy_enabled", value).apply();
+        }
+        if (value) {
+            org.telegram.messenger.mirrly.voip.VoipProxyController.prewarmAsync(ApplicationLoader.applicationContext);
+        } else {
+            org.telegram.messenger.mirrly.voip.VoipProxyController.reconcileAsync(ApplicationLoader.applicationContext);
+        }
+        postCallSettingsChanged();
+    }
+
+    public static boolean isMiniAppsProxyEnabled() {
+        load();
+        return miniAppsProxyEnabled;
+    }
+
+    public static void setMiniAppsProxyEnabled(boolean value) {
+        load();
+        miniAppsProxyEnabled = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("mini_apps_proxy_enabled", value).apply();
+        }
+        org.telegram.messenger.mirrly.voip.MiniAppsProxyController.reconcile(ApplicationLoader.applicationContext);
+        postCallSettingsChanged();
+    }
+
+    public static int normalizeCallAudioQuality(int value) {
+        if (value <= CALL_AUDIO_QUALITY_ECO) {
+            return CALL_AUDIO_QUALITY_ECO;
+        }
+        if (value >= CALL_AUDIO_QUALITY_STUDIO) {
+            return CALL_AUDIO_QUALITY_STUDIO;
+        }
+        return value;
+    }
+
+    public static int normalizeCallVideoQuality(int value) {
+        if (value <= CALL_VIDEO_QUALITY_ECO) {
+            return CALL_VIDEO_QUALITY_ECO;
+        }
+        if (value >= CALL_VIDEO_QUALITY_HD) {
+            return CALL_VIDEO_QUALITY_HD;
+        }
+        return value;
+    }
+
+    public static boolean isVoipAutoFailoverEnabled() {
+        load();
+        return voipAutoFailover;
+    }
+
+    public static int normalizeVoipNodeFilterMode(int mode) {
+        if (mode < NODE_FILTER_ALL || mode > NODE_FILTER_FOREIGN_ONLY) {
+            return NODE_FILTER_ALL;
+        }
+        return mode;
+    }
+
+    public static int getVoipNodeFilterMode() {
+        load();
+        return voipNodeFilterMode;
+    }
+
+    public static void setVoipNodeFilterMode(int mode) {
+        load();
+        int normalized = normalizeVoipNodeFilterMode(mode);
+        if (voipNodeFilterMode == normalized) {
+            return;
+        }
+        voipNodeFilterMode = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("voip_node_filter_mode", normalized).apply();
+        }
+        org.telegram.messenger.mirrly.voip.VoipSubscriptionManager.onFilterModeChanged();
+        postCallSettingsChanged();
+    }
+
+    public static void setVoipAutoFailoverEnabled(boolean value) {
+        load();
+        voipAutoFailover = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("voip_auto_failover", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static int getCallAudioQuality() {
+        load();
+        return callAudioQuality;
+    }
+
+    public static void setCallAudioQuality(int quality) {
+        load();
+        int normalized = normalizeCallAudioQuality(quality);
+        if (callAudioQuality == normalized) {
+            return;
+        }
+        callAudioQuality = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("call_audio_quality", normalized).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static int getCallAudioBitrateKbps() {
+        switch (getCallAudioQuality()) {
+            case CALL_AUDIO_QUALITY_ECO:
+                return 16;
+            case CALL_AUDIO_QUALITY_HD:
+                return 64;
+            case CALL_AUDIO_QUALITY_STUDIO:
+                return 128;
+            case CALL_AUDIO_QUALITY_STANDARD:
+            default:
+                return 32;
+        }
+    }
+
+    public static int getCallVideoQuality() {
+        load();
+        return callVideoQuality;
+    }
+
+    public static void setCallVideoQuality(int quality) {
+        load();
+        int normalized = normalizeCallVideoQuality(quality);
+        if (callVideoQuality == normalized) {
+            return;
+        }
+        callVideoQuality = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("call_video_quality", normalized).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static int getCallVideoBitrateKbps() {
+        switch (getCallVideoQuality()) {
+            case CALL_VIDEO_QUALITY_ECO:
+                return 600;
+            case CALL_VIDEO_QUALITY_HD:
+                return 2500;
+            case CALL_VIDEO_QUALITY_STANDARD:
+            default:
+                return 1200;
+        }
+    }
+
+    public static boolean isCallNoiseSuppressionEnabled() {
+        load();
+        return callNoiseSuppression;
+    }
+
+    public static void setCallNoiseSuppressionEnabled(boolean value) {
+        load();
+        callNoiseSuppression = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_noise_suppression", value).apply();
+        }
+        org.telegram.messenger.SharedConfig.noiseSupression = value;
+        org.telegram.messenger.MessagesController.getGlobalMainSettings().edit().putBoolean("noise_supression", value).apply();
+        postCallSettingsChanged();
+    }
+
+    public static boolean isCallEchoCancellationEnabled() {
+        load();
+        return callEchoCancellation;
+    }
+
+    public static void setCallEchoCancellationEnabled(boolean value) {
+        load();
+        callEchoCancellation = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_echo_cancellation", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static boolean isCallAutoGainControlEnabled() {
+        load();
+        return callAutoGainControl;
+    }
+
+    public static void setCallAutoGainControlEnabled(boolean value) {
+        load();
+        callAutoGainControl = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_auto_gain_control", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static boolean isCallForceTcpEnabled() {
+        load();
+        return callForceTcp;
+    }
+
+    public static void setCallForceTcpEnabled(boolean value) {
+        load();
+        callForceTcp = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_force_tcp", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static boolean isCallConfirmOutgoingEnabled() {
+        load();
+        return callConfirmOutgoing;
+    }
+
+    public static void setCallConfirmOutgoingEnabled(boolean value) {
+        load();
+        callConfirmOutgoing = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_confirm_outgoing", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static boolean isCallGroupStartMutedEnabled() {
+        load();
+        return callGroupStartMuted;
+    }
+
+    public static void setCallGroupStartMutedEnabled(boolean value) {
+        load();
+        callGroupStartMuted = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("call_group_start_muted", value).apply();
+        }
+        postCallSettingsChanged();
+    }
+
+    public static String buildVoipCustomParametersJson(String serverCustomParameters) {
+        load();
+        org.json.JSONObject obj = null;
+        if (serverCustomParameters != null && !serverCustomParameters.trim().isEmpty()) {
+            try {
+                obj = new org.json.JSONObject(serverCustomParameters);
+            } catch (Throwable ignore) {
+            }
+        }
+        if (obj == null) {
+            obj = new org.json.JSONObject();
+        }
+        try {
+            if (isVoipProxyEnabled()) {
+                obj.put("network_use_mtproto", false);
+            }
+            obj.put("mirrly_audio_bitrate_kbps", getCallAudioBitrateKbps());
+            obj.put("mirrly_video_bitrate_kbps", getCallVideoBitrateKbps());
+            obj.put("mirrly_enable_ns", callNoiseSuppression);
+            obj.put("mirrly_enable_aec", callEchoCancellation);
+            obj.put("mirrly_enable_agc", callAutoGainControl);
+        } catch (Throwable ignore) {
+        }
+        return obj.toString();
+    }
+
+    private static void postCallSettingsChanged() {
+        AndroidUtilities.runOnUIThread(() -> {
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged);
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+        });
     }
 
     public static void setTlsClientHelloSplit(boolean value) {
@@ -1100,11 +1683,150 @@ public final class MirrlyConfig {
         );
     }
 
+    public static int normalizeMediaGatewayMode(int mode) {
+        if (mode == MEDIA_GATEWAY_FLOWSEAL_220 || mode == MEDIA_GATEWAY_PASSTHROUGH) {
+            return mode;
+        }
+        return MEDIA_GATEWAY_DEFAULT;
+    }
+
+    public static void setTlsSplitAllDomains(boolean value) {
+        load();
+        tlsSplitAllDomains = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("media_tls_split_all_domains", value).apply();
+        }
+        MirrlyEngineController.applyTlsSplitAllDomains(value);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static void setWsHttpFallback(boolean value) {
+        load();
+        wsHttpFallback = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("media_ws_http_fallback", value).apply();
+        }
+        MirrlyEngineController.applyWsHttpFallback(value);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static void setMediaGatewayMode(int mode) {
+        load();
+        int clamped = normalizeMediaGatewayMode(mode);
+        mediaGatewayMode = clamped;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("media_gateway_mode", clamped).apply();
+        }
+        MirrlyEngineController.applyMediaGatewayMode(clamped);
+        try {
+            org.telegram.tgnet.ConnectionsManager.getInstance(org.telegram.messenger.UserConfig.selectedAccount).resumeNetworkMaybe();
+        } catch (Throwable ignore) {
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static void setSocks5SafeMediaHandshake(boolean value) {
+        load();
+        socks5SafeMediaHandshake = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("media_socks5_safe_handshake", value).apply();
+        }
+        MirrlyEngineController.applySocks5SafeMediaHandshake(value);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static void setMediaCdnStripe(boolean value) {
+        load();
+        mediaCdnStripe = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("media_cdn_stripe", value).apply();
+        }
+        MirrlyEngineController.applyMediaCdnStripe(value);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static int getActiveMediaRescueCount() {
+        load();
+        int count = 0;
+        if (tlsSplitAllDomains) count++;
+        if (wsHttpFallback) count++;
+        if (mediaGatewayMode != MEDIA_GATEWAY_DEFAULT) count++;
+        if (socks5SafeMediaHandshake) count++;
+        if (mediaCdnStripe) count++;
+        return count;
+    }
+
+    public static void resetMediaRescueDefaults() {
+        load();
+        tlsSplitAllDomains = false;
+        wsHttpFallback = false;
+        mediaGatewayMode = MEDIA_GATEWAY_DEFAULT;
+        socks5SafeMediaHandshake = false;
+        mediaCdnStripe = false;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit()
+                    .putBoolean("media_tls_split_all_domains", false)
+                    .putBoolean("media_ws_http_fallback", false)
+                    .putInt("media_gateway_mode", MEDIA_GATEWAY_DEFAULT)
+                    .putBoolean("media_socks5_safe_handshake", false)
+                    .putBoolean("media_cdn_stripe", false)
+                    .apply();
+        }
+        MirrlyEngineController.applyTlsSplitAllDomains(false);
+        MirrlyEngineController.applyWsHttpFallback(false);
+        MirrlyEngineController.applyMediaGatewayMode(MEDIA_GATEWAY_DEFAULT);
+        MirrlyEngineController.applySocks5SafeMediaHandshake(false);
+        MirrlyEngineController.applyMediaCdnStripe(false);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static String sanitizeWorkerDomain(String domain) {
+        if (domain == null) {
+            return "";
+        }
+        String sanitized = domain.replaceAll("[\\r\\n\\t\\p{Cntrl}]", "").trim();
+        if (sanitized.regionMatches(true, 0, "https://", 0, 8)) {
+            sanitized = sanitized.substring(8);
+        } else if (sanitized.regionMatches(true, 0, "http://", 0, 7)) {
+            sanitized = sanitized.substring(7);
+        }
+        int cut = -1;
+        for (int i = 0; i < sanitized.length(); i++) {
+            char c = sanitized.charAt(i);
+            if (c == '/' || c == '?' || c == '#' || Character.isWhitespace(c)) {
+                cut = i;
+                break;
+            }
+        }
+        if (cut >= 0) {
+            sanitized = sanitized.substring(0, cut);
+        }
+        if (sanitized.indexOf('@') >= 0) {
+            return "";
+        }
+        while (sanitized.endsWith(".")) {
+            sanitized = sanitized.substring(0, sanitized.length() - 1);
+        }
+        return sanitized.toLowerCase(java.util.Locale.US);
+    }
+
     public static void setWorkerDomain(String domain) {
-        workerDomain = domain != null ? domain.trim() : "";
+        workerDomain = sanitizeWorkerDomain(domain);
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putString("worker_domain", workerDomain).apply();
-            MirrlyEngineController.nativeSetCfProxyConfig(workerDomain, "");
+            MirrlyEngineController.nativeSetCfProxyConfig(cfProxyEnabled ? workerDomain : "", "");
         }
     }
 
@@ -1112,7 +1834,7 @@ public final class MirrlyConfig {
         cfProxyEnabled = enabled;
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("cf_proxy_enabled", enabled).apply();
-            MirrlyEngineController.nativeSetCfProxyConfig(enabled ? (workerDomain != null ? workerDomain : "") : "", "");
+            MirrlyEngineController.nativeSetCfProxyConfig(enabled ? sanitizeWorkerDomain(workerDomain) : "", "");
         }
     }
 
@@ -1291,6 +2013,91 @@ public final class MirrlyConfig {
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedChatsDidUpdate);
     }
 
+    public static boolean isDialogExcludedFromDeletedMessages(long dialogId) {
+        if (dialogId == 0) {
+            return false;
+        }
+        load();
+        synchronized (deletedMessagesExcludedLock) {
+            return deletedMessagesExcludedDialogs.contains(dialogId);
+        }
+    }
+
+    public static boolean isSaveDeletedMessagesForDialog(long dialogId) {
+        return isSaveDeletedMessages() && !isDialogExcludedFromDeletedMessages(dialogId);
+    }
+
+    public static void setDialogExcludedFromDeletedMessages(long dialogId, boolean excluded) {
+        if (dialogId == 0) {
+            return;
+        }
+        load();
+        boolean changed = false;
+        String serialized = "";
+        synchronized (deletedMessagesExcludedLock) {
+            if (excluded) {
+                changed = deletedMessagesExcludedDialogs.add(dialogId);
+            } else {
+                changed = deletedMessagesExcludedDialogs.remove(dialogId);
+            }
+            if (changed) {
+                StringBuilder sb = new StringBuilder();
+                boolean first = true;
+                for (Long id : deletedMessagesExcludedDialogs) {
+                    if (!first) {
+                        sb.append(",");
+                    }
+                    sb.append(id);
+                    first = false;
+                }
+                serialized = sb.toString();
+            }
+        }
+        if (changed) {
+            if (ApplicationLoader.applicationContext != null) {
+                getPrefs().edit().putString("deleted_messages_excluded_chats", serialized).apply();
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedAppearanceChanged);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedDidUpdate);
+            });
+        }
+    }
+
+    public static ArrayList<Long> getDeletedMessagesExcludedDialogs() {
+        load();
+        synchronized (deletedMessagesExcludedLock) {
+            return new ArrayList<>(deletedMessagesExcludedDialogs);
+        }
+    }
+
+    public static int getDeletedMessagesExcludedDialogsCount() {
+        load();
+        synchronized (deletedMessagesExcludedLock) {
+            return deletedMessagesExcludedDialogs.size();
+        }
+    }
+
+    public static void clearDeletedMessagesExcludedDialogs() {
+        load();
+        boolean changed = false;
+        synchronized (deletedMessagesExcludedLock) {
+            if (!deletedMessagesExcludedDialogs.isEmpty()) {
+                deletedMessagesExcludedDialogs.clear();
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (ApplicationLoader.applicationContext != null) {
+                getPrefs().edit().remove("deleted_messages_excluded_chats").apply();
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedAppearanceChanged);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedDidUpdate);
+            });
+        }
+    }
+
     private static int normalizePowerPushInterval(int minutes) {
         if (minutes >= POWER_PUSH_INTERVAL_20_MIN) {
             return POWER_PUSH_INTERVAL_20_MIN;
@@ -1299,6 +2106,30 @@ public final class MirrlyConfig {
             return POWER_PUSH_INTERVAL_10_MIN;
         }
         return POWER_PUSH_INTERVAL_3_MIN;
+    }
+
+    public static int normalizePowerPushWifiInterval(int minutes) {
+        if (minutes >= POWER_PUSH_WIFI_20_MIN) {
+            return POWER_PUSH_WIFI_20_MIN;
+        }
+        if (minutes >= POWER_PUSH_WIFI_10_MIN) {
+            return POWER_PUSH_WIFI_10_MIN;
+        }
+        return POWER_PUSH_WIFI_5_MIN;
+    }
+
+    public static int normalizePowerPushMobileInterval(int minutes) {
+        if (minutes >= POWER_PUSH_MOBILE_10_MIN) {
+            return POWER_PUSH_MOBILE_10_MIN;
+        }
+        if (minutes >= POWER_PUSH_MOBILE_3_MIN) {
+            return POWER_PUSH_MOBILE_3_MIN;
+        }
+        return POWER_PUSH_MOBILE_2_MIN;
+    }
+
+    public static int normalizePushServiceMode(int mode) {
+        return mode == PUSH_MODE_BACKGROUND_STEALTH ? PUSH_MODE_BACKGROUND_STEALTH : PUSH_MODE_FOREGROUND;
     }
 
     public static int getPowerAutoEcoLevel() {
@@ -1336,24 +2167,179 @@ public final class MirrlyConfig {
         MirrlyPowerPolicy.evaluateAsync();
     }
 
+    public static int getPowerPushWifiIntervalMinutes() {
+        load();
+        return normalizePowerPushWifiInterval(powerPushWifiIntervalMinutes);
+    }
+
+    public static void setPowerPushWifiIntervalMinutes(int minutes) {
+        load();
+        int normalized = normalizePowerPushWifiInterval(minutes);
+        if (powerPushWifiIntervalMinutes == normalized) {
+            return;
+        }
+        powerPushWifiIntervalMinutes = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putInt("power_push_wifi_interval_min", normalized).apply();
+        }
+        MirrlyPowerPolicy.onPushIntervalConfigChanged();
+        postPushAndNotificationSettingsChanged();
+    }
+
+    public static int getPowerPushMobileIntervalMinutes() {
+        load();
+        return normalizePowerPushMobileInterval(powerPushMobileIntervalMinutes);
+    }
+
+    public static void setPowerPushMobileIntervalMinutes(int minutes) {
+        load();
+        int normalized = normalizePowerPushMobileInterval(minutes);
+        if (powerPushMobileIntervalMinutes == normalized) {
+            return;
+        }
+        powerPushMobileIntervalMinutes = normalized;
+        powerPushIntervalMinutes = normalizePowerPushInterval(normalized);
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit()
+                    .putInt("power_push_mobile_interval_min", normalized)
+                    .putInt("power_push_interval_min", powerPushIntervalMinutes)
+                    .apply();
+        }
+        MirrlyPowerPolicy.onPushIntervalConfigChanged();
+        postPushAndNotificationSettingsChanged();
+    }
+
     public static int getPowerPushIntervalMinutes() {
         load();
-        return normalizePowerPushInterval(powerPushIntervalMinutes);
+        if (MirrlyPowerPolicy.isCurrentlyOnWifi()) {
+            return getPowerPushWifiIntervalMinutes();
+        }
+        return getPowerPushMobileIntervalMinutes();
     }
 
     public static void setPowerPushIntervalMinutes(int minutes) {
         load();
-        int normalized = normalizePowerPushInterval(minutes);
-        if (powerPushIntervalMinutes == normalized) {
+        if (MirrlyPowerPolicy.isCurrentlyOnWifi()) {
+            setPowerPushWifiIntervalMinutes(minutes);
+        } else {
+            setPowerPushMobileIntervalMinutes(minutes);
+        }
+    }
+
+    public static int getPushServiceMode() {
+        load();
+        return normalizePushServiceMode(pushServiceMode);
+    }
+
+    public static void setPushServiceMode(int mode) {
+        load();
+        int normalized = normalizePushServiceMode(mode);
+        if (pushServiceMode == normalized) {
             return;
         }
-        powerPushIntervalMinutes = normalized;
+        pushServiceMode = normalized;
         if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("power_push_interval_min", normalized).apply();
+            getPrefs().edit().putInt("push_service_mode", normalized).apply();
+            MirrlyPushKeepAliveController.syncPushServiceState(ApplicationLoader.applicationContext);
         }
-        MirrlyPowerPolicy.onPushIntervalConfigChanged();
+        postPushAndNotificationSettingsChanged();
+    }
+
+    public static boolean isKeepDeletedInNotifications() {
+        load();
+        return keepDeletedInNotifications;
+    }
+
+    public static void setKeepDeletedInNotifications(boolean value) {
+        load();
+        if (keepDeletedInNotifications == value) {
+            return;
+        }
+        keepDeletedInNotifications = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("notif_keep_deleted", value).apply();
+        }
+        postNotificationSettingsChangedOnly();
+    }
+
+    public static boolean isQuietNotificationsWhenScreenOn() {
+        load();
+        return quietNotificationsWhenScreenOn;
+    }
+
+    public static void setQuietNotificationsWhenScreenOn(boolean value) {
+        load();
+        if (quietNotificationsWhenScreenOn == value) {
+            return;
+        }
+        quietNotificationsWhenScreenOn = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("notif_quiet_screen_on", value).apply();
+        }
+        postNotificationSettingsChangedOnly();
+    }
+
+    public static boolean isNotifActionReplyEnabled() {
+        load();
+        return notifActionReply;
+    }
+
+    public static void setNotifActionReplyEnabled(boolean value) {
+        load();
+        if (notifActionReply == value) {
+            return;
+        }
+        notifActionReply = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("notif_action_reply", value).apply();
+        }
+        postNotificationSettingsChangedOnly();
+    }
+
+    public static boolean isNotifActionMarkReadEnabled() {
+        load();
+        return notifActionMarkRead;
+    }
+
+    public static void setNotifActionMarkReadEnabled(boolean value) {
+        load();
+        if (notifActionMarkRead == value) {
+            return;
+        }
+        notifActionMarkRead = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("notif_action_mark_read", value).apply();
+        }
+        postNotificationSettingsChangedOnly();
+    }
+
+    public static boolean isNotifActionMute1hEnabled() {
+        load();
+        return notifActionMute1h;
+    }
+
+    public static void setNotifActionMute1hEnabled(boolean value) {
+        load();
+        if (notifActionMute1h == value) {
+            return;
+        }
+        notifActionMute1h = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("notif_action_mute_1h", value).apply();
+        }
+        postNotificationSettingsChangedOnly();
+    }
+
+    private static void postPushAndNotificationSettingsChanged() {
+        AndroidUtilities.runOnUIThread(() -> {
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged);
+        });
+    }
+
+    private static void postNotificationSettingsChangedOnly() {
         AndroidUtilities.runOnUIThread(() ->
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged)
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged)
         );
     }
 

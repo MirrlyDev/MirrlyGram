@@ -48,6 +48,41 @@ public class Blur3Utils {
     public static void captureRelativeParent(IBlur3Capture capture, Canvas canvas, RectF position, View view, ViewGroup parent) {
         captureRelativeParent(capture, canvas, position, view, parent, 255);
     }
+
+    public static void captureCalculateHashRelativeParent(
+            IBlur3Capture capture,
+            org.telegram.ui.Components.blur3.capture.IBlur3Hash builder,
+            RectF position,
+            View view,
+            ViewGroup parent
+    ) {
+        captureCalculateHashRelativeParent(capture, builder, position, view, parent, 255);
+    }
+
+    public static void captureCalculateHashRelativeParent(
+            IBlur3Capture capture,
+            org.telegram.ui.Components.blur3.capture.IBlur3Hash builder,
+            RectF position,
+            View view,
+            ViewGroup parent,
+            int alpha
+    ) {
+        if (alpha <= 0 || capture == null || view == null || parent == null) {
+            return;
+        }
+        if (ViewPositionWatcher.computeRectInParent(view, parent, captureTmpChildPos)) {
+            final float oX = captureTmpChildPos.left;
+            final float oY = captureTmpChildPos.top;
+            builder.add(alpha);
+            builder.addF(oX);
+            builder.addF(oY);
+            captureTmpRectF.set(position);
+            captureTmpRectF.offset(-oX, -oY);
+            capture.captureCalculateHash(builder, captureTmpRectF);
+        } else {
+            builder.unsupported();
+        }
+    }
     public static void captureRelativeParent(IBlur3Capture capture, Canvas canvas, RectF position, View view, ViewGroup parent, int alpha) {
         if (alpha <= 0 || capture == null) {
             return;

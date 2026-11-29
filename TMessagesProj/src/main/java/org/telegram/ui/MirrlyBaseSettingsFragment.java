@@ -63,6 +63,7 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
     private float adaptiveBackTarget, adaptiveTitleTarget, adaptiveMenuTarget;
     private float adaptiveBackFactor, adaptiveTitleFactor, adaptiveMenuFactor;
     private boolean adaptiveTickPosted;
+    private int lastSettingsAdaptiveScrollSig = Integer.MIN_VALUE;
     private final Runnable adaptiveTickRunnable = () -> {
         adaptiveTickPosted = false;
         updateSimpleActionBarAdaptiveContrast(false);
@@ -112,14 +113,6 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
 
         contentView = new FrameLayout(context) {
             @Override
-            protected void dispatchDraw(Canvas canvas) {
-                super.dispatchDraw(canvas);
-                if (!isPaused) {
-                    glassEngine.invalidate();
-                }
-            }
-
-            @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 super.onMeasure(
                         MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
@@ -150,6 +143,7 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }
+        glassEngine.invalidate();
     }
 
     @Override
@@ -353,8 +347,13 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
         }
 
         final long now = SystemClock.uptimeMillis();
-        if (forceSample || (now - lastAdaptiveSampleMs >= 20L)) {
+        if (forceSample || (now - lastAdaptiveSampleMs >= 115L)) {
             lastAdaptiveSampleMs = now;
+            final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(listView);
+            if (!forceSample && scrollSig == lastSettingsAdaptiveScrollSig) {
+                return;
+            }
+            lastSettingsAdaptiveScrollSig = scrollSig;
             if (adaptiveBarColors == null) {
                 adaptiveBarColors = BlurredBackgroundProviderImpl.simpleActionBar(getResourceProvider());
             }

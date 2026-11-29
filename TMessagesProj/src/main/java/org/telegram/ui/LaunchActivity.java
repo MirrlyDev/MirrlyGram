@@ -736,6 +736,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
         AndroidUtilities.enableEdgeToEdge(this);
 
+        com.exteragram.messenger.ExteraConfig.init();
+
         BackupAgent.requestBackup();
 
         RestrictedLanguagesSelectActivity.checkRestrictedLanguages(false);
@@ -747,21 +749,32 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
                     private boolean started = false;
                     private boolean invoked = false;
+                    private org.telegram.ui.mirrly.predictiveback.PredictiveBackHandler predictiveBackHandler;
 
                     @Override
                     public void onBackInvoked() {
                         invoked = true;
+                        if (predictiveBackNavigation != null) {
+                            predictiveBackNavigation.setGestureInProgress(false);
+                        }
                         if (locked) {
                             locker.unlock();
                             locked = false;
                         }
 
+                        final org.telegram.ui.mirrly.predictiveback.PredictiveBackHandler handler = predictiveBackHandler;
+                        predictiveBackHandler = null;
                         if (AndroidUtilities.isTablet()) {
                             onBackPressed();
                             return;
                         }
-                        if (!onBackPressed(true))
+                        if (!onBackPressed(true)) {
+                            if (handler != null) handler.onBackCancelled();
                             return;
+                        }
+                        if (handler != null && handler.onBackInvoked()) {
+                            return;
+                        }
                         if (actionBarLayout != null) {
                             actionBarLayout.onBackInvoked();
                         } else {
@@ -771,15 +784,24 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
                     @Override
                     public void onBackStarted(@NonNull BackEvent backEvent) {
+                        if (predictiveBackNavigation != null) {
+                            predictiveBackNavigation.setGestureInProgress(true);
+                        }
                         started = true;
                         invoked = false;
                         predictiveBackStarted = false;
+                        predictiveBackHandler = null;
                     }
 
                     private void onBackStartedInternal(BackEvent backEvent) {
                         if (AndroidUtilities.isTablet()) return;
                         if (!onBackPressed(false)) return;
                         if (actionBarLayout != null) {
+                            final BaseFragment lastFragment = actionBarLayout.getLastFragment();
+                            predictiveBackHandler = lastFragment != null ? lastFragment.getPredictiveBackHandler() : null;
+                            if (predictiveBackHandler != null) {
+                                return;
+                            }
                             boolean started = actionBarLayout.onBackStarted(backEvent.getTouchX(), backEvent.getTouchY());
                             if (started && !locked) {
                                 locker.lock();
@@ -805,13 +827,18 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         final float fixedProgress = Math.max(0, progress - LAZY_START) / (1 - LAZY_START);
 
                         if (AndroidUtilities.isTablet()) return;
-                        if (actionBarLayout != null) {
-                            actionBarLayout.onBackProgress(fixedProgress);
+                        if (predictiveBackHandler != null) {
+                            predictiveBackHandler.onBackProgress(fixedProgress);
+                        } else if (actionBarLayout != null) {
+                            actionBarLayout.onBackProgress(fixedProgress, backEvent.getTouchY());
                         }
                     }
 
                     @Override
                     public void onBackCancelled() {
+                        if (predictiveBackNavigation != null) {
+                            predictiveBackNavigation.setGestureInProgress(false);
+                        }
                         started = false;
                         invoked = false;
                         if (locked) {
@@ -820,16 +847,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                         }
 
                         if (AndroidUtilities.isTablet()) return;
-                        if (actionBarLayout != null) {
+                        if (predictiveBackHandler != null) {
+                            predictiveBackHandler.onBackCancelled();
+                            predictiveBackHandler = null;
+                        } else if (actionBarLayout != null) {
                             actionBarLayout.onBackCancelled();
                         }
                     }
                 };
             }
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                (OnBackAnimationCallback) onBackAnimationCallback
-            );
         } else if (Build.VERSION.SDK_INT >= 33) {
             if (onBackInvokedCallback == null) {
                 onBackInvokedCallback = new OnBackInvokedCallback() {
@@ -849,9 +875,13 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                 };
             }
-            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                (OnBackInvokedCallback) onBackInvokedCallback
+        }
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            predictiveBackNavigation = new org.telegram.ui.mirrly.predictiveback.PredictiveBackNavigationHelper(
+                    this,
+                    (OnBackInvokedCallback) (onBackAnimationCallback != null ? onBackAnimationCallback : onBackInvokedCallback),
+                    () -> switchingAccount
             );
         }
 
@@ -876,6 +906,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private Object onBackAnimationCallback;
     private Object onBackInvokedCallback;
+    private org.telegram.ui.mirrly.predictiveback.PredictiveBackNavigationHelper predictiveBackNavigation;
 
     public static void showAttachMenuBot(LaunchActivity launchActivity, int currentAccount, TLRPC.TL_attachMenuBot attachMenuBot, String startApp, boolean sidemenu) {
         BaseFragment lastFragment = getLastFragment();
@@ -1271,6 +1302,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             showTosActivity(account, UserConfig.getInstance(account).unacceptedTermsOfService);
         }
         updateCurrentConnectionState(currentAccount);
+        com.exteragram.messenger.plugins.PluginsController.getInstance().loadPluginSettings();
 
         switchingAccount = false;
     }
@@ -1563,6 +1595,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
         if (AndroidUtilities.handleProxyIntent(this, intent, true)) {
             return true;
+        }
+        if (intent != null && "org.telegram.messenger.OPEN_GHOST_MODE".equals(intent.getAction())) {
+            org.telegram.messenger.mirrly.MirrlyGhostConfig.load();
+            org.telegram.messenger.mirrly.MirrlyGhostController.setMasterGhost(currentAccount, true);
         }
         if (intent == null || !Intent.ACTION_MAIN.equals(intent.getAction())) {
             if (PhotoViewer.hasInstance() && PhotoViewer.getInstance().isVisible()) {
@@ -2940,6 +2976,14 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                 } else if (intent.getAction().equals("org.telegram.messenger.OPEN_ACCOUNT")) {
                     open_settings = 1;
+                } else if (intent.getAction().equals("org.telegram.messenger.OPEN_GHOST_MODE")) {
+                    showDialogsList = true;
+                    AndroidUtilities.runOnUIThread(() -> {
+                        BulletinFactory.global().createSimpleBulletin(
+                                R.raw.done,
+                                LocaleController.getString(R.string.MirrlyGhostShortcutEntered)
+                        ).show();
+                    }, 500);
                 } else if (intent.getAction().equals("new_dialog")) {
                     open_new_dialog = 1;
                 } else if (intent.getAction().startsWith("com.tmessages.openchat")) {
@@ -6906,6 +6950,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         isResumed = false;
         WidgetMedia.onAppPaused(true);
         PipCoordinator.getInstance().onActivityPause(this);
+        com.exteragram.messenger.plugins.PluginsController.getInstance().executeOnAppEvent(com.exteragram.messenger.plugins.PluginsConstants.APP_PAUSE);
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.stopAllHeavyOperations, 4096);
         ApplicationLoader.mainInterfacePaused = true;
         int account = currentAccount;
@@ -6983,6 +7028,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             PhotoViewer.getInstance().onStop();
         }
         Browser.unbindCustomTabsService(this);
+        com.exteragram.messenger.plugins.PluginsController.getInstance().executeOnAppEvent(com.exteragram.messenger.plugins.PluginsConstants.APP_STOP);
         ApplicationLoader.mainInterfaceStopped = true;
         GroupCallPip.updateVisibility(this);
         if (GroupCallActivity.groupCallInstance != null) {
@@ -7102,6 +7148,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     @Override
     protected void onDestroy() {
+        com.exteragram.messenger.messageexport.ChatScreenshotExportBridge.unregister(this);
         GramWalletStorageAuth.onActivityDestroyed(this);
         PipCoordinator.getInstance().onActivityDestroy(this);
         isActive = false;
@@ -7146,6 +7193,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             if (onBackAnimationCallback instanceof OnBackInvokedCallback) {
                 getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback((OnBackInvokedCallback) onBackInvokedCallback);
             }
+        }
+        if (predictiveBackNavigation != null) {
+            predictiveBackNavigation.detach();
+            predictiveBackNavigation = null;
         }
         Bulletin.removeDelegate(frameLayout);
         VideoAds.dropCache();
@@ -7234,6 +7285,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             Theme.checkAutoNightThemeConditions();
         }
         LocationController.onAppResumed();
+        com.exteragram.messenger.plugins.PluginsController.getInstance().executeOnAppEvent(com.exteragram.messenger.plugins.PluginsConstants.APP_RESUME);
         checkWasMutedByAdmin(true);
         //FileLog.d("UI resume time = " + (SystemClock.elapsedRealtime() - ApplicationLoader.startTime));
         NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.startAllHeavyOperations, 4096);

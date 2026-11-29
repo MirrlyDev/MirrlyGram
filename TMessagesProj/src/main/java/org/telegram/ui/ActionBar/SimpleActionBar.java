@@ -734,7 +734,7 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             return;
         }
         adaptiveContrastApplied = true;
-        final float defaultHalo = glassFactory != null ? 0.30f : 0f;
+        final float defaultHalo = 0f;
 
         if (backButton != null && backButton.getVisibility() == VISIBLE && backButton.getWidth() > 0) {
             final int backColor = GlassContrastHelper.estimateIconAdaptiveColor(

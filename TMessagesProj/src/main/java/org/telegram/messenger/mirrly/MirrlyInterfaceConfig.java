@@ -34,8 +34,11 @@ public final class MirrlyInterfaceConfig {
     private static final String KEY_HIDE_ARCHIVE_CHATS = "iface_hide_archive_chats";
     private static final String KEY_SHOW_TOP_THEME_TOGGLE = "iface_show_top_theme_toggle";
     private static final String KEY_SHOW_TOP_PROXY_BTN = "iface_show_top_proxy_btn";
+    private static final String KEY_SHOW_TOP_GHOST_BTN = "iface_show_top_ghost_btn";
     private static final String KEY_SHOW_TOP_DONATE_BTN = "iface_show_top_donate_btn";
     private static final String KEY_SHOW_TOP_MORE_BTN = "iface_show_top_more_btn";
+    private static final String KEY_SHOW_REGISTRATION_DATE = "iface_show_registration_date";
+    private static final String KEY_PREDICTIVE_BACK_INTENSITY = "iface_predictive_back_intensity";
     private static final String KEY_TOP_SETTINGS_CIRCLE_MODE = "iface_top_settings_circle_mode";
     private static final String KEY_HIDE_FAB_STORIES = "iface_hide_fab_stories";
     private static final String KEY_HIDE_FAB_NEW_CHAT = "iface_hide_fab_new_chat";
@@ -106,6 +109,7 @@ public final class MirrlyInterfaceConfig {
     public static final String QUICK_APPEARANCE = "appearance";
     public static final String QUICK_WALLET = "wallet";
     public static final String QUICK_CUSTOM_CHAT = "custom_chat";
+    public static final String QUICK_GHOST_TOGGLE = "ghost_toggle";
 
     public static final List<String> ALL_QUICK_ACTIONS = Collections.unmodifiableList(Arrays.asList(
             QUICK_SAVED,
@@ -130,11 +134,13 @@ public final class MirrlyInterfaceConfig {
             QUICK_DEVICES,
             QUICK_APPEARANCE,
             QUICK_WALLET,
-            QUICK_CUSTOM_CHAT
+            QUICK_CUSTOM_CHAT,
+            QUICK_GHOST_TOGGLE
     ));
 
-    // Three-dots menu item IDs (14 items)
+    // Three-dots menu item IDs (15 items)
     public static final String DRAWER_THEME_TOGGLE = "theme_toggle";
+    public static final String DRAWER_GHOST_TOGGLE = "ghost_toggle";
     public static final String DRAWER_ARCHIVE = "archive";
     public static final String DRAWER_PROFILE = "profile";
     public static final String DRAWER_NEW_GROUP = "new_group";
@@ -152,6 +158,7 @@ public final class MirrlyInterfaceConfig {
 
     public static final List<String> DEFAULT_DRAWER_ORDER = Collections.unmodifiableList(Arrays.asList(
             DRAWER_THEME_TOGGLE,
+            DRAWER_GHOST_TOGGLE,
             DRAWER_ARCHIVE,
             DRAWER_PROFILE,
             DRAWER_NEW_GROUP,
@@ -183,6 +190,7 @@ public final class MirrlyInterfaceConfig {
     public static final String MSG_SELECT = "select";
     public static final String MSG_STATS = "stats";
     public static final String MSG_SAVE_TO_NOTES = "save_to_notes";
+    public static final String MSG_READ_UNTIL = "read_until";
     public static final String MSG_REPORT = "report";
     public static final String MSG_DELETE = "delete";
 
@@ -201,6 +209,7 @@ public final class MirrlyInterfaceConfig {
             MSG_SELECT,
             MSG_STATS,
             MSG_SAVE_TO_NOTES,
+            MSG_READ_UNTIL,
             MSG_REPORT,
             MSG_DELETE
     ));
@@ -209,6 +218,7 @@ public final class MirrlyInterfaceConfig {
     public static final int CHAT_OPTION_MIRRLY_SAVE_NOTE_ALT = 999;
     public static final int CHAT_OPTION_MIRRLY_SAVE_NOTE = 9993;
     public static final int CHAT_OPTION_SELECT = 9994;
+    public static final int CHAT_OPTION_MIRRLY_READ_UNTIL = 9995;
 
     // ChatActivity.OPTION_* integer constants (mirrored to avoid circular UI dependency)
     private static final int TG_OPTION_RETRY = 0;
@@ -251,8 +261,11 @@ public final class MirrlyInterfaceConfig {
     private static volatile boolean hideArchiveFromChats = false;
     private static volatile boolean showTopThemeToggle = true;
     private static volatile boolean showTopProxyBtn = true;
+    private static volatile boolean showTopGhostBtn = true;
     private static volatile boolean showTopDonateBtn = true;
     private static volatile boolean showTopMoreBtn = true;
+    private static volatile boolean showRegistrationDate = true;
+    private static volatile float predictiveBackIntensity = 1.0f;
     private static volatile int topSettingsCircleMode = TOP_SETTINGS_AUTO;
     private static volatile boolean hideFabStories = false;
     private static volatile boolean hideFabNewChat = false;
@@ -298,6 +311,7 @@ public final class MirrlyInterfaceConfig {
         }
         switch (id) {
             case DRAWER_THEME_TOGGLE:
+            case DRAWER_GHOST_TOGGLE:
             case DRAWER_NEW_GROUP:
             case DRAWER_SAVED:
             case DRAWER_MIRRLY_NOTES:
@@ -338,8 +352,11 @@ public final class MirrlyInterfaceConfig {
         hideArchiveFromChats = prefs.getBoolean(KEY_HIDE_ARCHIVE_CHATS, false);
         showTopThemeToggle = prefs.getBoolean(KEY_SHOW_TOP_THEME_TOGGLE, true);
         showTopProxyBtn = prefs.getBoolean(KEY_SHOW_TOP_PROXY_BTN, true);
+        showTopGhostBtn = prefs.getBoolean(KEY_SHOW_TOP_GHOST_BTN, true);
         showTopDonateBtn = prefs.getBoolean(KEY_SHOW_TOP_DONATE_BTN, true);
         showTopMoreBtn = prefs.getBoolean(KEY_SHOW_TOP_MORE_BTN, true);
+        showRegistrationDate = prefs.getBoolean(KEY_SHOW_REGISTRATION_DATE, true);
+        predictiveBackIntensity = prefs.getFloat(KEY_PREDICTIVE_BACK_INTENSITY, 1.0f);
         topSettingsCircleMode = normalizeTopSettingsMode(prefs.getInt(KEY_TOP_SETTINGS_CIRCLE_MODE, TOP_SETTINGS_AUTO));
         hideFabStories = prefs.getBoolean(KEY_HIDE_FAB_STORIES, false);
         hideFabNewChat = prefs.getBoolean(KEY_HIDE_FAB_NEW_CHAT, false);
@@ -491,6 +508,27 @@ public final class MirrlyInterfaceConfig {
         }
     }
 
+    public static boolean isShowTopGhostBtn() {
+        load();
+        return showTopGhostBtn;
+    }
+
+    public static void setShowTopGhostBtn(boolean value) {
+        boolean changed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            changed = showTopGhostBtn != value;
+            showTopGhostBtn = value;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_SHOW_TOP_GHOST_BTN, value).apply();
+            }
+        }
+        if (changed) {
+            postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
+        }
+    }
+
     public static boolean isShowTopDonateBtn() {
         load();
         return showTopDonateBtn;
@@ -526,6 +564,49 @@ public final class MirrlyInterfaceConfig {
             SharedPreferences prefs = getPrefs();
             if (prefs != null) {
                 prefs.edit().putBoolean(KEY_SHOW_TOP_MORE_BTN, value).apply();
+            }
+        }
+        if (changed) {
+            postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
+        }
+    }
+
+    public static boolean isShowRegistrationDate() {
+        load();
+        return showRegistrationDate;
+    }
+
+    public static void setShowRegistrationDate(boolean value) {
+        boolean changed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            changed = showRegistrationDate != value;
+            showRegistrationDate = value;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_SHOW_REGISTRATION_DATE, value).apply();
+            }
+        }
+        if (changed) {
+            postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
+        }
+    }
+
+    public static float getPredictiveBackIntensity() {
+        load();
+        return predictiveBackIntensity;
+    }
+
+    public static void setPredictiveBackIntensity(float value) {
+        float clamped = Math.max(0.0f, Math.min(2.0f, value));
+        boolean changed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            changed = Float.compare(predictiveBackIntensity, clamped) != 0;
+            predictiveBackIntensity = clamped;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putFloat(KEY_PREDICTIVE_BACK_INTENSITY, clamped).apply();
             }
         }
         if (changed) {
@@ -623,6 +704,7 @@ public final class MirrlyInterfaceConfig {
             hideArchiveFromChats = false;
             showTopThemeToggle = true;
             showTopProxyBtn = true;
+            showTopGhostBtn = true;
             showTopDonateBtn = true;
             showTopMoreBtn = true;
             topSettingsCircleMode = TOP_SETTINGS_AUTO;
@@ -635,8 +717,11 @@ public final class MirrlyInterfaceConfig {
                         .putBoolean(KEY_HIDE_ARCHIVE_CHATS, false)
                         .putBoolean(KEY_SHOW_TOP_THEME_TOGGLE, true)
                         .putBoolean(KEY_SHOW_TOP_PROXY_BTN, true)
+                        .putBoolean(KEY_SHOW_TOP_GHOST_BTN, true)
                         .putBoolean(KEY_SHOW_TOP_DONATE_BTN, true)
                         .putBoolean(KEY_SHOW_TOP_MORE_BTN, true)
+                        .putBoolean(KEY_SHOW_REGISTRATION_DATE, true)
+                        .putFloat(KEY_PREDICTIVE_BACK_INTENSITY, 1.0f)
                         .putInt(KEY_TOP_SETTINGS_CIRCLE_MODE, TOP_SETTINGS_AUTO)
                         .putBoolean(KEY_HIDE_FAB_STORIES, false)
                         .putBoolean(KEY_HIDE_FAB_NEW_CHAT, false)
@@ -1138,6 +1223,8 @@ public final class MirrlyInterfaceConfig {
             case CHAT_OPTION_MIRRLY_SAVE_NOTE_ALT:
             case CHAT_OPTION_MIRRLY_SAVE_NOTE:
                 return MSG_SAVE_TO_NOTES;
+            case CHAT_OPTION_MIRRLY_READ_UNTIL:
+                return MSG_READ_UNTIL;
             case TG_OPTION_REPORT_CHAT:
                 return MSG_REPORT;
             case TG_OPTION_DELETE:

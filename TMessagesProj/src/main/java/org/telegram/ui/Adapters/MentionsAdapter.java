@@ -1652,10 +1652,21 @@ public class MentionsAdapter extends RecyclerListView.SelectionAdapter implement
 
     private void showUsersResult(ArrayList<TLObject> newResult, LongSparseArray<TLObject> newMap, boolean notify) {
         searchResultUsernames = newResult;
-        if ((!allowBots || !allowChats) && searchResultUsernames != null) {
+        if (searchResultUsernames != null) {
             Iterator<TLObject> i = searchResultUsernames.iterator();
             while (i.hasNext()) {
                 TLObject obj = i.next();
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideObject(currentAccount, obj)) {
+                    if (newMap != null) {
+                        if (obj instanceof TLRPC.User) {
+                            newMap.remove(((TLRPC.User) obj).id);
+                        } else if (obj instanceof TLRPC.Chat) {
+                            newMap.remove(((TLRPC.Chat) obj).id);
+                        }
+                    }
+                    i.remove();
+                    continue;
+                }
                 if (obj instanceof TLRPC.Chat && !allowChats) {
                     i.remove();
                 } else if (obj instanceof TLRPC.User && (((TLRPC.User) obj).bot || UserObject.isService(((TLRPC.User) obj).id))) {

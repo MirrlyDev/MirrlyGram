@@ -4613,6 +4613,12 @@ public class MessagesStorage extends BaseController {
                         database.executeFast("DELETE FROM widget_state WHERE uid = " + did + " AND mid != " + last_mid_i + " AND mid != " + last_mid).stepThis().dispose();
                         database.executeFast("DELETE FROM widget_heights WHERE uid = " + did + " AND mid != " + last_mid_i + " AND mid != " + last_mid).stepThis().dispose();
                         database.executeFast("DELETE FROM messages_topics WHERE uid = " + did + " AND mid != " + last_mid_i + " AND mid != " + last_mid).stepThis().dispose();
+                        if (!org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedChats() || DialogObject.isEncryptedDialog(did)) {
+                            HashSet<Integer> keepLast = new HashSet<>(2);
+                            keepLast.add((int) last_mid);
+                            keepLast.add((int) last_mid_i);
+                            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForDialog(did, keepLast);
+                        }
                         database.executeFast("DELETE FROM messages_holes WHERE uid = " + did).stepThis().dispose();
                         database.executeFast("DELETE FROM bot_keyboard WHERE uid = " + did).stepThis().dispose();
                         database.executeFast("DELETE FROM bot_keyboard_topics WHERE uid = " + did).stepThis().dispose();
@@ -4642,6 +4648,9 @@ public class MessagesStorage extends BaseController {
                 database.executeFast("DELETE FROM widget_state WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM widget_heights WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM messages_topics WHERE uid = " + did).stepThis().dispose();
+                if (!org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedChats() || DialogObject.isEncryptedDialog(did)) {
+                    org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForDialog(did, null);
+                }
                 database.executeFast("DELETE FROM bot_keyboard WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM bot_keyboard_topics WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM media_counts_v2 WHERE uid = " + did).stepThis().dispose();
@@ -4895,7 +4904,7 @@ public class MessagesStorage extends BaseController {
                             customParams.reuse();
                         }
                         if (message.media != null) {
-                            if (saveDeletedEnabled && !deletedStorage.consumeForcePhysicalDelete(dialogId, message.id) && !message.mirrlyDeleted) {
+                            if (saveDeletedEnabled && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(dialogId) && dialogId != getUserConfig().clientUserId && !deletedStorage.consumeForcePhysicalDelete(dialogId, message.id)) {
                                 deletedStorage.captureDeletedMessageSync(message, dialogId, message.out, true);
                                 messages.add(message);
                                 continue;
@@ -11630,6 +11639,9 @@ public class MessagesStorage extends BaseController {
                 database.executeFast("DELETE FROM media_holes_topics WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("UPDATE media_counts_topics SET old = 1 WHERE uid = " + did).stepThis().dispose();
                 database.executeFast("DELETE FROM messages_topics WHERE uid = " + did).stepThis().dispose();
+                if (!org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedChats() || DialogObject.isEncryptedDialog(did)) {
+                    org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForDialog(did, null);
+                }
                 database.executeFast("DELETE FROM messages_holes_topics WHERE uid = " + did).stepThis().dispose();
 
                 getMediaDataController().clearBotKeyboard(did);
@@ -12146,9 +12158,13 @@ public class MessagesStorage extends BaseController {
                     if (message.local_id != 0) {
                         messageId = message.local_id;
                     }
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                    if (messageId > 0) {
                         long editDialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
-                        recordMirrlyEditFromDb(editDialogId, messageId, message);
+                        if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                            recordMirrlyEditFromDb(editDialogId, messageId, message, true);
+                        } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, messageId);
+                        }
                     }
                     MessageObject.normalizeFlags(message);
                     NativeByteBuffer data = new NativeByteBuffer(message.getObjectSize());
@@ -12214,9 +12230,13 @@ public class MessagesStorage extends BaseController {
                     if (message.local_id != 0) {
                         messageId = message.local_id;
                     }
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                    if (messageId > 0) {
                         long editDialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
-                        recordMirrlyEditFromDb(editDialogId, messageId, message);
+                        if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                            recordMirrlyEditFromDb(editDialogId, messageId, message, true);
+                        } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, messageId);
+                        }
                     }
                     MessageObject.normalizeFlags(message);
                     NativeByteBuffer data = new NativeByteBuffer(message.getObjectSize());
@@ -12279,9 +12299,13 @@ public class MessagesStorage extends BaseController {
                     if (message.local_id != 0) {
                         messageId = message.local_id;
                     }
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                    if (messageId > 0) {
                         long editDialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
-                        recordMirrlyEditFromDb(editDialogId, messageId, message);
+                        if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                            recordMirrlyEditFromDb(editDialogId, messageId, message, true);
+                        } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, messageId);
+                        }
                     }
                     MessageObject.normalizeFlags(message);
                     NativeByteBuffer data = new NativeByteBuffer(message.getObjectSize());
@@ -12794,9 +12818,73 @@ public class MessagesStorage extends BaseController {
                     if (message.local_id != 0) {
                         messageId = message.local_id;
                     }
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                    if (messageId > 0) {
                         long editDialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
-                        recordMirrlyEditFromDb(editDialogId, messageId, message);
+                        if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                            recordMirrlyEditFromDb(editDialogId, messageId, message, true);
+                        } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, messageId);
+                        }
+                    }
+                    long preserveCheckDid = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+                    if (preserveCheckDid != 0 && preserveCheckDid != selfId) {
+                        org.telegram.messenger.mirrly.MirrlyDeletedStorage delStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
+                        boolean incomingExpiredMedia = (message.media instanceof TLRPC.TL_messageMediaPhoto && (message.media.photo == null || message.media.photo instanceof TLRPC.TL_photoEmpty))
+                                || (message.media instanceof TLRPC.TL_messageMediaDocument && (message.media.document == null || message.media.document instanceof TLRPC.TL_documentEmpty))
+                                || (message.edit_date != 0 && (message.media == null || message.media instanceof TLRPC.TL_messageMediaEmpty));
+                        if (incomingExpiredMedia
+                                && org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                                && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(preserveCheckDid)
+                                && !delStorage.peekForcePhysicalDelete(preserveCheckDid, messageId)) {
+                            SQLiteCursor prevCur = null;
+                            try {
+                                prevCur = database.queryFinalized(String.format(Locale.US, "SELECT data, custom_params FROM messages_v2 WHERE mid = %d AND uid = %d", messageId, preserveCheckDid));
+                                if (prevCur.next()) {
+                                    NativeByteBuffer prevBuf = prevCur.byteBufferValue(0);
+                                    if (prevBuf != null) {
+                                        TLRPC.Message prevMsg = TLRPC.Message.TLdeserialize(prevBuf, prevBuf.readInt32(false), false);
+                                        if (prevMsg != null) {
+                                            prevMsg.readAttachPath(prevBuf, selfId);
+                                            prevMsg.id = messageId;
+                                            prevMsg.dialog_id = preserveCheckDid;
+                                        }
+                                        prevBuf.reuse();
+                                        if (prevMsg != null && !prevCur.isNull(1)) {
+                                            NativeByteBuffer prevCustom = prevCur.byteBufferValue(1);
+                                            if (prevCustom != null) {
+                                                MessageCustomParamsHelper.readLocalParams(prevMsg, prevCustom);
+                                                prevCustom.reuse();
+                                            }
+                                        }
+                                        if (prevMsg != null && (!org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(prevMsg) || prevMsg.mirrlyDeleted || !TextUtils.isEmpty(prevMsg.mirrlySavedAttachPath))) {
+                                            delStorage.captureDeletedMessageSync(prevMsg, preserveCheckDid, prevMsg.out, true);
+                                            if (prevMsg.media != null && !org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(prevMsg)) {
+                                                message.media = prevMsg.media;
+                                                message.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+                                            }
+                                            message.mirrlyDeleted = true;
+                                            message.mirrlyDeletedAt = prevMsg.mirrlyDeletedAt;
+                                            message.mirrlyDeletedByMe = prevMsg.mirrlyDeletedByMe;
+                                            message.mirrlySavedAttachPath = prevMsg.mirrlySavedAttachPath;
+                                            message.attachPath = prevMsg.attachPath;
+                                            message.ttl = 0;
+                                            message.destroyTime = 0;
+                                            message.destroyTimeMillis = 0;
+                                            message.noforwards = false;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                FileLog.e(t);
+                            } finally {
+                                if (prevCur != null) {
+                                    prevCur.dispose();
+                                }
+                            }
+                        }
+                        if (!message.mirrlyDeleted || org.telegram.messenger.mirrly.MirrlyDeletedStorage.isBurnedMediaPlaceholder(message)) {
+                            delStorage.restoreDeletedFlagsIfKnown(message, preserveCheckDid);
+                        }
                     }
                     MessageObject.normalizeFlags(message);
                     NativeByteBuffer data = new NativeByteBuffer(message.getObjectSize());
@@ -13811,6 +13899,7 @@ public class MessagesStorage extends BaseController {
                     state.bindInteger(2, ids.get(j));
                     state.step();
                 }
+                org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForMessages(dialogId, ids);
             }
 
             for (int i = 0; i < messages.size(); i++) {
@@ -14799,6 +14888,7 @@ public class MessagesStorage extends BaseController {
                 final org.telegram.messenger.mirrly.MirrlyDeletedStorage deletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
                 ArrayList<TLRPC.Message> preservedMessages = null;
                 HashSet<String> preservedKeys = null;
+                ArrayList<org.telegram.messenger.mirrly.MirrlyDeletedStorage.CaptureItem> captureBatch = null;
 
                 ArrayList<Integer> unknownMessages = new ArrayList<>(messages);
                 ArrayList<Integer> unknownMessagesInTopics = new ArrayList<>(messages);
@@ -14849,7 +14939,7 @@ public class MessagesStorage extends BaseController {
                         String uidKey = org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(did, mid);
                         boolean forcePhysical = deletedStorage.consumeForcePhysicalDelete(did, mid);
                         boolean keepByMe = deletedStorage.consumePendingKeepByMe(did, mid);
-                        boolean checkPreserve = saveDeletedEnabled && !forcePhysical && did != currentUser;
+                        boolean checkPreserve = saveDeletedEnabled && !forcePhysical && did != currentUser && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(did);
                         if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && did != currentUser && !checkPreserve) {
                             continue;
                         }
@@ -14877,7 +14967,10 @@ public class MessagesStorage extends BaseController {
                                     message.id = mid;
                                 }
                                 if (!alreadyPreserved || !deletedStorage.hasDeletedRecord(did, mid)) {
-                                    deletedStorage.captureDeletedMessageSync(message, did, keepByMe, false);
+                                    if (captureBatch == null) {
+                                        captureBatch = new ArrayList<>();
+                                    }
+                                    captureBatch.add(new org.telegram.messenger.mirrly.MirrlyDeletedStorage.CaptureItem(message, did, keepByMe, false));
                                 }
                                 if (!alreadyPreserved) {
                                     if (preservedMessages == null) {
@@ -14965,7 +15058,10 @@ public class MessagesStorage extends BaseController {
                                     message.id = mid;
                                 }
                                 if (!alreadyPreserved || !deletedStorage.hasDeletedRecord(did, mid)) {
-                                    deletedStorage.captureDeletedMessageSync(message, did, keepByMe, false);
+                                    if (captureBatch == null) {
+                                        captureBatch = new ArrayList<>();
+                                    }
+                                    captureBatch.add(new org.telegram.messenger.mirrly.MirrlyDeletedStorage.CaptureItem(message, did, keepByMe, false));
                                 }
                                 if (!alreadyPreserved) {
                                     if (preservedMessages == null) {
@@ -15014,6 +15110,10 @@ public class MessagesStorage extends BaseController {
                 cursor.dispose();
                 cursor = null;
 
+                if (captureBatch != null && !captureBatch.isEmpty()) {
+                    deletedStorage.captureDeletedMessagesBatchSync(captureBatch);
+                }
+
                 ArrayList<Integer> physAllList = null;
                 String physAllIds = ids;
                 if (preservedKeys != null && !preservedKeys.isEmpty()) {
@@ -15032,6 +15132,9 @@ public class MessagesStorage extends BaseController {
 
                 database.beginTransaction();
                 if (physAllIds != null) {
+                    if (dialogId != 0) {
+                        org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForMessages(dialogId, physAllList != null ? physAllList : messages);
+                    }
                     for (int i = 0; i < 5; i++) {
                         if (i == 0) {
                             if (dialogId != 0) {
@@ -15068,7 +15171,6 @@ public class MessagesStorage extends BaseController {
                         state.step();
                         state.dispose();
                         state = null;
-                        database.commitTransaction();
                         data.reuse();
                     }
                 }
@@ -15185,6 +15287,7 @@ public class MessagesStorage extends BaseController {
                         continue;
                     }
                     String idsStr = TextUtils.join(",", physMids);
+                    org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsForMessages(did, physMids);
                     if (!DialogObject.isEncryptedDialog(did)) {
                         if (DialogObject.isChatDialog(did)) {
                             database.executeFast(String.format(Locale.US, "UPDATE chat_settings_v2 SET pinned = 0 WHERE uid = %d AND pinned IN (%s)", -did, idsStr)).stepThis().dispose();
@@ -15484,7 +15587,7 @@ public class MessagesStorage extends BaseController {
             ArrayList<Integer> encryptedToLoad = new ArrayList<>();
             LongSparseArray<Long> groupsToLoad = new LongSparseArray<>();
 
-            cursor = database.queryFinalized(String.format(Locale.US, "SELECT d.did, d.last_mid, d.unread_count, d.date, m.data, m.read_state, m.mid, m.send_state, m.date, d.pts, d.inbox_max, d.outbox_max, d.pinned, d.unread_count_i, d.flags, d.folder_id, d.data, d.unread_reactions, d.last_mid_group, d.ttl_period, d.unread_poll_votes FROM dialogs as d LEFT JOIN messages_v2 as m ON d.last_mid = m.mid AND d.did = m.uid AND d.last_mid_group IS NULL WHERE d.did IN(%s)", ids));
+            cursor = database.queryFinalized(String.format(Locale.US, "SELECT d.did, d.last_mid, d.unread_count, d.date, m.data, m.read_state, m.mid, m.send_state, m.date, d.pts, d.inbox_max, d.outbox_max, d.pinned, d.unread_count_i, d.flags, d.folder_id, d.data, d.unread_reactions, d.last_mid_group, d.ttl_period, d.unread_poll_votes, m.custom_params FROM dialogs as d LEFT JOIN messages_v2 as m ON d.last_mid = m.mid AND d.did = m.uid AND d.last_mid_group IS NULL WHERE d.did IN(%s)", ids));
             while (cursor.next()) {
                 long dialogId = cursor.longValue(0);
                 TLRPC.Dialog dialog;
@@ -15542,6 +15645,17 @@ public class MessagesStorage extends BaseController {
                         dialog.last_message_date = date;
                     }
                     message.dialog_id = dialog.id;
+                    if (!cursor.isNull(21)) {
+                        NativeByteBuffer customParams = cursor.byteBufferValue(21);
+                        if (customParams != null) {
+                            MessageCustomParamsHelper.readLocalParams(message, customParams);
+                            customParams.reuse();
+                        }
+                    }
+                    if (!message.mirrlyDeleted && dialog.id != 0 && dialog.id != getUserConfig().getClientUserId()) {
+                        org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount)
+                                .restoreDeletedFlagsIfKnown(message, dialog.id);
+                    }
                     dialogs.messages.add(message);
 
                     addUsersAndChatsFromMessage(message, usersToLoad, chatsToLoad, null);
@@ -15577,7 +15691,7 @@ public class MessagesStorage extends BaseController {
                         whereClause.append(" OR ");
                     }
                 }
-                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, data, read_state, mid, send_state, date, group_id FROM messages_v2 WHERE %s", whereClause));
+                cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, data, read_state, mid, send_state, date, group_id, custom_params FROM messages_v2 WHERE %s", whereClause));
                 while (cursor.next()) {
                     long dialogId = cursor.longValue(0);
                     TLRPC.Dialog dialog = null;
@@ -15604,6 +15718,17 @@ public class MessagesStorage extends BaseController {
                             dialog.last_message_date = date;
                         }
                         message.dialog_id = dialog.id;
+                        if (!cursor.isNull(7)) {
+                            NativeByteBuffer customParams = cursor.byteBufferValue(7);
+                            if (customParams != null) {
+                                MessageCustomParamsHelper.readLocalParams(message, customParams);
+                                customParams.reuse();
+                            }
+                        }
+                        if (!message.mirrlyDeleted && dialog.id != 0 && dialog.id != getUserConfig().getClientUserId()) {
+                            org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount)
+                                    .restoreDeletedFlagsIfKnown(message, dialog.id);
+                        }
                         dialogs.messages.add(message);
 
                         addUsersAndChatsFromMessage(message, usersToLoad, chatsToLoad, null);
@@ -15675,6 +15800,7 @@ public class MessagesStorage extends BaseController {
             final org.telegram.messenger.mirrly.MirrlyDeletedStorage deletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
             ArrayList<TLRPC.Message> preservedMessages = null;
             ArrayList<Integer> keepMids = null;
+            ArrayList<org.telegram.messenger.mirrly.MirrlyDeletedStorage.CaptureItem> captureBatch = null;
 
             cursor = database.queryFinalized(String.format(Locale.US, "SELECT uid, data, read_state, out, mention, mid, custom_params FROM messages_v2 WHERE uid = %d AND mid <= %d", -channelId, mid));
 
@@ -15700,7 +15826,7 @@ public class MessagesStorage extends BaseController {
                     }
                     boolean forcePhysical = deletedStorage.consumeForcePhysicalDelete(did, msgId);
                     boolean keepByMe = deletedStorage.consumePendingKeepByMe(did, msgId);
-                    boolean checkPreserve = saveDeletedEnabled && !forcePhysical && did != currentUser;
+                    boolean checkPreserve = saveDeletedEnabled && !forcePhysical && did != currentUser && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(did);
                     if (!DialogObject.isEncryptedDialog(did) && !deleteFiles && !checkPreserve) {
                         continue;
                     }
@@ -15726,7 +15852,10 @@ public class MessagesStorage extends BaseController {
                                 message.id = msgId;
                             }
                             if (!alreadyPreserved || !deletedStorage.hasDeletedRecord(did, msgId)) {
-                                deletedStorage.captureDeletedMessageSync(message, did, keepByMe, false);
+                                if (captureBatch == null) {
+                                    captureBatch = new ArrayList<>();
+                                }
+                                captureBatch.add(new org.telegram.messenger.mirrly.MirrlyDeletedStorage.CaptureItem(message, did, keepByMe, false));
                             }
                             if (!alreadyPreserved) {
                                 if (preservedMessages == null) {
@@ -15750,6 +15879,10 @@ public class MessagesStorage extends BaseController {
             }
             cursor.dispose();
             cursor = null;
+
+            if (captureBatch != null && !captureBatch.isEmpty()) {
+                deletedStorage.captureDeletedMessagesBatchSync(captureBatch);
+            }
 
             deleteFromDownloadQueue(idsToDelete, true);
             AndroidUtilities.runOnUIThread(() -> getFileLoader().cancelLoadFiles(namesToDelete));
@@ -15808,6 +15941,7 @@ public class MessagesStorage extends BaseController {
 
             if (keepMids != null && !keepMids.isEmpty()) {
                 String notInClause = TextUtils.join(",", keepMids);
+                org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsUpTo(-channelId, mid, new HashSet<>(keepMids));
                 database.executeFast(String.format(Locale.US, "DELETE FROM messages_v2 WHERE uid = %d AND mid <= %d AND mid NOT IN(%s)", -channelId, mid, notInClause)).stepThis().dispose();
                 database.executeFast(String.format(Locale.US, "DELETE FROM widget_state WHERE uid = %d AND mid <= %d AND mid NOT IN(%s)", -channelId, mid, notInClause)).stepThis().dispose();
                 database.executeFast(String.format(Locale.US, "DELETE FROM widget_heights WHERE uid = %d AND mid <= %d AND mid NOT IN(%s)", -channelId, mid, notInClause)).stepThis().dispose();
@@ -15815,6 +15949,7 @@ public class MessagesStorage extends BaseController {
                 database.executeFast(String.format(Locale.US, "DELETE FROM media_v4 WHERE uid = %d AND mid <= %d AND mid NOT IN(%s)", -channelId, mid, notInClause)).stepThis().dispose();
                 updatePreservedDeletedMessagesInDb(preservedMessages, true);
             } else {
+                org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeVaultRecordsUpTo(-channelId, mid, null);
                 database.executeFast(String.format(Locale.US, "DELETE FROM messages_v2 WHERE uid = %d AND mid <= %d", -channelId, mid)).stepThis().dispose();
                 database.executeFast(String.format(Locale.US, "DELETE FROM widget_state WHERE uid = %d AND mid <= %d", -channelId, mid)).stepThis().dispose();
                 database.executeFast(String.format(Locale.US, "DELETE FROM widget_heights WHERE uid = %d AND mid <= %d", -channelId, mid)).stepThis().dispose();
@@ -16329,6 +16464,14 @@ public class MessagesStorage extends BaseController {
                 if (message.dialog_id == 0) {
                     MessageObject.getDialogId(message);
                 }
+                if (message.id > 0) {
+                    long editDialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+                    if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                        recordMirrlyEditFromDb(editDialogId, message.id, message, true);
+                    } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                        org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, message.id);
+                    }
+                }
 
                 fixUnsupportedMedia(message);
                 MessageObject.normalizeFlags(message);
@@ -16545,40 +16688,92 @@ public class MessagesStorage extends BaseController {
         });
     }
 
-    private void recordMirrlyEditIfChanged(long dialogId, int messageId, TLRPC.Message oldMessage, TLRPC.Message newMessage) {
-        if (!org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory || dialogId == 0 || messageId == 0 || oldMessage == null || newMessage == null || newMessage.edit_date == 0) {
+    private TLRPC.Message readMirrlyPrevMessageFromDb(long dialogId, int messageId) {
+        if (database == null || dialogId == 0 || messageId == 0) {
+            return null;
+        }
+        final long selfId = getUserConfig().clientUserId;
+        String[] queries = new String[] {
+                String.format(Locale.US, "SELECT data, ttl, send_state, custom_params FROM messages_v2 WHERE mid = %d AND uid = %d LIMIT 1", messageId, dialogId),
+                String.format(Locale.US, "SELECT data, ttl, send_state, custom_params FROM messages_topics WHERE mid = %d AND uid = %d LIMIT 1", messageId, dialogId)
+        };
+        for (int i = 0; i < queries.length; i++) {
+            SQLiteCursor prevCursor = null;
+            try {
+                prevCursor = database.queryFinalized(queries[i]);
+                if (prevCursor.next()) {
+                    NativeByteBuffer prevData = prevCursor.byteBufferValue(0);
+                    if (prevData != null) {
+                        TLRPC.Message prevMsg = TLRPC.Message.TLdeserialize(prevData, prevData.readInt32(false), false);
+                        if (prevMsg != null) {
+                            prevMsg.readAttachPath(prevData, selfId);
+                            if (prevMsg.ttl == 0) {
+                                prevMsg.ttl = prevCursor.intValue(1);
+                            }
+                            prevMsg.send_state = prevCursor.intValue(2);
+                            if (!prevCursor.isNull(3)) {
+                                NativeByteBuffer customParams = prevCursor.byteBufferValue(3);
+                                if (customParams != null) {
+                                    MessageCustomParamsHelper.readLocalParams(prevMsg, customParams);
+                                    customParams.reuse();
+                                }
+                            }
+                        }
+                        prevData.reuse();
+                        return prevMsg;
+                    }
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (prevCursor != null) {
+                    prevCursor.dispose();
+                }
+            }
+        }
+        return null;
+    }
+
+    private void stageMirrlyPreEditFromDb(long dialogId, int messageId) {
+        if (!org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory || database == null || dialogId == 0 || messageId == 0) {
             return;
         }
-        String oldText = oldMessage.message;
-        String newText = newMessage.message != null ? newMessage.message : "";
-        if (!TextUtils.isEmpty(oldText) && !TextUtils.equals(oldText, newText)) {
-            int prevTime = oldMessage.edit_date != 0 ? oldMessage.edit_date : oldMessage.date;
-            boolean isOriginal = oldMessage.edit_date == 0;
-            org.telegram.messenger.mirrly.MirrlyVaultStorage.recordEdit(dialogId, messageId, oldText, prevTime, isOriginal);
+        TLRPC.Message prevMsg = readMirrlyPrevMessageFromDb(dialogId, messageId);
+        if (prevMsg != null) {
+            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).stagePendingEditIfAbsent(dialogId, messageId, prevMsg);
         }
     }
 
-    private void recordMirrlyEditFromDb(long dialogId, int messageId, TLRPC.Message newMessage) {
-        if (!org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory || database == null || dialogId == 0 || messageId == 0 || newMessage == null || newMessage.edit_date == 0) {
+    private void recordMirrlyEditIfChanged(long dialogId, int messageId, TLRPC.Message oldMessage, TLRPC.Message newMessage) {
+        recordMirrlyEditIfChanged(dialogId, messageId, oldMessage, newMessage, true);
+    }
+
+    private void recordMirrlyEditIfChanged(long dialogId, int messageId, TLRPC.Message oldMessage, TLRPC.Message newMessage, boolean requireEditDate) {
+        if (dialogId == 0 || messageId == 0 || newMessage == null) {
             return;
         }
-        SQLiteCursor prevCursor = null;
-        try {
-            prevCursor = database.queryFinalized(String.format(Locale.US, "SELECT data FROM messages_v2 WHERE mid = %d AND uid = %d", messageId, dialogId));
-            if (prevCursor.next()) {
-                NativeByteBuffer prevData = prevCursor.byteBufferValue(0);
-                if (prevData != null) {
-                    TLRPC.Message prevMsg = TLRPC.Message.TLdeserialize(prevData, prevData.readInt32(false), false);
-                    prevData.reuse();
-                    recordMirrlyEditIfChanged(dialogId, messageId, prevMsg, newMessage);
-                }
-            }
-        } catch (Throwable ignore) {
-        } finally {
-            if (prevCursor != null) {
-                prevCursor.dispose();
-            }
+        org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).commitEdit(dialogId, messageId, oldMessage, newMessage, requireEditDate);
+    }
+
+    private void recordMirrlyEditFromDb(long dialogId, int messageId, TLRPC.Message newMessage) {
+        recordMirrlyEditFromDb(dialogId, messageId, newMessage, true);
+    }
+
+    private void recordMirrlyEditFromDb(long dialogId, int messageId, TLRPC.Message newMessage, boolean requireEditDate) {
+        if (database == null || dialogId == 0 || messageId == 0 || newMessage == null) {
+            return;
         }
+        if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(dialogId, newMessage)) {
+            org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(dialogId, messageId);
+            return;
+        }
+        if (!org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory) {
+            return;
+        }
+        if (requireEditDate && newMessage.edit_date == 0) {
+            return;
+        }
+        TLRPC.Message prevMsg = readMirrlyPrevMessageFromDb(dialogId, messageId);
+        recordMirrlyEditIfChanged(dialogId, messageId, prevMsg, newMessage, requireEditDate);
     }
 
     // put messages in data base while load history
@@ -16786,16 +16981,25 @@ public class MessagesStorage extends BaseController {
                                     TLRPC.Message oldMessage = TLRPC.Message.TLdeserialize(data, data.readInt32(false), false);
                                     oldMessage.readAttachPath(data, getUserConfig().clientUserId);
                                     data.reuse();
-                                    recordMirrlyEditIfChanged(MessageObject.getDialogId(message), message.id, oldMessage, message);
+                                    int dbTtl = cursor.intValue(2);
+                                    int send_state = cursor.intValue(5);
+                                    if (oldMessage.ttl == 0) {
+                                        oldMessage.ttl = dbTtl;
+                                    }
+                                    oldMessage.send_state = send_state;
+                                    NativeByteBuffer customParams = cursor.byteBufferValue(6);
+                                    if (send_state != 3 && message.ttl == 0) {
+                                        message.ttl = dbTtl;
+                                    }
+                                    recordMirrlyEditIfChanged(MessageObject.getDialogId(message), message.id, oldMessage, message, false);
                                     if (reactionUpdates != null) {
                                         reactionUpdates.add(new SavedReactionsUpdate(selfId, oldMessage, message));
                                     }
-                                    int send_state = cursor.intValue(5);
                                     if (send_state != 3) {
                                         if (MessageObject.getFileName(oldMessage).equals(MessageObject.getFileName(message))) {
                                             message.attachPath = oldMessage.attachPath;
                                         }
-                                        message.ttl = cursor.intValue(2);
+                                        message.ttl = dbTtl;
                                     }
                                     boolean sameMedia = false;
                                     if (oldMessage.media instanceof TLRPC.TL_messageMediaPhoto && message.media instanceof TLRPC.TL_messageMediaPhoto && oldMessage.media.photo != null && message.media.photo != null) {
@@ -16813,7 +17017,6 @@ public class MessagesStorage extends BaseController {
                                     if (!sameMedia) {
                                         addFilesToDelete(oldMessage, filesToDelete, idsToDelete, namesToDelete, false);
                                     }
-                                    NativeByteBuffer customParams = cursor.byteBufferValue(6);
                                     MessageCustomParamsHelper.readLocalParams(message, customParams);
                                     if (customParams != null) {
                                         customParams.reuse();
@@ -16839,14 +17042,23 @@ public class MessagesStorage extends BaseController {
                                         }
                                     }
                                 }
+                            } else {
+                                recordMirrlyEditFromDb(MessageObject.getDialogId(message), message.id, message, false);
                             }
                             cursor.dispose();
                             cursor = null;
                             if (!exist) {
                                 continue;
                             }
-                        } else if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0 && message.id > 0) {
-                            recordMirrlyEditFromDb(MessageObject.getDialogId(message), message.id, message);
+                        } else if (message.id > 0) {
+                            long editDialogId = MessageObject.getDialogId(message);
+                            if (message.send_state == MessageObject.MESSAGE_SEND_STATE_EDITING) {
+                                stageMirrlyPreEditFromDb(editDialogId, message.id);
+                            } else if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                                recordMirrlyEditFromDb(editDialogId, message.id, message, true);
+                            } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(editDialogId, message)) {
+                                org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(editDialogId, message.id);
+                            }
                         }
 
                         if (a == 0 && createDialog) {
@@ -17907,6 +18119,13 @@ public class MessagesStorage extends BaseController {
                         if (isValidKeyboardToSave(message)) {
                             TopicKey topicKey = TopicKey.of(dialog.id, MessageObject.getTopicId(currentAccount, message, getForumTypeFlags(dialog.id)));
                             getMediaDataController().putBotKeyboard(topicKey, message);
+                        }
+                        if (message.id > 0) {
+                            if (org.telegram.messenger.mirrly.MirrlyConfig.saveEditHistory && message.edit_date != 0) {
+                                recordMirrlyEditFromDb(dialog.id, message.id, message, true);
+                            } else if (org.telegram.messenger.mirrly.MirrlyVaultStorage.isMessageExcludedFromEditHistory(dialog.id, message)) {
+                                org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentAccount).removeEditHistory(dialog.id, message.id);
+                            }
                         }
 
                         fixUnsupportedMedia(message);

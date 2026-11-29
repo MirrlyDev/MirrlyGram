@@ -696,7 +696,9 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
             int[] configsCount = new int[1];
             EGLConfig[] configs = new EGLConfig[1];
             int[] configSpec;
-            if (EmuDetector.with(getParentActivity()).detect()) {
+            Activity parentActivity = getParentActivity();
+            Context emuContext = parentActivity != null ? parentActivity : ApplicationLoader.applicationContext;
+            if (emuContext != null && EmuDetector.with(emuContext).detect()) {
                 configSpec = new int[] {
                         EGL10.EGL_RED_SIZE, 8,
                         EGL10.EGL_GREEN_SIZE, 8,
@@ -767,7 +769,7 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
                 return false;
             }
 
-            GLES20.glGenTextures(23, textures, 0);
+            GLES20.glGenTextures(24, textures, 0);
             loadTexture(R.drawable.intro_fast_arrow_shadow, 0);
             loadTexture(R.drawable.intro_fast_arrow, 1);
             loadTexture(R.drawable.intro_fast_body, 2);
@@ -861,21 +863,29 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
                 egl10.eglSwapBuffers(eglDisplay, eglSurface);
                 lastDrawFrame = current;
 
-                if (maxRefreshRate == 0) {
-                    WindowManager wm = (WindowManager) ApplicationLoader.applicationContext.getSystemService(Context.WINDOW_SERVICE);
-                    Display display = wm.getDefaultDisplay();
-                    float[] rates = display.getSupportedRefreshRates();
-                    float maxRate = 0;
-                    for (float rate : rates) {
-                        if (rate > maxRate) {
-                            maxRate = rate;
+                if (maxRefreshRate <= 0) {
+                    try {
+                        Context ctx = ApplicationLoader.applicationContext;
+                        WindowManager wm = ctx != null ? (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE) : null;
+                        Display display = wm != null ? wm.getDefaultDisplay() : null;
+                        float[] rates = display != null ? display.getSupportedRefreshRates() : null;
+                        float maxRate = 0;
+                        if (rates != null) {
+                            for (float rate : rates) {
+                                if (rate > maxRate) {
+                                    maxRate = rate;
+                                }
+                            }
                         }
+                        maxRefreshRate = maxRate > 0 ? maxRate : 60f;
+                    } catch (Throwable ignore) {
+                        maxRefreshRate = 60f;
                     }
-                    maxRefreshRate = maxRate;
                 }
 
                 long drawMs = System.currentTimeMillis() - current;
-                postRunnable(drawRunnable, Math.max((long) (1000 / maxRefreshRate) - drawMs, 0));
+                long delay = maxRefreshRate > 0 ? Math.max((long) (1000 / maxRefreshRate) - drawMs, 0) : 16;
+                postRunnable(drawRunnable, delay);
             }
         };
 
@@ -903,7 +913,12 @@ public class IntroActivity extends BaseFragment implements NotificationCenter.No
         }
 
         private void loadTexture(int resId, int index, int tintColor, boolean rebind) {
-            Drawable drawable = getParentActivity().getResources().getDrawable(resId);
+            Activity parentActivity = getParentActivity();
+            Context context = parentActivity != null ? parentActivity : ApplicationLoader.applicationContext;
+            if (context == null) {
+                return;
+            }
+            Drawable drawable = context.getResources().getDrawable(resId);
             if (drawable instanceof BitmapDrawable) {
                 if (rebind) {
                     GLES20.glDeleteTextures(1, textures, index);

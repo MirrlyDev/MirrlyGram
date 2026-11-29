@@ -4608,6 +4608,45 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         showAlertDialog(builder);
     }
 
+    @Nullable
+    private File resolveSavableFileForMessage(@Nullable MessageObject messageObject) {
+        if (messageObject == null) {
+            return null;
+        }
+        File f = org.telegram.messenger.mirrly.MirrlyDeletedStorage.resolveReadableFileForMessage(currentAccount, messageObject);
+        if (f != null && f.exists() && f.length() > 0) {
+            return f;
+        }
+        if (MessageObject.getMedia(messageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(messageObject.messageOwner).webpage != null && MessageObject.getMedia(messageObject.messageOwner).webpage.document == null) {
+            TLObject fileLocation = getFileLocation(currentIndex, null);
+            f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
+        } else {
+            f = FileLoader.getInstance(currentAccount).getPathToMessage(messageObject.messageOwner);
+        }
+        if (f != null && !f.exists()) {
+            f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
+        }
+        return f;
+    }
+
+    private void mirrorToSavedAttachmentsIfMirrlyDeleted(@Nullable MessageObject messageObject, @Nullable File file) {
+        if (messageObject == null || file == null || !file.exists() || file.length() <= 0) {
+            return;
+        }
+        if (messageObject.isMirrlyDeleted() || (parentFragment instanceof org.telegram.ui.MirrlyDeletedChatActivity) || (messageObject.messageOwner != null && (!TextUtils.isEmpty(messageObject.messageOwner.mirrlySavedAttachPath) || messageObject.messageOwner.mirrlyDeleted))) {
+            String kind = messageObject.isVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_VIDEO : (messageObject.isRoundVideo() ? org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_ROUND : org.telegram.messenger.mirrly.MirrlyDeletedStorage.MEDIA_PHOTO);
+            org.telegram.messenger.mirrly.MirrlyDeletedStorage.exportSavedAttachmentToPublicDownloadsAsync(
+                    file.getAbsolutePath(),
+                    kind,
+                    messageObject.getFileName(),
+                    messageObject.getMimeType(),
+                    messageObject.messageOwner != null ? messageObject.messageOwner.date : 0,
+                    messageObject.getDialogId(),
+                    messageObject.getId()
+            );
+        }
+    }
+
     private void onSharePressed() {
         if (parentActivity == null || !allowShare) {
             return;
@@ -4618,19 +4657,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
             if (currentMessageObject != null) {
                 isVideo = currentMessageObject.isVideo();
-                        /*if (currentMessageObject.messageOwner.media instanceof TLRPC.TL_messageMediaWebPage) {
-                            AndroidUtilities.openUrl(parentActivity, currentMessageObject.messageOwner.media.webpage.url);
-                            return;
-                        }*/
-                if (!TextUtils.isEmpty(currentMessageObject.messageOwner.attachPath)) {
-                    f = new File(currentMessageObject.messageOwner.attachPath);
-                    if (!f.exists()) {
-                        f = null;
-                    }
-                }
-                if (f == null) {
-                    f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-                }
+                f = resolveSavableFileForMessage(currentMessageObject);
             } else if (currentFileLocationVideo != null) {
                 f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentFileLocationVideo), getFileLocationExt(currentFileLocationVideo), avatarsDialogId != 0 || isEvent);
                 if (f == null || !f.exists()) {
@@ -4970,15 +4997,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         File f = null;
                         final boolean isVideo;
                         if (currentMessageObject != null) {
-                            if (MessageObject.getMedia(currentMessageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(currentMessageObject.messageOwner).webpage != null && MessageObject.getMedia(currentMessageObject.messageOwner).webpage.document == null) {
-                                TLObject fileLocation = getFileLocation(currentIndex, null);
-                                f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
-                                if (!f.exists()) {
-                                    f = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), f.getName());
-                                }
-                            } else {
-                                f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-                            }
+                            f = resolveSavableFileForMessage(currentMessageObject);
                             isVideo = currentMessageObject.isVideo();
                         } else if (currentFileLocationVideo != null) {
                             String ext = getFileLocationExt(currentFileLocationVideo);
@@ -5015,12 +5034,20 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                         }
                         if (isLivePhoto) {
                             if (f != null && f.exists() && videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show());
+                                final File finalF = f;
+                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> {
+                                    mirrorToSavedAttachmentsIfMirrlyDeleted(currentMessageObject, finalF);
+                                    BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show();
+                                });
                             } else {
                                 showDownloadAlert();
                             }
                         } else if (f != null && f.exists()) {
-                            MediaController.saveFile(f.toString(), parentActivity, isVideo ? 1 : 0, null, null, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, isVideo, 0xf9222222, 0xffffffff).show());
+                            final File finalF = f;
+                            MediaController.saveFile(f.toString(), parentActivity, isVideo ? 1 : 0, null, null, uri -> {
+                                mirrorToSavedAttachmentsIfMirrlyDeleted(currentMessageObject, finalF);
+                                BulletinFactory.createSaveToGalleryBulletin(containerView, isVideo, 0xf9222222, 0xffffffff).show();
+                            });
                         } else {
                             showDownloadAlert();
                         }
@@ -5049,13 +5076,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                                         return;
                                     }
 
-                                    File f;
-                                    if (MessageObject.getMedia(currentMessageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(currentMessageObject.messageOwner).webpage != null && MessageObject.getMedia(currentMessageObject.messageOwner).webpage.document == null) {
-                                        TLObject fileLocation = getFileLocation(currentIndex, null);
-                                        f = FileLoader.getInstance(currentAccount).getPathToAttach(fileLocation, true);
-                                    } else {
-                                        f = FileLoader.getInstance(currentAccount).getPathToMessage(currentMessageObject.messageOwner);
-                                    }
+                                    File f = resolveSavableFileForMessage(currentMessageObject);
                                     boolean isThisVideo = currentMessageObject.isVideo();
                                     final boolean isThisLivePhoto = currentMessageObject.isLivePhoto();
                                     File videoFileForLivePhoto = null;
@@ -5073,12 +5094,20 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
                                     if (isThisLivePhoto) {
                                         if (f != null && f.exists() && videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                            MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show());
+                                            final File finalF = f;
+                                            MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> {
+                                                mirrorToSavedAttachmentsIfMirrlyDeleted(currentMessageObject, finalF);
+                                                BulletinFactory.createSaveToGalleryBulletin(containerView, false, true, 0xf9222222, 0xffffffff).show();
+                                            });
                                         } else {
                                             showDownloadAlert();
                                         }
                                     } else if (f != null && f.exists()) {
-                                        MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> BulletinFactory.createSaveToGalleryBulletin(containerView, isThisVideo, 0xf9222222, 0xffffffff).show());
+                                        final File finalF = f;
+                                        MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> {
+                                            mirrorToSavedAttachmentsIfMirrlyDeleted(currentMessageObject, finalF);
+                                            BulletinFactory.createSaveToGalleryBulletin(containerView, isThisVideo, 0xf9222222, 0xffffffff).show();
+                                        });
                                     } else {
                                         showDownloadAlert();
                                     }
@@ -5098,12 +5127,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                                             continue;
                                         }
 
-                                        File f;
-                                        if (MessageObject.getMedia(msg.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(msg.messageOwner).webpage != null && MessageObject.getMedia(msg.messageOwner).webpage.document == null) {
-                                            f = FileLoader.getInstance(currentAccount).getPathToAttach(getFileLocation(currentIndex, null), true);
-                                        } else {
-                                            f = FileLoader.getInstance(currentAccount).getPathToMessage(msg.messageOwner);
-                                        }
+                                        File f = resolveSavableFileForMessage(msg);
                                         boolean isThisVideo = msg.isVideo();
                                         final boolean isThisLivePhoto = msg.isLivePhoto();
                                         File videoFileForLivePhoto = null;
@@ -5121,14 +5145,27 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
                                         if (isThisLivePhoto && f != null && f.exists()) {
                                             count[0]++;
+                                            final File finalF = f;
+                                            final MessageObject finalMsg = msg;
                                             if (videoFileForLivePhoto != null && videoFileForLivePhoto.exists()) {
-                                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> AndroidUtilities.runOnUIThread(bulletin));
+                                                MediaController.saveFile(f.toString(), videoFileForLivePhoto.toString(), parentActivity, uri -> {
+                                                    mirrorToSavedAttachmentsIfMirrlyDeleted(finalMsg, finalF);
+                                                    AndroidUtilities.runOnUIThread(bulletin);
+                                                });
                                             } else {
-                                                MediaController.saveFile(f.toString(), parentActivity, 0, null, null, uri -> AndroidUtilities.runOnUIThread(bulletin));
+                                                MediaController.saveFile(f.toString(), parentActivity, 0, null, null, uri -> {
+                                                    mirrorToSavedAttachmentsIfMirrlyDeleted(finalMsg, finalF);
+                                                    AndroidUtilities.runOnUIThread(bulletin);
+                                                });
                                             }
                                         } else if (!isThisLivePhoto && f != null && f.exists()) {
                                             count[0]++;
-                                            MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> AndroidUtilities.runOnUIThread(bulletin));
+                                            final File finalF = f;
+                                            final MessageObject finalMsg = msg;
+                                            MediaController.saveFile(f.toString(), parentActivity, isThisVideo ? 1 : 0, null, null, uri -> {
+                                                mirrorToSavedAttachmentsIfMirrlyDeleted(finalMsg, finalF);
+                                                AndroidUtilities.runOnUIThread(bulletin);
+                                            });
                                         }
                                     }
                                 })
@@ -5329,6 +5366,26 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                             } else {
                                 MessagesStorage.TopicKey topicKey = dids.get(0);
                                 long did = topicKey.dialogId;
+                                if ((parentFragment instanceof org.telegram.ui.MirrlyDeletedChatActivity)
+                                        || (currentMessageObject != null && (currentMessageObject.isMirrlyDeleted() || currentMessageObject.getId() < 0))) {
+                                    org.telegram.messenger.mirrly.MirrlyDeletedStorage.forwardDeletedMessageObject(
+                                            currentAccount,
+                                            currentMessageObject,
+                                            did,
+                                            org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildTopicReplyTopMessage(currentAccount, did, topicKey.topicId),
+                                            false,
+                                            true,
+                                            0
+                                    );
+                                    if (topicsFragment != null) {
+                                        topicsFragment.finishFragment();
+                                        fragment1.removeSelfFromStack();
+                                    } else {
+                                        fragment1.finishFragment();
+                                    }
+                                    BulletinFactory.createForwardedBulletin(parentActivity, null, containerView, 1, did, 1, 0xf9222222, 0xffffffff, Bulletin.DURATION_SHORT).show();
+                                    return true;
+                                }
                                 Bundle args1 = new Bundle();
                                 args1.putBoolean("scrollToTopOnResume", true);
                                 if (DialogObject.isEncryptedDialog(did)) {
@@ -5476,8 +5533,9 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                                 org.telegram.messenger.mirrly.MirrlyDeletedStorage pvDeletedStorage = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount);
                                 if (obj.isMirrlyDeleted()) {
                                     pvDeletedStorage.markForcePhysicalDelete(obj.getDialogId(), targetMsgId);
-                                    pvDeletedStorage.deleteRecordByUid(org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(obj.getDialogId(), targetMsgId));
-                                } else if (org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages() && obj.getDialogId() != UserConfig.getInstance(currentAccount).getClientUserId()) {
+                                    final String purgeUid = org.telegram.messenger.mirrly.MirrlyDeletedStorage.buildUid(obj.getDialogId(), targetMsgId);
+                                    Utilities.globalQueue.postRunnable(() -> pvDeletedStorage.deleteRecordByUid(purgeUid));
+                                } else if (org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages() && !org.telegram.messenger.mirrly.MirrlyConfig.isDialogExcludedFromDeletedMessages(obj.getDialogId()) && obj.getDialogId() != UserConfig.getInstance(currentAccount).getClientUserId()) {
                                     pvDeletedStorage.markPendingLocalDeleteAsKeepByMe(obj.getDialogId(), targetMsgId);
                                 }
 
@@ -14825,10 +14883,17 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 }
                 title = getString(R.string.AttachDocument);
             }
-            if (DialogObject.isEncryptedDialog(currentDialogId) && !isEmbedVideo || noforwards) {
-                setItemVisible(sendItem, false, false);
+            boolean isMirrlyPreserved = newMessageObject != null && (newMessageObject.isMirrlyDeleted()
+                    || (parentFragment instanceof org.telegram.ui.MirrlyDeletedChatActivity)
+                    || (newMessageObject.messageOwner != null && (!TextUtils.isEmpty(newMessageObject.messageOwner.mirrlySavedAttachPath) || newMessageObject.messageOwner.mirrlyDeleted))
+                    || org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages());
+            if (isMirrlyPreserved) {
+                noforwards = false;
             }
-            if (isEmbedVideo || newMessageObject.messageOwner.ttl != 0 && newMessageObject.messageOwner.ttl < 60 * 60 || noforwards) {
+            if (DialogObject.isEncryptedDialog(currentDialogId) && !isEmbedVideo || (noforwards && !isMirrlyPreserved)) {
+                setItemVisible(sendItem, !DialogObject.isEncryptedDialog(currentDialogId) || isMirrlyPreserved, false);
+            }
+            if (isEmbedVideo || (!isMirrlyPreserved && ((newMessageObject.messageOwner != null && newMessageObject.messageOwner.ttl != 0 && newMessageObject.messageOwner.ttl < 60 * 60) || noforwards))) {
                 allowShare = false;
                 galleryButton.setVisibility(View.GONE);
                 galleryGap.setVisibility(View.GONE);

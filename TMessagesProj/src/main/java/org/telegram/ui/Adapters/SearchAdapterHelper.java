@@ -627,6 +627,9 @@ public class SearchAdapterHelper {
     }
 
     protected boolean filter(TLObject obj) {
+        if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideObject(currentAccount, obj)) {
+            return false;
+        }
         return true;
     }
 }

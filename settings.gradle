@@ -1,3 +1,14 @@
+pluginManagement {
+    repositories {
+        maven {
+            url = uri("./Tools/maven")
+        }
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+
 include ':TMessagesProj'
 include ':TMessagesProj_App'
 // Unused upstream app modules disabled to speed up Gradle configuration and avoid building unused variants:
@@ -10,6 +21,9 @@ project(':jlatexmath').projectDir = file('TMessagesProj/lib/jlatexmath/jlatexmat
 
 dependencyResolutionManagement {
     repositories {
+        maven {
+            url = uri("./Tools/maven")
+        }
         google()
         mavenCentral()
     }

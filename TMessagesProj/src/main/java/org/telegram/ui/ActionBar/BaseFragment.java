@@ -736,6 +736,10 @@ public abstract class BaseFragment {
         return true;
     }
 
+    public org.telegram.ui.mirrly.predictiveback.PredictiveBackHandler getPredictiveBackHandler() {
+        return null;
+    }
+
     public boolean closeSheet() {
         if (sheetsStack != null) {
             for (int i = sheetsStack.size() - 1; i >= 0; --i) {

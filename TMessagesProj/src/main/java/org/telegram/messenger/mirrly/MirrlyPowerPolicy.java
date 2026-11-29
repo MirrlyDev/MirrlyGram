@@ -2,13 +2,17 @@ package org.telegram.messenger.mirrly;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
+import android.os.Build;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
-import org.telegram.messenger.NotificationsService;
 
 /**
  * Coordinates MirrlyGram's own automatic power-saving (Auto-Eco) profile,
@@ -19,6 +23,7 @@ public final class MirrlyPowerPolicy {
 
     private static final String KEY_ECO_ACTIVE = "power_eco_active_v1";
     private static final String KEY_SAVED_LIQUID_EVERYWHERE = "power_eco_saved_liquid_everywhere";
+    private static final String KEY_SAVED_LIQUID_LENS = "power_eco_saved_liquid_lens";
     private static final String KEY_SAVED_GLASS_BLUR = "power_eco_saved_glass_blur";
     private static final String KEY_SAVED_VIBRATIONS = "power_eco_saved_vibrations";
     private static final String KEY_APPLIED_MASK = "power_eco_applied_mask";
@@ -45,6 +50,10 @@ public final class MirrlyPowerPolicy {
         }
     }
 
+    public static boolean isAutoEcoArmed() {
+        return MirrlyConfig.getPowerAutoEcoLevel() > 0 || MirrlyConfig.isPowerFollowSystemSaver();
+    }
+
     public static boolean isAutoEcoActive() {
         if (!loaded) {
             synchronized (LOCK) {
@@ -54,32 +63,68 @@ public final class MirrlyPowerPolicy {
         return ecoActive;
     }
 
-    /**
-     * Returns the effective interval (in milliseconds) for {@link NotificationsService}
-     * keep-alive alarms, respecting user preference and active Auto-Eco override.
-     */
-    public static long getEffectivePushKeepAliveIntervalMs() {
-        int userMinutes = MirrlyConfig.getPowerPushIntervalMinutes();
-        int effectiveMinutes = userMinutes;
-        if (isAutoEcoActive() && MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL)) {
-            effectiveMinutes = Math.max(userMinutes, 15);
+    public static boolean isCurrentlyOnWifi() {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null) {
+            return false;
         }
-        return effectiveMinutes * 60_000L;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
+                if (caps != null) {
+                    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                }
+            }
+            if (cm != null) {
+                NetworkInfo info = cm.getActiveNetworkInfo();
+                if (info != null && info.isConnectedOrConnecting()) {
+                    int type = info.getType();
+                    return type == ConnectivityManager.TYPE_WIFI || type == ConnectivityManager.TYPE_ETHERNET;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return false;
     }
 
     /**
-     * Returns the effective short partial WakeLock timeout (in milliseconds) for
-     * {@link NotificationsService} keep-alive ticks.
+     * Returns the effective interval (in milliseconds) for background push keep-alive alarms,
+     * respecting split Wi-Fi / Mobile profiles, charging state, and active Auto-Eco override.
+     */
+    public static long getEffectivePushKeepAliveIntervalMs() {
+        boolean onWifi = isCurrentlyOnWifi();
+        int userMinutes = onWifi
+                ? MirrlyConfig.getPowerPushWifiIntervalMinutes()
+                : MirrlyConfig.getPowerPushMobileIntervalMinutes();
+        int effectiveMinutes = userMinutes;
+        boolean ecoOverride = isAutoEcoActive() && MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL);
+        if (ecoOverride) {
+            effectiveMinutes = Math.max(userMinutes, onWifi ? 20 : 10);
+        } else {
+            MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
+            if (snap.isCharging) {
+                effectiveMinutes = Math.min(userMinutes, onWifi ? 5 : 2);
+            }
+        }
+        return Math.max(1, effectiveMinutes) * 60_000L;
+    }
+
+    /**
+     * Returns the upper safety timeout (in milliseconds) for partial WakeLocks during
+     * background push ticks. {@link MirrlyPushKeepAliveController} releases the lock early
+     * (~650 ms) once sockets sync, so this cap acts only as a worst-case ceiling.
      */
     public static long getEffectivePushWakeLockTimeoutMs() {
-        long intervalMs = getEffectivePushKeepAliveIntervalMs();
-        if (intervalMs >= 15 * 60_000L) {
-            return 3_000L;
+        if (isAutoEcoActive()) {
+            return 2_500L;
         }
-        if (intervalMs >= 10 * 60_000L) {
-            return 4_500L;
+        if (isCurrentlyOnWifi()) {
+            return 3_500L;
         }
-        return 8_000L;
+        return 5_000L;
     }
 
     public static int getEffectivePushKeepAliveMinutes() {
@@ -118,9 +163,10 @@ public final class MirrlyPowerPolicy {
         }
         if (changed) {
             reschedulePushAlarmIfNeeded();
-            AndroidUtilities.runOnUIThread(() ->
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged)
-            );
+            AndroidUtilities.runOnUIThread(() -> {
+                org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
+            });
         }
     }
 
@@ -141,9 +187,10 @@ public final class MirrlyPowerPolicy {
         }
         if (changed) {
             reschedulePushAlarmIfNeeded();
-            AndroidUtilities.runOnUIThread(() ->
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged)
-            );
+            AndroidUtilities.runOnUIThread(() -> {
+                org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
+            });
         }
     }
 
@@ -188,9 +235,14 @@ public final class MirrlyPowerPolicy {
             appliedMask |= MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE;
         }
         if ((targetMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR) != 0) {
-            boolean prev = MirrlyConfig.isGlassBlurEnabled();
-            editor.putBoolean(KEY_SAVED_GLASS_BLUR, prev);
-            if (prev) {
+            boolean prevBlur = MirrlyConfig.isGlassBlurEnabled();
+            boolean prevLens = MirrlyConfig.isGlassLiquidEnabled();
+            editor.putBoolean(KEY_SAVED_GLASS_BLUR, prevBlur);
+            editor.putBoolean(KEY_SAVED_LIQUID_LENS, prevLens);
+            if (prevLens) {
+                MirrlyConfig.setGlassLiquidEnabled(false);
+            }
+            if (prevBlur) {
                 MirrlyConfig.setGlassBlurEnabled(false);
             }
             appliedMask |= MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR;
@@ -216,13 +268,17 @@ public final class MirrlyPowerPolicy {
         SharedPreferences prefs = MirrlyConfig.getPowerPrefs();
         int appliedMask = prefs.getInt(KEY_APPLIED_MASK, 0);
 
-        if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR) != 0 && prefs.contains(KEY_SAVED_GLASS_BLUR)) {
-            boolean saved = prefs.getBoolean(KEY_SAVED_GLASS_BLUR, true);
-            MirrlyConfig.setGlassBlurEnabled(saved);
-        }
         if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE) != 0 && prefs.contains(KEY_SAVED_LIQUID_EVERYWHERE)) {
             boolean saved = prefs.getBoolean(KEY_SAVED_LIQUID_EVERYWHERE, true);
             MirrlyConfig.setLiquidGlassEverywhere(saved);
+        }
+        if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR) != 0) {
+            if (prefs.contains(KEY_SAVED_LIQUID_LENS)) {
+                MirrlyConfig.setGlassLiquidEnabled(prefs.getBoolean(KEY_SAVED_LIQUID_LENS, true));
+            }
+            if (prefs.contains(KEY_SAVED_GLASS_BLUR)) {
+                MirrlyConfig.setGlassBlurEnabled(prefs.getBoolean(KEY_SAVED_GLASS_BLUR, true));
+            }
         }
         if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS) != 0 && prefs.contains(KEY_SAVED_VIBRATIONS)) {
             boolean saved = prefs.getBoolean(KEY_SAVED_VIBRATIONS, false);
@@ -233,6 +289,7 @@ public final class MirrlyPowerPolicy {
                 .putBoolean(KEY_ECO_ACTIVE, false)
                 .putInt(KEY_APPLIED_MASK, 0)
                 .remove(KEY_SAVED_LIQUID_EVERYWHERE)
+                .remove(KEY_SAVED_LIQUID_LENS)
                 .remove(KEY_SAVED_GLASS_BLUR)
                 .remove(KEY_SAVED_VIBRATIONS)
                 .apply();
@@ -268,17 +325,26 @@ public final class MirrlyPowerPolicy {
             nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE;
         }
 
-        // Glass blur
+        // Glass blur & liquid lens
         boolean wantBlur = (targetMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR) != 0;
         boolean hadBlur = (appliedMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR) != 0;
         if (wantBlur && !hadBlur) {
-            boolean prev = MirrlyConfig.isGlassBlurEnabled();
-            editor.putBoolean(KEY_SAVED_GLASS_BLUR, prev);
-            if (prev) {
+            boolean prevBlur = MirrlyConfig.isGlassBlurEnabled();
+            boolean prevLens = MirrlyConfig.isGlassLiquidEnabled();
+            editor.putBoolean(KEY_SAVED_GLASS_BLUR, prevBlur);
+            editor.putBoolean(KEY_SAVED_LIQUID_LENS, prevLens);
+            if (prevLens) {
+                MirrlyConfig.setGlassLiquidEnabled(false);
+            }
+            if (prevBlur) {
                 MirrlyConfig.setGlassBlurEnabled(false);
             }
             nextApplied |= MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR;
         } else if (!wantBlur && hadBlur) {
+            if (prefs.contains(KEY_SAVED_LIQUID_LENS)) {
+                MirrlyConfig.setGlassLiquidEnabled(prefs.getBoolean(KEY_SAVED_LIQUID_LENS, true));
+                editor.remove(KEY_SAVED_LIQUID_LENS);
+            }
             if (prefs.contains(KEY_SAVED_GLASS_BLUR)) {
                 MirrlyConfig.setGlassBlurEnabled(prefs.getBoolean(KEY_SAVED_GLASS_BLUR, true));
                 editor.remove(KEY_SAVED_GLASS_BLUR);
@@ -324,7 +390,7 @@ public final class MirrlyPowerPolicy {
         try {
             boolean pushEnabled = MessagesController.getGlobalNotificationsSettings().getBoolean("pushService", true);
             if (pushEnabled) {
-                NotificationsService.scheduleKeepAliveAlarm(ctx, true);
+                MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(ctx, true);
             }
         } catch (Throwable t) {
             FileLog.e(t);

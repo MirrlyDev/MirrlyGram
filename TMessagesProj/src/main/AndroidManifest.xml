@@ -29,6 +29,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -82,7 +83,7 @@
     <uses-permission android:name="com.android.vending.BILLING"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="replace" />
 
-    <uses-sdk tools:overrideLibrary="com.google.mlkit.vision.segmentation.subject,com.yandex.maps.mobile"/>
+    <uses-sdk tools:overrideLibrary="com.google.mlkit.vision.segmentation.subject,com.yandex.maps.mobile,go.libbox.gojni"/>
 
     <queries>
         <package android:name="com.google.android.apps.maps"/>
@@ -557,7 +558,7 @@
             android:name=".voip.VoIPService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="camera|microphone|mediaPlayback|mediaProjection"
+            android:foregroundServiceType="phoneCall|camera|microphone|mediaPlayback|mediaProjection"
         />
         <service
             android:name=".MusicPlayerService"
@@ -608,6 +609,9 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <receiver android:name=".mirrly.MirrlyPushReceiver" android:enabled="true" android:exported="false"/>
+        <receiver android:name=".mirrly.MirrlyNotificationActionReceiver" android:enabled="true" android:exported="false"/>
 
         <receiver android:name=".RefererReceiver" android:exported="true" android:permission="android.permission.INSTALL_PACKAGES">
             <intent-filter>

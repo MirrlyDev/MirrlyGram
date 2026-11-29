@@ -246,6 +246,7 @@ public class WebActionBar extends FrameLayout {
                 }
                 o.add(R.drawable.menu_browser_bookmarks, getString(R.string.WebBookmarks), click.run(bookmarks_item));
                 o.add(R.drawable.msg_settings_old, getString(R.string.Settings), click.run(settings_item));
+                com.exteragram.messenger.adblock.ui.AdBlockMenuItem.addTo(o, getAdBlocker());
             }
             o.setOnDismiss(() -> {
                 isMenuShown = false;
@@ -436,6 +437,10 @@ public class WebActionBar extends FrameLayout {
     private Utilities.Callback<Integer> menuListener;
     public void setMenuListener(Utilities.Callback<Integer> menuListener) {
         this.menuListener = menuListener;
+    }
+
+    protected com.exteragram.messenger.adblock.WebAdBlocker getAdBlocker() {
+        return null;
     }
 
     private int menuType = -1;

@@ -68,6 +68,13 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_OWN_TAG_PREVIEW = 16;
     private static final int ID_OPEN_TRANSLATOR_SETTINGS = 17;
     private static final int ID_DISABLE_ALL_VIBRATIONS = 18;
+    private static final int ID_HIDE_BLOCKED_USERS = 19;
+    private static final int ID_HIDE_BLOCKED_DIALOGS = 20;
+    private static final int ID_HIDE_BLOCKED_REPLIES = 21;
+    private static final int ID_OPEN_BLOCKED_LIST = 22;
+    private static final int ID_CLEAN_MEDIA_FINGERPRINTS = 23;
+    private static final int ID_HIDE_SPONSORED_MESSAGES = 24;
+    private static final int ID_ADBLOCK = 25;
 
     @Override
     public boolean onFragmentCreate() {
@@ -76,6 +83,7 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyChatTagSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyTranslatorSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyVibrationSettingsChanged);
+        NotificationCenter.getInstance(currentAccount).addObserver(this, NotificationCenter.mirrlyBlockedUsersUpdated);
         return super.onFragmentCreate();
     }
 
@@ -86,6 +94,7 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyChatTagSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyTranslatorSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyVibrationSettingsChanged);
+        NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.mirrlyBlockedUsersUpdated);
         super.onFragmentDestroy();
     }
 
@@ -122,6 +131,24 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
                 R.drawable.outline_attach_camera_24,
                 LocaleController.getString(R.string.MirrlyChatsBackCameraRounds),
                 MirrlyConfig.isRoundVideoBackCamera()
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_CLEAN_MEDIA_FINGERPRINTS,
+                R.drawable.outline_shield_check,
+                LocaleController.getString(R.string.MirrlyCleanMediaFingerprints),
+                MirrlyConfig.isCleanMediaFingerprintsEnabled()
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HIDE_SPONSORED_MESSAGES,
+                R.drawable.msg_channel,
+                LocaleController.getString(R.string.MirrlyHideSponsoredMessages),
+                MirrlyConfig.isHideSponsoredMessagesEnabled()
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_ADBLOCK,
+                R.drawable.msg_policy,
+                LocaleController.getString(R.string.MirrlyAdBlock),
+                MirrlyConfig.isAdBlockEnabled()
         ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyChatsBehaviorHint)));
 
@@ -175,6 +202,38 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
         }
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyChatsTagsHint)));
 
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyChatsBlockedHeader)));
+        boolean hideBlocked = MirrlyConfig.isHideBlockedUsers();
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HIDE_BLOCKED_USERS,
+                R.drawable.msg_block,
+                LocaleController.getString(R.string.MirrlyChatsHideBlockedUsers),
+                hideBlocked
+        ));
+        if (hideBlocked) {
+            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                    ID_HIDE_BLOCKED_DIALOGS,
+                    R.drawable.msg_contact,
+                    LocaleController.getString(R.string.MirrlyChatsHideBlockedDialogs),
+                    MirrlyConfig.isHideBlockedDialogs()
+            ));
+            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                    ID_HIDE_BLOCKED_REPLIES,
+                    R.drawable.msg_forward,
+                    LocaleController.getString(R.string.MirrlyChatsHideBlockedReplies),
+                    MirrlyConfig.isHideBlockedRepliesForwards()
+            ));
+            int blockedCount = org.telegram.messenger.mirrly.MirrlyBlockedUsersController.getInstance(currentAccount).getBlockedCount();
+            String countText = blockedCount > 0 ? String.valueOf(blockedCount) : null;
+            items.add(UItem.asButton(
+                    ID_OPEN_BLOCKED_LIST,
+                    R.drawable.msg_permissions,
+                    LocaleController.getString(R.string.MirrlyChatsBlockedListButton),
+                    countText
+            ));
+        }
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyChatsBlockedHint)));
+
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyTranslatorSettingsTitle)));
         items.add(UItem.asButton(
                 ID_OPEN_TRANSLATOR_SETTINGS,
@@ -208,6 +267,34 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
             if (listView != null && listView.adapter != null) {
                 listView.adapter.updateWithoutNotify();
             }
+        } else if (item.id == ID_CLEAN_MEDIA_FINGERPRINTS) {
+            boolean next = !MirrlyConfig.isCleanMediaFingerprintsEnabled();
+            MirrlyConfig.setCleanMediaFingerprintsEnabled(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.updateWithoutNotify();
+            }
+        } else if (item.id == ID_HIDE_SPONSORED_MESSAGES) {
+            boolean next = !MirrlyConfig.isHideSponsoredMessagesEnabled();
+            MirrlyConfig.setHideSponsoredMessagesEnabled(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.updateWithoutNotify();
+            }
+        } else if (item.id == ID_ADBLOCK) {
+            boolean next = !MirrlyConfig.isAdBlockEnabled();
+            MirrlyConfig.setAdBlockEnabled(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.updateWithoutNotify();
+            }
+            com.exteragram.messenger.adblock.backend.AdBlockManager.setEnabled(next, null);
         } else if (item.id == ID_IN_CHAT_SEND_SOUND) {
             boolean next = !MirrlyConfig.isInChatSendSoundEnabled();
             MirrlyConfig.setInChatSendSound(next);
@@ -246,6 +333,35 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
             if (listView != null && listView.adapter != null) {
                 listView.adapter.updateWithoutNotify();
             }
+        } else if (item.id == ID_HIDE_BLOCKED_USERS) {
+            boolean next = !MirrlyConfig.isHideBlockedUsers();
+            MirrlyConfig.setHideBlockedUsers(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (item.id == ID_HIDE_BLOCKED_DIALOGS) {
+            boolean next = !MirrlyConfig.isHideBlockedDialogs();
+            MirrlyConfig.setHideBlockedDialogs(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.updateWithoutNotify();
+            }
+        } else if (item.id == ID_HIDE_BLOCKED_REPLIES) {
+            boolean next = !MirrlyConfig.isHideBlockedRepliesForwards();
+            MirrlyConfig.setHideBlockedRepliesForwards(next);
+            if (view instanceof TextCell) {
+                ((TextCell) view).setChecked(next);
+            }
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.updateWithoutNotify();
+            }
+        } else if (item.id == ID_OPEN_BLOCKED_LIST) {
+            presentFragment(new PrivacyUsersActivity());
         }
     }
 
@@ -263,7 +379,7 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
                 }
             }
             listView.invalidate();
-        } else if (id == NotificationCenter.mirrlyTranslatorSettingsChanged || id == NotificationCenter.mirrlyVibrationSettingsChanged) {
+        } else if (id == NotificationCenter.mirrlyTranslatorSettingsChanged || id == NotificationCenter.mirrlyVibrationSettingsChanged || id == NotificationCenter.mirrlyBlockedUsersUpdated) {
             listView.adapter.update(true);
         } else if (id == NotificationCenter.didSetNewWallpapper || id == NotificationCenter.mirrlyChatTagSettingsChanged) {
             for (int i = 0; i < listView.getChildCount(); i++) {

@@ -997,9 +997,12 @@ public final class MirrlyUiKit {
         }
 
         public static EngineSnapshot capture() {
-            MirrlyConfig.load();
-            SharedConfig.loadProxyList();
             boolean loaded = MirrlyEngineController.isLibraryLoaded();
+            if (!loaded) {
+                MirrlyConfig.load();
+                SharedConfig.loadProxyList();
+                loaded = MirrlyEngineController.isLibraryLoaded();
+            }
             long activeConn = 0;
             long totalConn = 0;
             long wsConn = 0;

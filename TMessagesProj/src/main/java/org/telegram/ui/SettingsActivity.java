@@ -251,7 +251,6 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 // the place of the avatar in the list also changes without scroll: item animations, adapter updates
                 updateAvatarHide();
                 super.dispatchDraw(canvas);
-                glassEngine.invalidate();
                 if (!hasMainTabs) {
                     AndroidUtilities.drawNavigationBarProtection(canvas, this, getThemedColor(Theme.key_windowBackgroundWhite), navigationBarHeight);
                 }
@@ -763,6 +762,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 avatarHideShown = 0;
                 avatarGooey.setHideProgress(1f);
                 cameraButton.setAlpha(0f);
+                glassEngine.invalidate();
             }
             return;
         }
@@ -796,6 +796,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         cameraButton.setTranslationX(translationX + dp(60) * scale);
         cameraButton.setTranslationY(centerY - size * scale / 2f + dp(60) * scale);
         avatarGooey.setHideProgress(1f - shown);
+        glassEngine.invalidate();
     }
 
     private float avatarHideCenterY, avatarHideScale, avatarHideShown = -1;
@@ -924,6 +925,14 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 getString(R.string.MirrlySettingsTitle),
                 getString(R.string.MirrlySettingsInfo)
         ));
+        items.add(SettingCell.Factory.of(
+                102,
+                IconBackgroundColors.BLUE.top,
+                IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_plugins,
+                getString(R.string.Plugins),
+                LocaleController.getString(R.string.MirrlySettingsPluginsSub)
+        ));
         items.add(UItem.asShadow(null));
 
         items.add(SettingCell.Factory.of(1, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.settings_account, getString(R.string.SettingsAccount), getString(R.string.SettingsAccountInfo)));
@@ -1051,6 +1060,9 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         switch (item.id) {
             case 100:
                 presentSettingFragment(new MirrlyGramSettingsActivity());
+                break;
+            case 102:
+                presentSettingFragment(new com.exteragram.messenger.plugins.ui.PluginsActivity());
                 break;
             case 101:
                 presentSettingFragment(new MirrlyAboutActivity());

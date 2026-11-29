@@ -113,6 +113,10 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
             }
         }
 
+        public boolean isDestroyed() {
+            return destroyed;
+        }
+
         @Override
         public boolean isConference() {
             return false;
@@ -130,7 +134,16 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
     }
 
     public static State getState() {
-        return currentState;
+        return currentState != null && !currentState.destroyed ? currentState : null;
+    }
+
+    private static void clearPendingCallIntentIfMatches(TL_phone.PhoneCall call) {
+        if (VoIPService.getSharedInstance() != null) {
+            return;
+        }
+        if (VoIPService.callIShouldHavePutIntoIntent != null && (call == null || VoIPService.callIShouldHavePutIntoIntent.id == call.id)) {
+            VoIPService.callIShouldHavePutIntoIntent = null;
+        }
     }
 
 //    public static VoIPPreNotificationService instance;
@@ -406,7 +419,7 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
             return;
         }
 
-        dismiss(context, false);
+        dismiss(context, true);
 
         pendingVoIP = intent;
         pendingCall = call;
@@ -418,6 +431,7 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
         currentState = new State(account, user_id, call);
 
         acknowledge(context, account, call, () -> {
+            intent.putExtra("already_acknowledged", true);
             pendingVoIP = intent;
             pendingCall = call;
 
@@ -436,21 +450,10 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
             pendingCall = null;
             if (currentState != null) {
                 currentState.destroy();
+                currentState = null;
             }
+            clearPendingCallIntentIfMatches(call);
             return;
-        }
-        if (Build.VERSION.SDK_INT >= 19 && XiaomiUtilities.isMIUI() && !XiaomiUtilities.isCustomPermissionGranted(XiaomiUtilities.OP_SHOW_WHEN_LOCKED)) {
-            if (((KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE)).inKeyguardRestrictedInputMode()) {
-                if (BuildVars.LOGS_ENABLED) {
-                    FileLog.e("MIUI: no permission to show when locked but the screen is locked. ¯\\_(ツ)_/¯");
-                }
-                pendingVoIP = null;
-                pendingCall = null;
-                if (currentState != null) {
-                    currentState.destroy();
-                }
-                return;
-            }
         }
         final TL_phone.receivedCall req = new TL_phone.receivedCall();
         req.peer = new TLRPC.TL_inputPhoneCall();
@@ -460,7 +463,7 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.w("(VoIPPreNotification) receivedCall response = " + response);
             }
-            if (error != null) {
+            if (error != null && (error.text == null || !error.text.contains("ALREADY"))) {
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.e("error on receivedCall: " + error);
                 }
@@ -468,7 +471,9 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
                 pendingCall = null;
                 if (currentState != null) {
                     currentState.destroy();
+                    currentState = null;
                 }
+                clearPendingCallIntentIfMatches(call);
                 dismiss(context, false);
             } else if (whenAcknowledged != null) {
                 whenAcknowledged.run();
@@ -582,10 +587,15 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
 
     public static void dismiss(Context context, boolean answered) {
         FileLog.d("VoIPPreNotification.dismiss()");
+        final TL_phone.PhoneCall dismissedCall = pendingCall;
         pendingVoIP = null;
         pendingCall = null;
         if (currentState != null) {
             currentState.destroy();
+            currentState = null;
+        }
+        if (!answered) {
+            clearPendingCallIntentIfMatches(dismissedCall);
         }
         final NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.cancel(VoIPService.ID_INCOMING_CALL_PRENOTIFICATION);

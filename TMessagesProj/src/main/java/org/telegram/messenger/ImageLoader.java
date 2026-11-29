@@ -2611,6 +2611,19 @@ public class ImageLoader {
                     } catch (Exception e) {
                         FileLog.e(e);
                     }
+
+                    try {
+                        File downloadsRoot = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                        File pubSavedDir = new File(new File(downloadsRoot, "MirrlyGram"), "saved attachments");
+                        if (!pubSavedDir.exists()) {
+                            pubSavedDir.mkdirs();
+                        }
+                        if (pubSavedDir.isDirectory()) {
+                            AndroidUtilities.createEmptyFile(new File(pubSavedDir, ".nomedia"));
+                        }
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
                 }
                 if (publicMediaDir != null && publicMediaDir.isDirectory()) {
                     try {

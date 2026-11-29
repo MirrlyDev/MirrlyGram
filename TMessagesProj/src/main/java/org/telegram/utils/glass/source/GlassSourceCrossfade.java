@@ -111,6 +111,18 @@ public final class GlassSourceCrossfade implements GlassSource, BlurredBackgroun
     }
 
     @Override
+    public int getCaptureSourceMask() {
+        int mask = 0;
+        if (progress < 1f) {
+            mask |= from.getCaptureSourceMask();
+        }
+        if (progress > 0f) {
+            mask |= to.getCaptureSourceMask();
+        }
+        return mask;
+    }
+
+    @Override
     public BlurredBackgroundDrawable createDrawable() {
         final BlurredBackgroundDrawable drawable = new BlurredBackgroundDrawable(this);
         attachDrawable(drawable);

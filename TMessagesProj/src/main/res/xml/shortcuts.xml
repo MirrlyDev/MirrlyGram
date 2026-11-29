@@ -5,6 +5,18 @@
         <category android:name="org.telegram.messenger.SHORTCUT_SHARE" />
     </share-target>
 
+    <shortcut
+        android:shortcutId="mirrly_enter_ghost_mode"
+        android:enabled="true"
+        android:icon="@drawable/mirrly_settings_ghost"
+        android:shortcutShortLabel="@string/MirrlyGhostShortcutShort"
+        android:shortcutLongLabel="@string/MirrlyGhostShortcutLong">
+        <intent
+            android:action="org.telegram.messenger.OPEN_GHOST_MODE"
+            android:targetClass="org.telegram.ui.LaunchActivity" />
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+
     <capability android:name="actions.intent.GET_THING">
         <intent>
             <url-template android:value="tg://search{?query}" />

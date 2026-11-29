@@ -2081,6 +2081,7 @@ public class StarsController {
             }
 
             committed = true;
+            org.telegram.messenger.mirrly.MirrlyGhostController.onReactionSent(currentAccount, message.did);
 
             final TLRPC.TL_messages_sendPaidReaction req = new TLRPC.TL_messages_sendPaidReaction();
             req.peer = messagesController.getInputPeer(message.did);

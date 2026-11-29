@@ -142,6 +142,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     public MainTabsActivity() {
         super();
+        iBlur3SourceColor = new GlassSourceColor();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             iBlur3SourceTabGlass = createTabSource(false);
             iBlur3SourceTabFrosted = createTabSource(true);
@@ -149,8 +150,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             iBlur3SourceTabGlass = null;
             iBlur3SourceTabFrosted = null;
         }
-
-        iBlur3SourceColor = new GlassSourceColor();
 
         Bulletin.Delegate delegate = new Bulletin.Delegate() {
             @Override
@@ -170,6 +169,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @RequiresApi(api = Build.VERSION_CODES.S)
     private GlassSourceRenderNode createTabSource(boolean frosted) {
         final GlassSourceRenderNode source = new GlassSourceRenderNode(null);
+        source.setUnderSource(iBlur3SourceColor);
         source.setupRenderer(new RenderNodeWithHash.Renderer() {
             @Override
             public void renderNodeCalculateHash(IBlur3Hash hash) {
@@ -262,6 +262,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 checkUi_fadeView();
                 blur3_updateFragmentsGlass();
                 if (changed) {
+                    blur3NeedsInitialSync = true;
                     scheduleMainTabsAdaptiveContrastUpdate(true);
                 }
             }
@@ -276,9 +277,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                     canvas.drawRect(getWidth() - insetRight, 0, getWidth(), getHeight(), Theme.fillingPaint(color));
                 }
 
-                super.dispatchDraw(canvas);
-                blur3_invalidateBlur();
+                if (blur3NeedsInitialSync) {
+                    blur3NeedsInitialSync = false;
+                    blur3_invalidateBlur();
+                }
                 blur3_updateFadeColors();
+                super.dispatchDraw(canvas);
             }
         };
     }
@@ -899,6 +903,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private DialogsActivity dialogsActivity;
+
+    public boolean canUseSystemBack() {
+        return viewPager != null && !viewPager.isManualScrolling() && !viewPager.isTouch()
+                && viewPager.getCurrentPosition() == getStartPosition()
+                && !hasShownSheet() && getCurrentVisibleFragment() instanceof DialogsActivity
+                && ((DialogsActivity) getCurrentVisibleFragment()).canUseSystemBack();
+    }
 
     @Override
     public boolean onBackPressed(boolean invoked) {
@@ -1811,15 +1822,53 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     private final RectF fragmentPosition = new RectF();
     private final RectF tabsCapturePosition = new RectF();
+    private boolean blur3NeedsInitialSync = true;
     private final Runnable onFragmentGlassCaptured = this::blur3_onFragmentGlassCaptured;
 
     private void blur3_onFragmentGlassCaptured() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && iBlur3SourceTabGlass != null) {
-            iBlur3SourceTabGlass.invalidateRenderer();
-            iBlur3SourceTabFrosted.invalidateRenderer();
-            blur3_invalidateBlur();
+            final GlassSourceRenderNode active = getActiveTabSource();
+            if (active != null) {
+                active.invalidateRenderer();
+            }
+            blur3_invalidateBlur(true);
         }
         scheduleMainTabsAdaptiveContrastUpdate(false);
+    }
+
+    @Nullable
+    @RequiresApi(api = Build.VERSION_CODES.S)
+    private GlassSourceRenderNode resolveSinglePageDownsampledSource(boolean frosted) {
+        if (contentView == null || fragmentView == null || fragmentView.getMeasuredWidth() <= 0) {
+            return null;
+        }
+        GlassSourceRenderNode singleSource = null;
+        int visiblePages = 0;
+        for (int a = 0, N = fragmentsArr.size(); a < N; a++) {
+            final FragmentState state = fragmentsArr.valueAt(a);
+            final BaseFragment fragment = state != null ? state.fragment : null;
+            if (fragment == null || fragment.fragmentView == null) {
+                continue;
+            }
+            if (!ViewPositionWatcher.computeRectInParent(fragment.fragmentView, contentView, fragmentPosition)) {
+                continue;
+            }
+            if (fragmentPosition.right <= 0 || fragmentPosition.left >= fragmentView.getMeasuredWidth()) {
+                continue;
+            }
+            visiblePages++;
+            if (visiblePages > 1 || Math.abs(fragmentPosition.left) >= 0.5f || Math.abs(fragmentPosition.top) >= 0.5f) {
+                return null;
+            }
+            if (fragment instanceof TabFragmentDelegate) {
+                final TabFragmentDelegate delegate = (TabFragmentDelegate) fragment;
+                singleSource = frosted ? delegate.getFrostedGlassSource() : delegate.getGlassSource();
+            }
+        }
+        if (singleSource != null && singleSource.isDownsampledSourceSupported()) {
+            return singleSource;
+        }
+        return null;
     }
 
     /** The tabs go to the capture of the page under them: the full width, the place of the shown tabs whatever they do. */
@@ -1862,18 +1911,49 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private void blur3_invalidateBlur() {
+        blur3_invalidateBlur(false);
+    }
+
+    private void blur3_invalidateBlur(boolean fromFragmentCapture) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || iBlur3SourceTabGlass == null || fragmentView == null) {
             return;
         }
 
         final int width = fragmentView.getMeasuredWidth();
         final int height = fragmentView.getMeasuredHeight();
+        if (width <= 0 || height <= 0) {
+            blur3NeedsInitialSync = true;
+            return;
+        }
 
-        blur3_updateFragmentsGlass();
+        if (!fromFragmentCapture) {
+            blur3_updateFragmentsGlass();
+        }
         final GlassSourceRenderNode source = getActiveTabSource();
         if (source != null) {
-            source.setSize(width, height);
-            source.updateDisplayListIfNeeded();
+            final boolean frosted = source == iBlur3SourceTabFrosted;
+            final GlassSourceRenderNode singlePage = resolveSinglePageDownsampledSource(frosted);
+            final boolean delegateChanged = source.setDownsampledDelegate(singlePage);
+            if (singlePage != null) {
+                if (delegateChanged || fromFragmentCapture) {
+                    source.invalidateDisplayListForDrawables();
+                    if (tabsView != null) {
+                        tabsView.invalidate();
+                    }
+                    if (accountSwitchHint != null) {
+                        accountSwitchHint.invalidate();
+                    }
+                }
+            } else {
+                source.setSize(width, height);
+                source.updateDisplayListIfNeeded();
+                if (delegateChanged) {
+                    source.invalidateDisplayListForDrawables();
+                    if (tabsView != null) {
+                        tabsView.invalidate();
+                    }
+                }
+            }
         }
     }
 
@@ -1894,6 +1974,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     private BlurredBackgroundProvider mainTabsAdaptiveColorProvider;
     private long lastMainTabsSampleMs;
+    private int lastMainTabsAdaptiveScrollSig = Integer.MIN_VALUE;
     private float mainTabsAdaptiveTarget;
     private float mainTabsAdaptiveFactor;
     private boolean mainTabsAdaptiveTickPosted;
@@ -1917,12 +1998,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
         final long now = android.os.SystemClock.uptimeMillis();
         final long elapsed = now - lastMainTabsSampleMs;
-        if (elapsed >= 80L) {
+        if (elapsed >= 115L) {
             cancelMainTabsAdaptiveTick();
             updateMainTabsAdaptiveContrast(false);
         } else if (!mainTabsAdaptiveTickPosted && contentView != null) {
             mainTabsAdaptiveTickPosted = true;
-            contentView.postDelayed(mainTabsAdaptiveTickRunnable, Math.max(16L, 84L - elapsed));
+            contentView.postDelayed(mainTabsAdaptiveTickRunnable, Math.max(16L, 118L - elapsed));
         }
     }
 
@@ -1973,7 +2054,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
 
         final long now = android.os.SystemClock.uptimeMillis();
-        if (forceSample || now - lastMainTabsSampleMs >= 80L) {
+        if (forceSample || now - lastMainTabsSampleMs >= 115L) {
             lastMainTabsSampleMs = now;
             if (mainTabsAdaptiveColorProvider == null) {
                 mainTabsAdaptiveColorProvider = BlurredBackgroundProviderImpl.mainTabs(resourceProvider);
@@ -1981,6 +2062,11 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             final BaseFragment currentFrag = getCurrentVisibleFragment();
             final View fragView = currentFrag != null ? currentFrag.fragmentView : null;
             final ViewGroup sampleTarget = findMainTabScrollTarget(fragView, 0);
+            final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(sampleTarget);
+            if (!forceSample && scrollSig == lastMainTabsAdaptiveScrollSig) {
+                return;
+            }
+            lastMainTabsAdaptiveScrollSig = scrollSig;
             final int estBg = getEstBackgroundColor();
             final float backdropLuma = GlassContrastHelper.computeLuminance(estBg);
             final int glassBg = mainTabsAdaptiveColorProvider.getBackgroundColor();

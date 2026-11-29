@@ -1,15 +1,27 @@
 package org.telegram.messenger.mirrly;
 
+import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Bitmap;
+import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.TextUtils;
+import android.webkit.MimeTypeMap;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AccountInstance;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.ChatObject;
@@ -17,8 +29,11 @@ import org.telegram.messenger.ContactsController;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.ImageLoader;
+import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
@@ -32,14 +47,18 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -72,7 +91,13 @@ public final class MirrlyDeletedStorage {
 
     private static final String TABLE_DELETED = "deleted_messages";
     private static final int DB_VERSION = 1;
-    private static final int MAX_CACHED_KEYS = 20000;
+    private static final int MAX_CACHED_KEYS = 50000;
+
+    private static final AtomicBoolean NOTIFY_SCHEDULED = new AtomicBoolean(false);
+    private static final Runnable NOTIFY_RUNNABLE = () -> {
+        NOTIFY_SCHEDULED.set(false);
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedDidUpdate);
+    };
 
     private static final MirrlyDeletedStorage[] INSTANCES = new MirrlyDeletedStorage[UserConfig.MAX_ACCOUNT_COUNT];
 
@@ -215,19 +240,23 @@ public final class MirrlyDeletedStorage {
                     msg.ttl = 0;
                     msg.destroyTime = 0;
                     msg.destroyTimeMillis = 0;
+                    msg.noforwards = false;
                     if (msg.media != null) {
                         msg.media.ttl_seconds = 0;
                     }
-                    if (!TextUtils.isEmpty(localMediaPath) && new File(localMediaPath).exists()) {
-                        msg.attachPath = localMediaPath;
-                        if (msg.media instanceof TLRPC.TL_messageMediaPhoto &&
-                                (msg.media.photo == null || msg.media.photo instanceof TLRPC.TL_photoEmpty)) {
-                            TLRPC.TL_photo regenerated = SendMessagesHelper.getInstance(account).generatePhotoSizes(localMediaPath, null);
-                            if (regenerated != null) {
-                                msg.media.photo = regenerated;
-                            }
-                        }
-                    }
+                    ensurePlayableMedia(
+                            account,
+                            msg,
+                            localMediaPath,
+                            localThumbPath,
+                            mediaKind,
+                            mimeType,
+                            fileName,
+                            mediaWidth,
+                            mediaHeight,
+                            mediaDuration,
+                            mediaSize
+                    );
                 }
                 return msg;
             } catch (Throwable t) {
@@ -241,13 +270,46 @@ public final class MirrlyDeletedStorage {
         }
     }
 
+    public static final class DeletedMeta {
+        public final long dialogId;
+        public final int msgId;
+        public final int deletedAt;
+        public final boolean deletedByMe;
+        public final String localMediaPath;
+
+        public DeletedMeta(long dialogId, int msgId, int deletedAt, boolean deletedByMe, @Nullable String localMediaPath) {
+            this.dialogId = dialogId;
+            this.msgId = msgId;
+            this.deletedAt = deletedAt;
+            this.deletedByMe = deletedByMe;
+            this.localMediaPath = localMediaPath != null ? localMediaPath : "";
+        }
+    }
+
+    public static final class CaptureItem {
+        public final TLRPC.Message message;
+        public final long fallbackDialogId;
+        public final boolean deletedByMe;
+        public final boolean forceEphemeral;
+
+        public CaptureItem(@NonNull TLRPC.Message message, long fallbackDialogId, boolean deletedByMe, boolean forceEphemeral) {
+            this.message = message;
+            this.fallbackDialogId = fallbackDialogId;
+            this.deletedByMe = deletedByMe;
+            this.forceEphemeral = forceEphemeral;
+        }
+    }
+
     private final int currentAccount;
     private final Object dbLock = new Object();
-    private final ConcurrentHashMap<String, Boolean> deletedIndex = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DeletedMeta> deletedIndex = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, AtomicInteger> dialogCounts = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> precachedMediaPaths = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, byte[]> precachedMediaBlobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> forcePhysicalDeleteKeys = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Boolean> pendingByMeKeepKeys = new ConcurrentHashMap<>();
     private final AtomicInteger totalCount = new AtomicInteger(0);
+    private static final Set<String> EXPORTED_PUBLIC_KEYS = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     @Nullable
     private DbHelper dbHelper;
@@ -256,6 +318,24 @@ public final class MirrlyDeletedStorage {
 
     private MirrlyDeletedStorage(int account) {
         this.currentAccount = account;
+    }
+
+    private void adjustDialogCountLocked(long dialogId, int delta) {
+        if (dialogId == 0 || delta == 0) {
+            return;
+        }
+        AtomicInteger counter = dialogCounts.get(dialogId);
+        if (counter == null) {
+            if (delta <= 0) {
+                return;
+            }
+            counter = new AtomicInteger(0);
+            dialogCounts.put(dialogId, counter);
+        }
+        int next = counter.updateAndGet(v -> Math.max(0, v + delta));
+        if (next <= 0) {
+            dialogCounts.remove(dialogId);
+        }
     }
 
     private static final class DbHelper extends SQLiteOpenHelper {
@@ -331,7 +411,14 @@ public final class MirrlyDeletedStorage {
             return;
         }
         warmupQueued = true;
-        Utilities.globalQueue.postRunnable(this::ensureLoaded);
+        Utilities.globalQueue.postRunnable(() -> {
+            boolean wasWarmed = warmedUp;
+            ensureLoaded();
+            syncExistingAttachmentsToPublicDownloadsAsync();
+            if (!wasWarmed && warmedUp && totalCount.get() > 0) {
+                notifyDeletedUpdated();
+            }
+        });
     }
 
     private void ensureLoaded() {
@@ -346,20 +433,35 @@ public final class MirrlyDeletedStorage {
             if (db == null) {
                 return;
             }
-            int count = 0;
-            try (Cursor c = db.rawQuery("SELECT uid FROM " + TABLE_DELETED + " ORDER BY deleted_at DESC LIMIT " + MAX_CACHED_KEYS, null)) {
+            try (Cursor c = db.rawQuery(
+                    "SELECT uid, dialog_id, msg_id, deleted_at, deleted_by_me, local_media_path FROM " + TABLE_DELETED + " ORDER BY deleted_at DESC LIMIT " + MAX_CACHED_KEYS,
+                    null
+            )) {
                 while (c.moveToNext()) {
                     String uid = c.getString(0);
                     if (!TextUtils.isEmpty(uid)) {
-                        deletedIndex.put(uid, Boolean.TRUE);
+                        deletedIndex.put(uid, new DeletedMeta(
+                                c.getLong(1),
+                                c.getInt(2),
+                                c.getInt(3),
+                                c.getInt(4) != 0,
+                                c.getString(5)
+                        ));
                     }
                 }
             } catch (Throwable t) {
                 FileLog.e(t);
             }
-            try (Cursor c2 = db.rawQuery("SELECT COUNT(*) FROM " + TABLE_DELETED, null)) {
-                if (c2.moveToFirst()) {
-                    count = c2.getInt(0);
+            int count = 0;
+            dialogCounts.clear();
+            try (Cursor c2 = db.rawQuery("SELECT dialog_id, COUNT(*) FROM " + TABLE_DELETED + " GROUP BY dialog_id", null)) {
+                while (c2.moveToNext()) {
+                    long did = c2.getLong(0);
+                    int dc = c2.getInt(1);
+                    if (did != 0 && dc > 0) {
+                        dialogCounts.put(did, new AtomicInteger(dc));
+                    }
+                    count += Math.max(0, dc);
                 }
             } catch (Throwable t) {
                 FileLog.e(t);
@@ -374,7 +476,13 @@ public final class MirrlyDeletedStorage {
     }
 
     public int getCount() {
-        ensureLoaded();
+        if (!warmedUp) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                warmupAsync();
+                return totalCount.get();
+            }
+            ensureLoaded();
+        }
         return totalCount.get();
     }
 
@@ -383,10 +491,122 @@ public final class MirrlyDeletedStorage {
             return false;
         }
         if (!warmedUp) {
-            warmupAsync();
-            return false;
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                warmupAsync();
+                return deletedIndex.containsKey(buildUid(dialogId, msgId));
+            }
+            ensureLoaded();
         }
         return deletedIndex.containsKey(buildUid(dialogId, msgId));
+    }
+
+    @Nullable
+    public DeletedMeta getDeletedMeta(long dialogId, int msgId) {
+        if (dialogId == 0 || msgId == 0) {
+            return null;
+        }
+        if (!warmedUp) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                warmupAsync();
+                return deletedIndex.get(buildUid(dialogId, msgId));
+            }
+            ensureLoaded();
+        }
+        return deletedIndex.get(buildUid(dialogId, msgId));
+    }
+
+    @Nullable
+    public DeletedRecord getRecordByUid(@Nullable String uid) {
+        if (TextUtils.isEmpty(uid)) {
+            return null;
+        }
+        ensureLoaded();
+        synchronized (dbLock) {
+            SQLiteDatabase db = getDbLocked(false);
+            if (db == null) {
+                return null;
+            }
+            try (Cursor c = db.rawQuery(
+                    "SELECT uid, dialog_id, msg_id, grouped_id, sender_id, peer_title, sender_name, msg_text, send_date, deleted_at, deleted_by_me, is_ephemeral, media_kind, file_name, mime_type, media_duration, media_size, media_w, media_h, local_media_path, local_thumb_path, msg_tl_blob FROM " + TABLE_DELETED + " WHERE uid = ? LIMIT 1",
+                    new String[]{uid}
+            )) {
+                if (c.moveToFirst()) {
+                    return readRecordFromCursor(c);
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Restores {@code mirrlyDeleted} metadata onto an incoming or reloaded {@link TLRPC.Message}
+     * if it is already recorded in the deleted archive and not pending physical deletion.
+     * Also restores live media payload if Telegram server replaced an expired TTL/view-once
+     * attachment with {@code TL_photoEmpty} / {@code TL_documentEmpty} / {@code TL_messageMediaEmpty}.
+     */
+    public boolean restoreDeletedFlagsIfKnown(@Nullable TLRPC.Message message, long fallbackDialogId) {
+        if (message == null) {
+            return false;
+        }
+        long did = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+        if (did == 0) {
+            did = fallbackDialogId;
+        }
+        if (did == 0 || message.id == 0 || peekForcePhysicalDelete(did, message.id)) {
+            return false;
+        }
+        DeletedMeta meta = getDeletedMeta(did, message.id);
+        if (meta == null) {
+            return false;
+        }
+        message.mirrlyDeleted = true;
+        if (message.mirrlyDeletedAt == 0) {
+            message.mirrlyDeletedAt = meta.deletedAt != 0 ? meta.deletedAt : (int) (System.currentTimeMillis() / 1000L);
+        }
+        if (meta.deletedByMe) {
+            message.mirrlyDeletedByMe = true;
+        }
+        message.ttl = 0;
+        message.destroyTime = 0;
+        message.destroyTimeMillis = 0;
+        message.noforwards = false;
+        if (message.media != null) {
+            message.media.ttl_seconds = 0;
+        }
+        if (!TextUtils.isEmpty(meta.localMediaPath)) {
+            message.mirrlySavedAttachPath = meta.localMediaPath;
+            message.attachPath = meta.localMediaPath;
+        }
+        if (isBurnedMediaPlaceholder(message) && Looper.myLooper() != Looper.getMainLooper()) {
+            DeletedRecord rec = getRecordByUid(buildUid(did, message.id));
+            if (rec != null) {
+                TLRPC.Message archived = rec.decodeMessage(currentAccount);
+                if (archived != null && archived.media != null && !isBurnedMediaPlaceholder(archived)) {
+                    message.media = archived.media;
+                    if (!TextUtils.isEmpty(archived.attachPath)) {
+                        message.attachPath = archived.attachPath;
+                        message.mirrlySavedAttachPath = archived.attachPath;
+                    }
+                } else if (!TextUtils.isEmpty(rec.localMediaPath)) {
+                    ensurePlayableMedia(
+                            currentAccount,
+                            message,
+                            rec.localMediaPath,
+                            rec.localThumbPath,
+                            rec.mediaKind,
+                            rec.mimeType,
+                            rec.fileName,
+                            rec.mediaWidth,
+                            rec.mediaHeight,
+                            rec.mediaDuration,
+                            rec.mediaSize
+                    );
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -412,7 +632,31 @@ public final class MirrlyDeletedStorage {
             dir.mkdirs();
         }
         AndroidUtilities.createEmptyFile(new File(dir, ".nomedia"));
+        try {
+            getPublicSavedAttachmentsDir();
+        } catch (Throwable ignore) {
+        }
         return dir;
+    }
+
+    /**
+     * Returns the public {@code Download/MirrlyGram/saved attachments} directory
+     * with a {@code .nomedia} file so saved attachments stay invisible to system Gallery,
+     * while remaining fully browsable and accessible in standard file managers / Downloads.
+     */
+    @NonNull
+    public static File getPublicSavedAttachmentsDir() {
+        File downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File mirrlyDir = new File(downloadsRoot, "MirrlyGram");
+        if (!mirrlyDir.exists()) {
+            mirrlyDir.mkdirs();
+        }
+        File targetDir = new File(mirrlyDir, "saved attachments");
+        if (!targetDir.exists()) {
+            targetDir.mkdirs();
+        }
+        AndroidUtilities.createEmptyFile(new File(targetDir, ".nomedia"));
+        return targetDir;
     }
 
     private static final long PENDING_INTENT_TTL_MS = 120_000L;
@@ -490,6 +734,69 @@ public final class MirrlyDeletedStorage {
         return hasActiveIntent(pendingByMeKeepTimestamps, null, uid);
     }
 
+    private void snapshotLiveMediaIfNeeded(@NonNull TLRPC.Message message, long dialogId) {
+        if (dialogId == 0 || message.id == 0 || message.media == null || isBurnedMediaPlaceholder(message)) {
+            return;
+        }
+        String uid = buildUid(dialogId, message.id);
+        if (!precachedMediaBlobs.containsKey(uid)) {
+            byte[] mediaBlob = serializeTlObject(message.media);
+            if (mediaBlob != null && mediaBlob.length > 0) {
+                if (precachedMediaBlobs.size() > 4096) {
+                    precachedMediaBlobs.clear();
+                }
+                precachedMediaBlobs.put(uid, mediaBlob);
+            }
+        }
+    }
+
+    @Nullable
+    private static TLRPC.MessageMedia deserializeMessageMedia(@Nullable byte[] blob) {
+        if (blob == null || blob.length == 0) {
+            return null;
+        }
+        SerializedData data = null;
+        try {
+            data = new SerializedData(blob);
+            int constructor = data.readInt32(false);
+            return TLRPC.MessageMedia.TLdeserialize(data, constructor, false);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        } finally {
+            if (data != null) {
+                data.cleanup();
+            }
+        }
+    }
+
+    @NonNull
+    public String precacheEphemeralMediaSync(@Nullable TLRPC.Message message) {
+        if (message == null || !MirrlyConfig.isSaveDeletedMessages() || !isEphemeralOrOnce(message)) {
+            return "";
+        }
+        try {
+            long dialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+            if (dialogId == 0 || message.id == 0 || MirrlyConfig.isDialogExcludedFromDeletedMessages(dialogId)) {
+                return "";
+            }
+            snapshotLiveMediaIfNeeded(message, dialogId);
+            String uid = buildUid(dialogId, message.id);
+            String existing = precachedMediaPaths.get(uid);
+            if (!TextUtils.isEmpty(existing) && new File(existing).exists()) {
+                return existing;
+            }
+            String savedPath = rescueMessageMediaFile(message, dialogId, message.id);
+            if (!TextUtils.isEmpty(savedPath)) {
+                precachedMediaPaths.put(uid, savedPath);
+                return savedPath;
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return "";
+    }
+
     public void precacheEphemeralMediaAsync(@Nullable TLRPC.Message message) {
         if (message == null || !MirrlyConfig.isSaveDeletedMessages()) {
             return;
@@ -497,21 +804,67 @@ public final class MirrlyDeletedStorage {
         if (!isEphemeralOrOnce(message)) {
             return;
         }
+        long did = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+        if (did != 0 && MirrlyConfig.isDialogExcludedFromDeletedMessages(did)) {
+            return;
+        }
+        if (did != 0 && message.id != 0) {
+            snapshotLiveMediaIfNeeded(message, did);
+        }
         final TLRPC.Message copy = message;
-        Utilities.globalQueue.postRunnable(() -> {
+        Utilities.globalQueue.postRunnable(() -> precacheEphemeralMediaSync(copy));
+    }
+
+    public void precacheEphemeralMediaAsync(@Nullable MessageObject messageObject) {
+        if (messageObject != null && messageObject.messageOwner != null) {
+            precacheEphemeralMediaAsync(messageObject.messageOwner);
+        }
+    }
+
+    /**
+     * Proactively triggers background download of incoming view-once / TTL photos, round videos,
+     * videos, and voice notes when {@code saveDeletedMessages} is enabled so the payload is cached
+     * and rescued even before the user taps to open it or before the peer deletes it.
+     */
+    public void triggerEphemeralAutoDownloadIfNeeded(@Nullable TLRPC.Message message) {
+        if (message == null || message.out || !MirrlyConfig.isSaveDeletedMessages() || !isEphemeralOrOnce(message)) {
+            return;
+        }
+        if (isBurnedMediaPlaceholder(message)) {
+            return;
+        }
+        final long dialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+        if (dialogId == 0 || message.id == 0 || dialogId == UserConfig.getInstance(currentAccount).getClientUserId() || MirrlyConfig.isDialogExcludedFromDeletedMessages(dialogId)) {
+            return;
+        }
+        snapshotLiveMediaIfNeeded(message, dialogId);
+        precacheEphemeralMediaAsync(message);
+        AndroidUtilities.runOnUIThread(() -> {
             try {
-                long dialogId = MessageObject.getDialogId(copy);
-                if (dialogId == 0 || copy.id == 0) {
+                if (!MirrlyConfig.isSaveDeletedMessages()) {
                     return;
                 }
-                String uid = buildUid(dialogId, copy.id);
-                String existing = precachedMediaPaths.get(uid);
-                if (!TextUtils.isEmpty(existing) && new File(existing).exists()) {
+                String uid = buildUid(dialogId, message.id);
+                String alreadySaved = precachedMediaPaths.get(uid);
+                if (!TextUtils.isEmpty(alreadySaved) && new File(alreadySaved).exists()) {
                     return;
                 }
-                String savedPath = rescueMessageMediaFile(copy, dialogId, copy.id);
-                if (!TextUtils.isEmpty(savedPath)) {
-                    precachedMediaPaths.put(uid, savedPath);
+                MessageObject msgObj = new MessageObject(currentAccount, message, false, false);
+                FileLoader fileLoader = FileLoader.getInstance(currentAccount);
+                TLRPC.Document doc = MessageObject.getDocument(message);
+                if (doc != null && !(doc instanceof TLRPC.TL_documentEmpty)) {
+                    int cacheType = (MessageObject.isVideoDocument(doc) || msgObj.isVoiceOnce() || msgObj.isRoundOnce())
+                            && msgObj.shouldEncryptPhotoOrVideo() ? 2 : 0;
+                    fileLoader.loadFile(doc, msgObj, FileLoader.PRIORITY_NORMAL_UP, cacheType);
+                    return;
+                }
+                TLRPC.Photo photo = MessageObject.getPhoto(message);
+                if (photo != null && !(photo instanceof TLRPC.TL_photoEmpty) && photo.sizes != null && !photo.sizes.isEmpty()) {
+                    TLRPC.PhotoSize fullSize = FileLoader.getClosestPhotoSizeWithSize(photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true);
+                    if (fullSize != null) {
+                        int cacheType = (msgObj.shouldEncryptPhotoOrVideo() || (message.media != null && message.media.ttl_seconds != 0)) ? 2 : 1;
+                        fileLoader.loadFile(ImageLocation.getForPhoto(fullSize, photo), msgObj, null, FileLoader.PRIORITY_NORMAL_UP, cacheType);
+                    }
                 }
             } catch (Throwable t) {
                 FileLog.e(t);
@@ -519,9 +872,34 @@ public final class MirrlyDeletedStorage {
         });
     }
 
-    public void precacheEphemeralMediaAsync(@Nullable MessageObject messageObject) {
-        if (messageObject != null && messageObject.messageOwner != null) {
-            precacheEphemeralMediaAsync(messageObject.messageOwner);
+    private static final class PreparedCaptureRow {
+        final String uid;
+        final long dialogId;
+        final int msgId;
+        final int deletedAt;
+        final boolean deletedByMe;
+        final String localMediaPath;
+        final ContentValues cv;
+        final long estBytes;
+
+        PreparedCaptureRow(
+                String uid,
+                long dialogId,
+                int msgId,
+                int deletedAt,
+                boolean deletedByMe,
+                String localMediaPath,
+                ContentValues cv,
+                long estBytes
+        ) {
+            this.uid = uid;
+            this.dialogId = dialogId;
+            this.msgId = msgId;
+            this.deletedAt = deletedAt;
+            this.deletedByMe = deletedByMe;
+            this.localMediaPath = localMediaPath;
+            this.cv = cv;
+            this.estBytes = estBytes;
         }
     }
 
@@ -534,106 +912,256 @@ public final class MirrlyDeletedStorage {
         if (message == null || !MirrlyConfig.isSaveDeletedMessages()) {
             return false;
         }
-        if (message instanceof TLRPC.TL_messageService && !(message.action instanceof TLRPC.TL_messageActionPhoneCall)) {
+        long did = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+        if (did == 0) {
+            did = fallbackDialogId;
+        }
+        if (did != 0 && MirrlyConfig.isDialogExcludedFromDeletedMessages(did)) {
             return false;
         }
-        long dialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
-        if (dialogId == 0) {
-            dialogId = fallbackDialogId;
-        }
-        if (dialogId == 0 || message.id == 0) {
-            return false;
-        }
+        return captureDeletedMessagesBatchSync(
+                Collections.singletonList(new CaptureItem(message, fallbackDialogId, deletedByMe, forceEphemeral))
+        ) > 0;
+    }
 
+    /**
+     * Archives a batch of deleted messages inside a single non-exclusive WAL transaction,
+     * caching peer/sender metadata and emitting a single coalesced UI notification.
+     */
+    public int captureDeletedMessagesBatchSync(@Nullable List<CaptureItem> batch) {
+        if (batch == null || batch.isEmpty() || !MirrlyConfig.isSaveDeletedMessages()) {
+            return 0;
+        }
         ensureLoaded();
-        int deletedAt = (int) (System.currentTimeMillis() / 1000L);
-        boolean isEphemeral = forceEphemeral || isEphemeralOrOnce(message);
-        String mediaKind = resolveMediaKind(message);
-        String rescuedMedia = rescueMessageMediaFile(message, dialogId, message.id);
-        String rescuedThumb = rescueMessageThumbFile(message, dialogId, message.id);
+        final int baseDeletedAt = (int) (System.currentTimeMillis() / 1000L);
+        final Map<Long, String> peerTitleCache = new HashMap<>();
+        final Map<Long, String> senderNameCache = new HashMap<>();
+        final ArrayList<PreparedCaptureRow> prepared = new ArrayList<>(batch.size());
 
-        if (!TextUtils.isEmpty(rescuedMedia)) {
-            message.mirrlySavedAttachPath = rescuedMedia;
-            message.attachPath = rescuedMedia;
-            precachedMediaPaths.remove(buildUid(dialogId, message.id));
+        for (int i = 0, n = batch.size(); i < n; i++) {
+            CaptureItem item = batch.get(i);
+            if (item == null || item.message == null) {
+                continue;
+            }
+            TLRPC.Message message = item.message;
+            if (message instanceof TLRPC.TL_messageService && !(message.action instanceof TLRPC.TL_messageActionPhoneCall)) {
+                continue;
+            }
+            long dialogId = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+            if (dialogId == 0) {
+                dialogId = item.fallbackDialogId;
+            }
+            if (dialogId == 0 || message.id == 0 || MirrlyConfig.isDialogExcludedFromDeletedMessages(dialogId)) {
+                continue;
+            }
+
+            String uid = buildUid(dialogId, message.id);
+            DeletedRecord existingRec = deletedIndex.containsKey(uid) ? getRecordByUid(uid) : null;
+
+            if (isBurnedMediaPlaceholder(message)) {
+                byte[] snapBlob = precachedMediaBlobs.get(uid);
+                TLRPC.MessageMedia snapMedia = deserializeMessageMedia(snapBlob);
+                if (snapMedia != null) {
+                    message.media = snapMedia;
+                    message.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+                } else if (existingRec != null) {
+                    TLRPC.Message existingDecoded = existingRec.decodeMessage(currentAccount);
+                    if (existingDecoded != null && existingDecoded.media != null && !isBurnedMediaPlaceholder(existingDecoded)) {
+                        message.media = existingDecoded.media;
+                        message.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+                    }
+                }
+            } else {
+                snapshotLiveMediaIfNeeded(message, dialogId);
+            }
+
+            int deletedAt = message.mirrlyDeletedAt > 0
+                    ? message.mirrlyDeletedAt
+                    : (existingRec != null && existingRec.deletedAt > 0 ? existingRec.deletedAt : baseDeletedAt);
+            boolean deletedByMe = item.deletedByMe || message.mirrlyDeletedByMe || (existingRec != null && existingRec.deletedByMe);
+            boolean isEphemeral = item.forceEphemeral || isEphemeralOrOnce(message) || (existingRec != null && existingRec.ephemeral);
+
+            String rescuedMedia = rescueMessageMediaFile(message, dialogId, message.id);
+            if (TextUtils.isEmpty(rescuedMedia) && existingRec != null && existingRec.hasLocalFile()) {
+                rescuedMedia = existingRec.localMediaPath;
+            }
+            String rescuedThumb = rescueMessageThumbFile(message, dialogId, message.id);
+            if (TextUtils.isEmpty(rescuedThumb) && existingRec != null && !TextUtils.isEmpty(existingRec.localThumbPath) && new File(existingRec.localThumbPath).exists()) {
+                rescuedThumb = existingRec.localThumbPath;
+            }
+
+            String mediaKind = resolveMediaKind(message);
+            if ((TextUtils.isEmpty(mediaKind) || MEDIA_DOCUMENT.equals(mediaKind) && isBurnedMediaPlaceholder(message))
+                    && existingRec != null && !TextUtils.isEmpty(existingRec.mediaKind)) {
+                mediaKind = existingRec.mediaKind;
+            }
+            if ((TextUtils.isEmpty(mediaKind) || MEDIA_DOCUMENT.equals(mediaKind) && isBurnedMediaPlaceholder(message))
+                    && !TextUtils.isEmpty(rescuedMedia)) {
+                String inferred = inferMediaKindFromPath(rescuedMedia);
+                if (!TextUtils.isEmpty(inferred)) {
+                    mediaKind = inferred;
+                }
+            }
+
+            String fileName = resolveFileName(message);
+            if (TextUtils.isEmpty(fileName) && existingRec != null && !TextUtils.isEmpty(existingRec.fileName)) {
+                fileName = existingRec.fileName;
+            }
+            String mimeType = resolveMimeType(message);
+            if (TextUtils.isEmpty(mimeType) && existingRec != null && !TextUtils.isEmpty(existingRec.mimeType)) {
+                mimeType = existingRec.mimeType;
+            }
+            int[] whd = resolveMediaDimsAndDuration(message);
+            if (existingRec != null) {
+                if (whd[0] <= 0) whd[0] = existingRec.mediaWidth;
+                if (whd[1] <= 0) whd[1] = existingRec.mediaHeight;
+                if (whd[2] <= 0) whd[2] = existingRec.mediaDuration;
+            }
+            long mediaSize = resolveMediaSize(message, rescuedMedia);
+            if (mediaSize <= 0 && existingRec != null) {
+                mediaSize = existingRec.mediaSize;
+            }
+
             if (isEphemeral) {
                 message.ttl = 0;
                 message.destroyTime = 0;
                 message.destroyTimeMillis = 0;
                 if (message.media != null) {
                     message.media.ttl_seconds = 0;
-                    if (message.media instanceof TLRPC.TL_messageMediaPhoto &&
-                            (message.media.photo == null || message.media.photo instanceof TLRPC.TL_photoEmpty)) {
-                        TLRPC.TL_photo regenerated = SendMessagesHelper.getInstance(currentAccount).generatePhotoSizes(rescuedMedia, null);
-                        if (regenerated != null) {
-                            message.media.photo = regenerated;
-                        }
-                    }
                 }
             }
+            message.noforwards = false;
+
+            if (!TextUtils.isEmpty(rescuedMedia)) {
+                message.mirrlySavedAttachPath = rescuedMedia;
+                message.attachPath = rescuedMedia;
+                precachedMediaPaths.remove(uid);
+                precachedMediaBlobs.remove(uid);
+                ensurePlayableMedia(
+                        currentAccount,
+                        message,
+                        rescuedMedia,
+                        rescuedThumb,
+                        mediaKind,
+                        mimeType,
+                        fileName,
+                        whd[0],
+                        whd[1],
+                        whd[2],
+                        mediaSize
+                );
+                int[] updatedWhd = resolveMediaDimsAndDuration(message);
+                if (whd[0] <= 0) whd[0] = updatedWhd[0];
+                if (whd[1] <= 0) whd[1] = updatedWhd[1];
+                if (whd[2] <= 0) whd[2] = updatedWhd[2];
+                if (TextUtils.isEmpty(mimeType)) {
+                    mimeType = resolveMimeType(message);
+                }
+                if (TextUtils.isEmpty(mediaKind)) {
+                    mediaKind = resolveMediaKind(message);
+                }
+                exportSavedAttachmentToPublicDownloadsAsync(rescuedMedia, mediaKind, fileName, mimeType, message.date, dialogId, message.id);
+            }
+
+            message.mirrlyDeleted = true;
+            message.mirrlyDeletedAt = deletedAt;
+            message.mirrlyDeletedByMe = deletedByMe;
+
+            byte[] blob = serializeMessage(message);
+            long senderId = resolveSenderId(message, dialogId);
+            String peerTitle = peerTitleCache.get(dialogId);
+            if (peerTitle == null) {
+                peerTitle = resolvePeerTitle(dialogId);
+                peerTitleCache.put(dialogId, peerTitle);
+            }
+            String senderName;
+            if (message.out) {
+                senderName = resolveSenderName(message, senderId, dialogId);
+            } else {
+                senderName = senderNameCache.get(senderId);
+                if (senderName == null) {
+                    senderName = resolveSenderName(message, senderId, dialogId);
+                    senderNameCache.put(senderId, senderName);
+                }
+            }
+
+            ContentValues cv = new ContentValues();
+            cv.put("uid", uid);
+            cv.put("dialog_id", dialogId);
+            cv.put("msg_id", message.id);
+            cv.put("grouped_id", (message.flags & 131072) != 0 ? message.grouped_id : 0L);
+            cv.put("sender_id", senderId);
+            cv.put("peer_title", peerTitle);
+            cv.put("sender_name", senderName);
+            cv.put("msg_text", message.message != null ? message.message : "");
+            cv.put("send_date", message.date);
+            cv.put("deleted_at", deletedAt);
+            cv.put("deleted_by_me", deletedByMe ? 1 : 0);
+            cv.put("is_ephemeral", isEphemeral ? 1 : 0);
+            cv.put("media_kind", mediaKind);
+            cv.put("file_name", fileName);
+            cv.put("mime_type", mimeType);
+            cv.put("media_duration", whd[2]);
+            cv.put("media_size", mediaSize);
+            cv.put("media_w", whd[0]);
+            cv.put("media_h", whd[1]);
+            cv.put("local_media_path", rescuedMedia);
+            cv.put("local_thumb_path", rescuedThumb);
+            cv.put("msg_tl_blob", blob);
+
+            long estBytes = (blob != null ? blob.length : 0L) + (message.message != null ? message.message.length() * 2L : 0L) + 256L;
+            prepared.add(new PreparedCaptureRow(uid, dialogId, message.id, deletedAt, deletedByMe, rescuedMedia, cv, estBytes));
         }
 
-        message.mirrlyDeleted = true;
-        message.mirrlyDeletedAt = deletedAt;
-        message.mirrlyDeletedByMe = deletedByMe;
-
-        byte[] blob = serializeMessage(message);
-        long senderId = resolveSenderId(message, dialogId);
-        String peerTitle = resolvePeerTitle(dialogId);
-        String senderName = resolveSenderName(message, senderId, dialogId);
-        String fileName = resolveFileName(message);
-        String mimeType = resolveMimeType(message);
-        int[] whd = resolveMediaDimsAndDuration(message);
-        long mediaSize = resolveMediaSize(message, rescuedMedia);
-
-        String uid = buildUid(dialogId, message.id);
-        ContentValues cv = new ContentValues();
-        cv.put("uid", uid);
-        cv.put("dialog_id", dialogId);
-        cv.put("msg_id", message.id);
-        cv.put("grouped_id", (message.flags & 131072) != 0 ? message.grouped_id : 0L);
-        cv.put("sender_id", senderId);
-        cv.put("peer_title", peerTitle);
-        cv.put("sender_name", senderName);
-        cv.put("msg_text", message.message != null ? message.message : "");
-        cv.put("send_date", message.date);
-        cv.put("deleted_at", deletedAt);
-        cv.put("deleted_by_me", deletedByMe ? 1 : 0);
-        cv.put("is_ephemeral", isEphemeral ? 1 : 0);
-        cv.put("media_kind", mediaKind);
-        cv.put("file_name", fileName);
-        cv.put("mime_type", mimeType);
-        cv.put("media_duration", whd[2]);
-        cv.put("media_size", mediaSize);
-        cv.put("media_w", whd[0]);
-        cv.put("media_h", whd[1]);
-        cv.put("local_media_path", rescuedMedia);
-        cv.put("local_thumb_path", rescuedThumb);
-        cv.put("msg_tl_blob", blob);
+        if (prepared.isEmpty()) {
+            return 0;
+        }
 
         long saveStartNs = System.nanoTime();
+        long totalEstBytes = 0L;
+        int savedCount = 0;
         synchronized (dbLock) {
             SQLiteDatabase db = getDbLocked(true);
             if (db == null) {
-                return false;
+                return 0;
             }
-            boolean isNew = !deletedIndex.containsKey(uid);
-            db.insertWithOnConflict(TABLE_DELETED, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-            deletedIndex.put(uid, Boolean.TRUE);
-            if (isNew) {
-                totalCount.incrementAndGet();
+            db.beginTransactionNonExclusive();
+            try {
+                for (int i = 0, n = prepared.size(); i < n; i++) {
+                    PreparedCaptureRow row = prepared.get(i);
+                    boolean isNew = !deletedIndex.containsKey(row.uid);
+                    if (isNew && deletedIndex.size() >= MAX_CACHED_KEYS) {
+                        try (Cursor ex = db.rawQuery("SELECT 1 FROM " + TABLE_DELETED + " WHERE uid = ? LIMIT 1", new String[]{row.uid})) {
+                            isNew = !ex.moveToFirst();
+                        }
+                    }
+                    db.insertWithOnConflict(TABLE_DELETED, null, row.cv, SQLiteDatabase.CONFLICT_REPLACE);
+                    deletedIndex.put(row.uid, new DeletedMeta(row.dialogId, row.msgId, row.deletedAt, row.deletedByMe, row.localMediaPath));
+                    if (isNew) {
+                        totalCount.incrementAndGet();
+                        adjustDialogCountLocked(row.dialogId, 1);
+                    }
+                    totalEstBytes += row.estBytes;
+                    savedCount++;
+                }
+                db.setTransactionSuccessful();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            } finally {
+                db.endTransaction();
             }
         }
-        long estBytes = (blob != null ? blob.length : 0L) + (message.message != null ? message.message.length() * 2L : 0L) + 256L;
-        MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_DELETED_MSG, estBytes, System.nanoTime() - saveStartNs);
-        notifyDeletedUpdated();
-        return true;
+        if (savedCount > 0) {
+            MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_DELETED_MSG, totalEstBytes, System.nanoTime() - saveStartNs);
+            notifyDeletedUpdated();
+        }
+        return savedCount;
     }
 
     public static void notifyDeletedUpdated() {
-        AndroidUtilities.runOnUIThread(() ->
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedDidUpdate)
-        );
+        if (NOTIFY_SCHEDULED.compareAndSet(false, true)) {
+            AndroidUtilities.runOnUIThread(NOTIFY_RUNNABLE);
+        }
     }
 
     private static boolean matchesFilterAndQuery(@NonNull DeletedRecord rec, int filter, String normalizedQuery, boolean hasQuery) {
@@ -722,21 +1250,16 @@ public final class MirrlyDeletedStorage {
         if (dialogId == 0) {
             return 0;
         }
-        ensureLoaded();
-        synchronized (dbLock) {
-            SQLiteDatabase db = getDbLocked(false);
-            if (db == null) {
-                return 0;
+        if (!warmedUp) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                warmupAsync();
+                AtomicInteger fast = dialogCounts.get(dialogId);
+                return fast != null ? Math.max(0, fast.get()) : 0;
             }
-            try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM " + TABLE_DELETED + " WHERE dialog_id = ?", new String[]{String.valueOf(dialogId)})) {
-                if (c.moveToFirst()) {
-                    return c.getInt(0);
-                }
-            } catch (Throwable t) {
-                FileLog.e(t);
-            }
+            ensureLoaded();
         }
-        return 0;
+        AtomicInteger counter = dialogCounts.get(dialogId);
+        return counter != null ? Math.max(0, counter.get()) : 0;
     }
 
     @NonNull
@@ -768,13 +1291,21 @@ public final class MirrlyDeletedStorage {
     }
 
     public void deleteRecordByUid(@Nullable String uid) {
+        deleteRecordByUid(uid, true);
+    }
+
+    public void deleteRecordByUid(@Nullable String uid, boolean deleteFilesImmediately) {
         if (TextUtils.isEmpty(uid)) {
             return;
         }
-        deleteRecordsByUids(Collections.singletonList(uid));
+        deleteRecordsByUids(Collections.singletonList(uid), deleteFilesImmediately);
     }
 
     public void deleteRecordsByUids(@Nullable List<String> uids) {
+        deleteRecordsByUids(uids, true);
+    }
+
+    public void deleteRecordsByUids(@Nullable List<String> uids, boolean deleteFilesImmediately) {
         if (uids == null || uids.isEmpty()) {
             return;
         }
@@ -785,23 +1316,27 @@ public final class MirrlyDeletedStorage {
             if (db == null) {
                 return;
             }
-            db.beginTransaction();
+            db.beginTransactionNonExclusive();
             try {
                 for (int i = 0; i < uids.size(); i++) {
                     String uid = uids.get(i);
                     if (TextUtils.isEmpty(uid)) {
                         continue;
                     }
-                    try (Cursor c = db.rawQuery("SELECT local_media_path, local_thumb_path FROM " + TABLE_DELETED + " WHERE uid = ?", new String[]{uid})) {
+                    long rowDialogId = 0L;
+                    try (Cursor c = db.rawQuery("SELECT dialog_id, local_media_path, local_thumb_path FROM " + TABLE_DELETED + " WHERE uid = ?", new String[]{uid})) {
                         if (c.moveToFirst()) {
-                            addPathIfOwned(filesToDelete, c.getString(0));
+                            rowDialogId = c.getLong(0);
                             addPathIfOwned(filesToDelete, c.getString(1));
+                            addPathIfOwned(filesToDelete, c.getString(2));
                         }
                     }
                     int deleted = db.delete(TABLE_DELETED, "uid = ?", new String[]{uid});
-                    deletedIndex.remove(uid);
+                    DeletedMeta removedMeta = deletedIndex.remove(uid);
                     if (deleted > 0) {
                         totalCount.updateAndGet(v -> Math.max(0, v - deleted));
+                        long effectiveDid = rowDialogId != 0 ? rowDialogId : (removedMeta != null ? removedMeta.dialogId : 0L);
+                        adjustDialogCountLocked(effectiveDid, -deleted);
                     }
                 }
                 db.setTransactionSuccessful();
@@ -812,14 +1347,27 @@ public final class MirrlyDeletedStorage {
             }
         }
         if (!filesToDelete.isEmpty()) {
-            Utilities.globalQueue.postRunnable(() -> {
-                for (int i = 0; i < filesToDelete.size(); i++) {
-                    try {
-                        new File(filesToDelete.get(i)).delete();
-                    } catch (Throwable ignore) {
+            Runnable deleteFilesTask = () -> {
+                try {
+                    Set<String> referenced = collectAllReferencedAttachmentPathsAcrossAccounts();
+                    for (int i = 0; i < filesToDelete.size(); i++) {
+                        String path = filesToDelete.get(i);
+                        if (!TextUtils.isEmpty(path) && !referenced.contains(path)) {
+                            try {
+                                new File(path).delete();
+                            } catch (Throwable ignore) {
+                            }
+                        }
                     }
+                } catch (Throwable t) {
+                    FileLog.e(t);
                 }
-            });
+            };
+            if (deleteFilesImmediately) {
+                Utilities.globalQueue.postRunnable(deleteFilesTask);
+            } else {
+                Utilities.globalQueue.postRunnable(deleteFilesTask, 10_000L);
+            }
         }
         notifyDeletedUpdated();
     }
@@ -828,43 +1376,74 @@ public final class MirrlyDeletedStorage {
         if (rec == null || TextUtils.isEmpty(rec.uid)) {
             return;
         }
-        ensureLoaded();
-        ContentValues cv = new ContentValues();
-        cv.put("uid", rec.uid);
-        cv.put("dialog_id", rec.dialogId);
-        cv.put("msg_id", rec.msgId);
-        cv.put("grouped_id", rec.groupedId);
-        cv.put("sender_id", rec.senderId);
-        cv.put("peer_title", rec.peerTitle);
-        cv.put("sender_name", rec.senderName);
-        cv.put("msg_text", rec.text);
-        cv.put("send_date", rec.sendDate);
-        cv.put("deleted_at", rec.deletedAt);
-        cv.put("deleted_by_me", rec.deletedByMe ? 1 : 0);
-        cv.put("is_ephemeral", rec.ephemeral ? 1 : 0);
-        cv.put("media_kind", rec.mediaKind);
-        cv.put("file_name", rec.fileName);
-        cv.put("mime_type", rec.mimeType);
-        cv.put("media_duration", rec.mediaDuration);
-        cv.put("media_size", rec.mediaSize);
-        cv.put("media_w", rec.mediaWidth);
-        cv.put("media_h", rec.mediaHeight);
-        cv.put("local_media_path", rec.localMediaPath);
-        cv.put("local_thumb_path", rec.localThumbPath);
-        cv.put("msg_tl_blob", rec.msgTlBlob);
+        restoreRecords(Collections.singletonList(rec));
+    }
 
+    public void restoreRecords(@Nullable List<DeletedRecord> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        ensureLoaded();
+        int restored = 0;
         synchronized (dbLock) {
             SQLiteDatabase db = getDbLocked(true);
             if (db != null) {
-                boolean isNew = !deletedIndex.containsKey(rec.uid);
-                db.insertWithOnConflict(TABLE_DELETED, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
-                deletedIndex.put(rec.uid, Boolean.TRUE);
-                if (isNew) {
-                    totalCount.incrementAndGet();
+                db.beginTransactionNonExclusive();
+                try {
+                    for (int i = 0, n = records.size(); i < n; i++) {
+                        DeletedRecord rec = records.get(i);
+                        if (rec == null || TextUtils.isEmpty(rec.uid)) {
+                            continue;
+                        }
+                        ContentValues cv = new ContentValues();
+                        cv.put("uid", rec.uid);
+                        cv.put("dialog_id", rec.dialogId);
+                        cv.put("msg_id", rec.msgId);
+                        cv.put("grouped_id", rec.groupedId);
+                        cv.put("sender_id", rec.senderId);
+                        cv.put("peer_title", rec.peerTitle);
+                        cv.put("sender_name", rec.senderName);
+                        cv.put("msg_text", rec.text);
+                        cv.put("send_date", rec.sendDate);
+                        cv.put("deleted_at", rec.deletedAt);
+                        cv.put("deleted_by_me", rec.deletedByMe ? 1 : 0);
+                        cv.put("is_ephemeral", rec.ephemeral ? 1 : 0);
+                        cv.put("media_kind", rec.mediaKind);
+                        cv.put("file_name", rec.fileName);
+                        cv.put("mime_type", rec.mimeType);
+                        cv.put("media_duration", rec.mediaDuration);
+                        cv.put("media_size", rec.mediaSize);
+                        cv.put("media_w", rec.mediaWidth);
+                        cv.put("media_h", rec.mediaHeight);
+                        cv.put("local_media_path", rec.localMediaPath);
+                        cv.put("local_thumb_path", rec.localThumbPath);
+                        cv.put("msg_tl_blob", rec.msgTlBlob);
+
+                        boolean isNew = !deletedIndex.containsKey(rec.uid);
+                        if (isNew && deletedIndex.size() >= MAX_CACHED_KEYS) {
+                            try (Cursor ex = db.rawQuery("SELECT 1 FROM " + TABLE_DELETED + " WHERE uid = ? LIMIT 1", new String[]{rec.uid})) {
+                                isNew = !ex.moveToFirst();
+                            }
+                        }
+                        db.insertWithOnConflict(TABLE_DELETED, null, cv, SQLiteDatabase.CONFLICT_REPLACE);
+                        deletedIndex.put(rec.uid, new DeletedMeta(rec.dialogId, rec.msgId, rec.deletedAt, rec.deletedByMe, rec.localMediaPath));
+                        if (isNew) {
+                            totalCount.incrementAndGet();
+                            adjustDialogCountLocked(rec.dialogId, 1);
+                        }
+                        restored++;
+                    }
+                    db.setTransactionSuccessful();
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                } finally {
+                    db.endTransaction();
                 }
             }
         }
-        notifyDeletedUpdated();
+        if (restored > 0) {
+            notifyDeletedUpdated();
+        }
     }
 
     public void clearAll() {
@@ -872,13 +1451,18 @@ public final class MirrlyDeletedStorage {
         synchronized (dbLock) {
             SQLiteDatabase db = getDbLocked(true);
             if (db != null) {
+                db.beginTransactionNonExclusive();
                 try {
                     db.delete(TABLE_DELETED, null, null);
+                    db.setTransactionSuccessful();
                 } catch (Throwable t) {
                     FileLog.e(t);
+                } finally {
+                    db.endTransaction();
                 }
             }
             deletedIndex.clear();
+            dialogCounts.clear();
             precachedMediaPaths.clear();
             totalCount.set(0);
         }
@@ -897,28 +1481,31 @@ public final class MirrlyDeletedStorage {
             if (db == null) {
                 return;
             }
-            try (Cursor c = db.rawQuery("SELECT uid FROM " + TABLE_DELETED + " WHERE dialog_id = ?", new String[]{String.valueOf(dialogId)})) {
-                while (c.moveToNext()) {
-                    String uid = c.getString(0);
-                    if (!TextUtils.isEmpty(uid)) {
-                        uidsToRemove.add(uid);
+            db.beginTransactionNonExclusive();
+            try {
+                try (Cursor c = db.rawQuery("SELECT uid FROM " + TABLE_DELETED + " WHERE dialog_id = ?", new String[]{String.valueOf(dialogId)})) {
+                    while (c.moveToNext()) {
+                        String uid = c.getString(0);
+                        if (!TextUtils.isEmpty(uid)) {
+                            uidsToRemove.add(uid);
+                        }
                     }
                 }
-            } catch (Throwable t) {
-                FileLog.e(t);
-            }
-            try {
                 int deleted = db.delete(TABLE_DELETED, "dialog_id = ?", new String[]{String.valueOf(dialogId)});
                 for (int i = 0; i < uidsToRemove.size(); i++) {
                     String uid = uidsToRemove.get(i);
                     deletedIndex.remove(uid);
                     precachedMediaPaths.remove(uid);
                 }
+                dialogCounts.remove(dialogId);
                 if (deleted > 0) {
                     totalCount.updateAndGet(v -> Math.max(0, v - deleted));
                 }
+                db.setTransactionSuccessful();
             } catch (Throwable t) {
                 FileLog.e(t);
+            } finally {
+                db.endTransaction();
             }
         }
         cleanupUnusedAttachmentFilesAsync();
@@ -958,6 +1545,9 @@ public final class MirrlyDeletedStorage {
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             MirrlyDeletedChatsStorage.collectReferencedAttachmentPaths(a, set);
             MirrlyDeletedStorage inst = INSTANCES[a];
+            if (inst == null && UserConfig.getInstance(a).isClientActivated()) {
+                inst = getInstance(a);
+            }
             if (inst == null) {
                 continue;
             }
@@ -1000,6 +1590,23 @@ public final class MirrlyDeletedStorage {
         }
     }
 
+    public static boolean isEphemeralOrOnceMessage(@Nullable TLRPC.Message message) {
+        return message != null && isEphemeralOrOnce(message);
+    }
+
+    public static boolean isBurnedMediaPlaceholder(@Nullable TLRPC.Message message) {
+        if (message == null || message.media == null || message.media instanceof TLRPC.TL_messageMediaEmpty) {
+            return true;
+        }
+        if (message.media instanceof TLRPC.TL_messageMediaPhoto) {
+            return message.media.photo == null || message.media.photo instanceof TLRPC.TL_photoEmpty;
+        }
+        if (message.media instanceof TLRPC.TL_messageMediaDocument) {
+            return message.media.document == null || message.media.document instanceof TLRPC.TL_documentEmpty;
+        }
+        return false;
+    }
+
     private static boolean isEphemeralOrOnce(@NonNull TLRPC.Message message) {
         if (message.ttl > 0 || message.destroyTime > 0 || message instanceof TLRPC.TL_message_secret) {
             return true;
@@ -1015,23 +1622,38 @@ public final class MirrlyDeletedStorage {
             return precached;
         }
         File savedDir = getSavedAttachmentsDir();
+        if (!TextUtils.isEmpty(message.mirrlySavedAttachPath)) {
+            File savedFile = new File(message.mirrlySavedAttachPath);
+            if (savedFile.exists() && savedFile.isFile() && savedFile.length() > 0) {
+                return savedFile.getAbsolutePath();
+            }
+        }
+        String prefix = buildPrefix(message, dialogId, msgId);
+        String fallbackExt = resolveFallbackExtension(message);
+        String docName = resolveFileName(message);
+
         if (!TextUtils.isEmpty(message.attachPath)) {
             File attach = new File(message.attachPath);
-            if (attach.exists() && attach.isFile()) {
+            if (attach.exists() && attach.isFile() && attach.length() > 0) {
                 if (attach.getParentFile() != null && attach.getParentFile().equals(savedDir)) {
                     return attach.getAbsolutePath();
                 }
-                String copied = copyOrDecryptToSavedAttachments(attach, null, buildPrefix(message), resolveFallbackExtension(message), resolveFileName(message));
-                if (!TextUtils.isEmpty(copied)) {
-                    return copied;
+                String rescuedAttach = tryRescueCandidateFile(attach, prefix, fallbackExt, docName);
+                if (!TextUtils.isEmpty(rescuedAttach)) {
+                    return rescuedAttach;
+                }
+            } else {
+                File attachEnc = new File(message.attachPath + ".enc");
+                if (attachEnc.exists() && attachEnc.length() > 0) {
+                    String rescuedEnc = tryRescueCandidateFile(attach, prefix, fallbackExt, docName);
+                    if (!TextUtils.isEmpty(rescuedEnc)) {
+                        return rescuedEnc;
+                    }
                 }
             }
         }
 
         FileLoader fileLoader = FileLoader.getInstance(currentAccount);
-        String prefix = buildPrefix(message);
-        String fallbackExt = resolveFallbackExtension(message);
-        String docName = resolveFileName(message);
 
         File cacheCandidate = fileLoader.getPathToMessage(message, true, true);
         String rescued = tryRescueCandidateFile(cacheCandidate, prefix, fallbackExt, docName);
@@ -1048,7 +1670,7 @@ public final class MirrlyDeletedStorage {
         }
 
         TLRPC.Document doc = MessageObject.getDocument(message);
-        if (doc != null) {
+        if (doc != null && !(doc instanceof TLRPC.TL_documentEmpty)) {
             rescued = tryRescueCandidateFile(fileLoader.getPathToAttach(doc, null, true, true), prefix, fallbackExt, docName);
             if (!TextUtils.isEmpty(rescued)) {
                 return rescued;
@@ -1060,7 +1682,7 @@ public final class MirrlyDeletedStorage {
         }
 
         TLRPC.Photo photo = MessageObject.getPhoto(message);
-        if (photo != null && photo.sizes != null && !photo.sizes.isEmpty()) {
+        if (photo != null && !(photo instanceof TLRPC.TL_photoEmpty) && photo.sizes != null && !photo.sizes.isEmpty()) {
             TLRPC.PhotoSize big = FileLoader.getClosestPhotoSizeWithSize(photo.sizes, AndroidUtilities.getPhotoSize(true), false, null, true);
             if (big != null) {
                 rescued = tryRescueCandidateFile(fileLoader.getPathToAttach(big, null, true, true), prefix, "jpg", null);
@@ -1068,6 +1690,20 @@ public final class MirrlyDeletedStorage {
                     return rescued;
                 }
                 rescued = tryRescueCandidateFile(fileLoader.getPathToAttach(big, null, false, true), prefix, "jpg", null);
+                if (!TextUtils.isEmpty(rescued)) {
+                    return rescued;
+                }
+            }
+            for (int i = photo.sizes.size() - 1; i >= 0; i--) {
+                TLRPC.PhotoSize sz = photo.sizes.get(i);
+                if (sz == null || sz == big || sz instanceof TLRPC.TL_photoStrippedSize || sz instanceof TLRPC.TL_photoPathSize) {
+                    continue;
+                }
+                rescued = tryRescueCandidateFile(fileLoader.getPathToAttach(sz, null, true, true), prefix, "jpg", null);
+                if (!TextUtils.isEmpty(rescued)) {
+                    return rescued;
+                }
+                rescued = tryRescueCandidateFile(fileLoader.getPathToAttach(sz, null, false, true), prefix, "jpg", null);
                 if (!TextUtils.isEmpty(rescued)) {
                     return rescued;
                 }
@@ -1087,6 +1723,13 @@ public final class MirrlyDeletedStorage {
                 if (!TextUtils.isEmpty(res)) {
                     return res;
                 }
+                File f2 = FileLoader.getInstance(currentAccount).getPathToAttach(thumb, null, false, true);
+                if (f2 != null && !f2.equals(f)) {
+                    res = tryRescueCandidateFile(f2, "thumb_" + dialogId + "_" + msgId, "jpg", null);
+                    if (!TextUtils.isEmpty(res)) {
+                        return res;
+                    }
+                }
             }
         }
         return "";
@@ -1094,7 +1737,98 @@ public final class MirrlyDeletedStorage {
 
     @NonNull
     public String rescueMessageMediaForArchive(@NonNull TLRPC.Message message, long dialogId, int msgId) {
-        return rescueMessageMediaFile(message, dialogId, msgId);
+        String path = rescueMessageMediaFile(message, dialogId, msgId);
+        if (!TextUtils.isEmpty(path)) {
+            exportSavedAttachmentToPublicDownloadsAsync(
+                    path,
+                    resolveMediaKind(message),
+                    resolveFileName(message),
+                    resolveMimeType(message),
+                    message.date,
+                    dialogId,
+                    msgId
+            );
+        }
+        return path;
+    }
+
+    @Nullable
+    public static File resolveReadableFileForMessage(int account, @Nullable MessageObject msgObj) {
+        if (msgObj == null || msgObj.messageOwner == null) {
+            return null;
+        }
+        TLRPC.Message m = msgObj.messageOwner;
+        if (!TextUtils.isEmpty(m.mirrlySavedAttachPath)) {
+            File f = new File(m.mirrlySavedAttachPath);
+            if (f.exists() && f.isFile() && f.length() > 0) {
+                return f;
+            }
+        }
+        if (!TextUtils.isEmpty(m.attachPath)) {
+            File f = new File(m.attachPath);
+            if (f.exists() && f.isFile() && f.length() > 0) {
+                return f;
+            }
+            File fEnc = new File(m.attachPath + ".enc");
+            if (fEnc.exists() && fEnc.length() > 0) {
+                String dec = rescueOrDecryptToSavedIfNeeded(f, "dl_" + m.dialog_id + "_" + m.id, resolveFallbackExtension(m), resolveFileName(m));
+                if (!TextUtils.isEmpty(dec)) {
+                    File decFile = new File(dec);
+                    if (decFile.exists() && decFile.length() > 0) {
+                        return decFile;
+                    }
+                }
+            }
+        }
+        long did = m.dialog_id != 0 ? m.dialog_id : msgObj.getDialogId();
+        if (did != 0 && m.id != 0) {
+            MirrlyDeletedStorage storage = getInstance(account);
+            String precached = storage.precachedMediaPaths.get(buildUid(did, m.id));
+            if (!TextUtils.isEmpty(precached)) {
+                File pf = new File(precached);
+                if (pf.exists() && pf.length() > 0) {
+                    return pf;
+                }
+            }
+            DeletedMeta meta = storage.deletedIndex.get(buildUid(did, m.id));
+            if (meta != null && !TextUtils.isEmpty(meta.localMediaPath)) {
+                File mf = new File(meta.localMediaPath);
+                if (mf.exists() && mf.length() > 0) {
+                    return mf;
+                }
+            }
+        }
+        File fl = FileLoader.getInstance(account).getPathToMessage(m);
+        if (fl != null) {
+            if (fl.exists() && fl.length() > 0) {
+                return fl;
+            }
+            File flEnc = new File(fl.getAbsolutePath() + ".enc");
+            if (flEnc.exists() && flEnc.length() > 0) {
+                String dec = rescueOrDecryptToSavedIfNeeded(fl, "dl_" + did + "_" + m.id, resolveFallbackExtension(m), resolveFileName(m));
+                if (!TextUtils.isEmpty(dec)) {
+                    File decFile = new File(dec);
+                    if (decFile.exists() && decFile.length() > 0) {
+                        return decFile;
+                    }
+                }
+            }
+            File cacheFallback = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), fl.getName());
+            if (cacheFallback.exists() && cacheFallback.length() > 0) {
+                return cacheFallback;
+            }
+            File cacheFallbackEnc = new File(cacheFallback.getAbsolutePath() + ".enc");
+            if (cacheFallbackEnc.exists() && cacheFallbackEnc.length() > 0) {
+                String dec = rescueOrDecryptToSavedIfNeeded(cacheFallback, "dl_" + did + "_" + m.id, resolveFallbackExtension(m), resolveFileName(m));
+                if (!TextUtils.isEmpty(dec)) {
+                    File decFile = new File(dec);
+                    if (decFile.exists() && decFile.length() > 0) {
+                        return decFile;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     @NonNull
@@ -1128,29 +1862,38 @@ public final class MirrlyDeletedStorage {
     }
 
     @NonNull
-    private String tryRescueCandidateFile(@Nullable File baseFile, String prefix, String fallbackExt, @Nullable String preferredName) {
-        if (baseFile == null || TextUtils.isEmpty(baseFile.getPath())) {
+    public static String rescueOrDecryptToSavedIfNeeded(@Nullable File candidate, @NonNull String prefix, @NonNull String fallbackExt, @Nullable String preferredName) {
+        if (candidate == null || TextUtils.isEmpty(candidate.getPath())) {
             return "";
         }
         try {
-            File encFile = new File(baseFile.getAbsolutePath() + ".enc");
-            File keyFile = new File(FileLoader.getInternalCacheDir(), baseFile.getName() + ".enc.key");
+            File encFile = candidate.getName().endsWith(".enc") ? candidate : new File(candidate.getAbsolutePath() + ".enc");
+            String rawBaseName = candidate.getName().endsWith(".enc")
+                    ? candidate.getName().substring(0, candidate.getName().length() - 4)
+                    : candidate.getName();
+            File keyFile = new File(FileLoader.getInternalCacheDir(), rawBaseName + ".enc.key");
             if (encFile.exists() && encFile.length() > 0 && keyFile.exists()) {
                 String res = copyOrDecryptToSavedAttachments(encFile, keyFile, prefix, fallbackExt, preferredName);
                 if (!TextUtils.isEmpty(res)) {
                     return res;
                 }
             }
-            if (baseFile.exists() && baseFile.isFile() && baseFile.length() > 0) {
-                String res = copyOrDecryptToSavedAttachments(baseFile, null, prefix, fallbackExt, preferredName);
-                if (!TextUtils.isEmpty(res)) {
-                    return res;
+            if (candidate.exists() && candidate.isFile() && candidate.length() > 0 && !candidate.getName().endsWith(".enc")) {
+                File savedDir = getSavedAttachmentsDir();
+                if (candidate.getParentFile() != null && candidate.getParentFile().equals(savedDir)) {
+                    return candidate.getAbsolutePath();
                 }
+                return copyOrDecryptToSavedAttachments(candidate, null, prefix, fallbackExt, preferredName);
             }
         } catch (Throwable t) {
             FileLog.e(t);
         }
         return "";
+    }
+
+    @NonNull
+    private String tryRescueCandidateFile(@Nullable File baseFile, String prefix, String fallbackExt, @Nullable String preferredName) {
+        return rescueOrDecryptToSavedIfNeeded(baseFile, prefix, fallbackExt, preferredName);
     }
 
     @NonNull
@@ -1204,9 +1947,1005 @@ public final class MirrlyDeletedStorage {
     }
 
     @NonNull
-    private static String buildPrefix(@NonNull TLRPC.Message message) {
-        long did = MessageObject.getDialogId(message);
-        return resolveMediaKind(message) + "_" + did + "_" + message.id;
+    private static String buildPrefix(@NonNull TLRPC.Message message, long fallbackDialogId, int fallbackMsgId) {
+        long did = message.dialog_id != 0 ? message.dialog_id : MessageObject.getDialogId(message);
+        if (did == 0) {
+            did = fallbackDialogId;
+        }
+        int mid = message.id != 0 ? message.id : fallbackMsgId;
+        String kind = resolveMediaKind(message);
+        if (TextUtils.isEmpty(kind)) {
+            kind = "media";
+        }
+        return kind + "_" + did + "_" + mid;
+    }
+
+    @NonNull
+    private static String inferMediaKindFromPath(@Nullable String path) {
+        if (TextUtils.isEmpty(path)) {
+            return MEDIA_NONE;
+        }
+        String name = new File(path).getName().toLowerCase(Locale.ROOT);
+        if (name.startsWith("round_")) {
+            return MEDIA_ROUND;
+        }
+        if (name.startsWith("video_")) {
+            return MEDIA_VIDEO;
+        }
+        if (name.startsWith("photo_")) {
+            return MEDIA_PHOTO;
+        }
+        if (name.startsWith("voice_")) {
+            return MEDIA_VOICE;
+        }
+        if (name.startsWith("gif_")) {
+            return MEDIA_GIF;
+        }
+        if (name.startsWith("audio_")) {
+            return MEDIA_AUDIO;
+        }
+        if (name.startsWith("sticker_")) {
+            return MEDIA_STICKER;
+        }
+        if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")) {
+            return MEDIA_PHOTO;
+        }
+        if (name.endsWith(".ogg") || name.endsWith(".opus")) {
+            return MEDIA_VOICE;
+        }
+        if (name.endsWith(".mp4") || name.endsWith(".mov") || name.endsWith(".webm")) {
+            return MEDIA_VIDEO;
+        }
+        return MEDIA_DOCUMENT;
+    }
+
+    /**
+     * Ensures {@code msg.media} holds a playable {@code TL_photo} or {@code TL_document}
+     * (including round videos, disappearing videos, and voice notes whose server payload
+     * became {@code TL_photoEmpty} / {@code TL_documentEmpty} / {@code TL_messageMediaEmpty}).
+     */
+    public static void ensurePlayableMedia(
+            int account,
+            @Nullable TLRPC.Message msg,
+            @Nullable String localMediaPath,
+            @Nullable String localThumbPath,
+            @Nullable String mediaKindHint,
+            @Nullable String mimeHint,
+            @Nullable String fileNameHint,
+            int widthHint,
+            int heightHint,
+            int durationHint,
+            long sizeHint
+    ) {
+        if (msg == null || TextUtils.isEmpty(localMediaPath)) {
+            return;
+        }
+        File mediaFile = new File(localMediaPath);
+        if (!mediaFile.exists() || !mediaFile.isFile() || mediaFile.length() <= 0) {
+            return;
+        }
+        msg.attachPath = localMediaPath;
+        msg.mirrlySavedAttachPath = localMediaPath;
+        msg.ttl = 0;
+        msg.destroyTime = 0;
+        msg.destroyTimeMillis = 0;
+        msg.noforwards = false;
+        if (msg.media != null) {
+            msg.media.ttl_seconds = 0;
+        }
+
+        String kind = !TextUtils.isEmpty(mediaKindHint) ? mediaKindHint : resolveMediaKind(msg);
+        if (TextUtils.isEmpty(kind) || (MEDIA_DOCUMENT.equals(kind) && isBurnedMediaPlaceholder(msg))) {
+            String fromPath = inferMediaKindFromPath(localMediaPath);
+            if (!TextUtils.isEmpty(fromPath)) {
+                kind = fromPath;
+            }
+        }
+
+        if (MEDIA_PHOTO.equals(kind)) {
+            boolean needPhoto = !(msg.media instanceof TLRPC.TL_messageMediaPhoto)
+                    || msg.media.photo == null
+                    || msg.media.photo instanceof TLRPC.TL_photoEmpty
+                    || msg.media.photo.sizes == null
+                    || msg.media.photo.sizes.isEmpty();
+            if (needPhoto) {
+                TLRPC.TL_photo regenerated = SendMessagesHelper.getInstance(account).generatePhotoSizes(localMediaPath, null);
+                if (regenerated != null) {
+                    if (!(msg.media instanceof TLRPC.TL_messageMediaPhoto)) {
+                        TLRPC.TL_messageMediaPhoto mp = new TLRPC.TL_messageMediaPhoto();
+                        mp.flags |= 1;
+                        mp.photo = regenerated;
+                        msg.media = mp;
+                    } else {
+                        msg.media.photo = regenerated;
+                        msg.media.flags |= 1;
+                    }
+                    msg.media.ttl_seconds = 0;
+                    msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+                }
+            }
+            return;
+        }
+
+        if (MEDIA_NONE.equals(kind) || MEDIA_GEO.equals(kind) || MEDIA_CONTACT.equals(kind) || MEDIA_POLL.equals(kind)) {
+            return;
+        }
+
+        boolean needDoc = !(msg.media instanceof TLRPC.TL_messageMediaDocument)
+                || msg.media.document == null
+                || msg.media.document instanceof TLRPC.TL_documentEmpty
+                || msg.media.document.attributes == null
+                || msg.media.document.attributes.isEmpty();
+        if (!needDoc) {
+            msg.media.document.localPath = localMediaPath;
+            return;
+        }
+
+        int w = Math.max(0, widthHint);
+        int h = Math.max(0, heightHint);
+        double durationSec = Math.max(0, durationHint);
+        boolean isVideoLike = MEDIA_VIDEO.equals(kind) || MEDIA_ROUND.equals(kind) || MEDIA_GIF.equals(kind);
+        boolean isAudioLike = MEDIA_VOICE.equals(kind) || MEDIA_AUDIO.equals(kind);
+
+        if ((isVideoLike && (w <= 0 || h <= 0 || durationSec <= 0)) || (isAudioLike && durationSec <= 0)) {
+            MediaMetadataRetriever mmr = null;
+            try {
+                mmr = new MediaMetadataRetriever();
+                mmr.setDataSource(localMediaPath);
+                String durStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (!TextUtils.isEmpty(durStr)) {
+                    durationSec = Math.max(durationSec, Long.parseLong(durStr) / 1000.0);
+                }
+                if (isVideoLike) {
+                    String wStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                    String hStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                    String rotStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                    int vw = !TextUtils.isEmpty(wStr) ? Integer.parseInt(wStr) : 0;
+                    int vh = !TextUtils.isEmpty(hStr) ? Integer.parseInt(hStr) : 0;
+                    int rot = !TextUtils.isEmpty(rotStr) ? Integer.parseInt(rotStr) : 0;
+                    if (rot == 90 || rot == 270) {
+                        int tmp = vw;
+                        vw = vh;
+                        vh = tmp;
+                    }
+                    if (vw > 0 && vh > 0) {
+                        w = vw;
+                        h = vh;
+                    }
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                if (mmr != null) {
+                    try {
+                        mmr.release();
+                    } catch (Throwable ignore) {
+                    }
+                }
+            }
+        }
+
+        TLRPC.TL_document doc = new TLRPC.TL_document();
+        doc.id = 0;
+        doc.access_hash = 0;
+        doc.file_reference = new byte[0];
+        doc.date = msg.date != 0 ? msg.date : (int) (System.currentTimeMillis() / 1000L);
+        doc.size = mediaFile.length() > 0 ? mediaFile.length() : Math.max(0L, sizeHint);
+        doc.localPath = localMediaPath;
+
+        String mime = !TextUtils.isEmpty(mimeHint) ? mimeHint : "";
+        if (TextUtils.isEmpty(mime)) {
+            if (isVideoLike) {
+                mime = "video/mp4";
+            } else if (MEDIA_VOICE.equals(kind)) {
+                mime = "audio/ogg";
+            } else if (MEDIA_AUDIO.equals(kind)) {
+                mime = "audio/mpeg";
+            } else if (MEDIA_STICKER.equals(kind)) {
+                mime = "image/webp";
+            } else {
+                String ext = FileLoader.getFileExtension(mediaFile);
+                if (!TextUtils.isEmpty(ext)) {
+                    String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
+                    if (!TextUtils.isEmpty(mapped)) {
+                        mime = mapped;
+                    }
+                }
+                if (TextUtils.isEmpty(mime)) {
+                    mime = "application/octet-stream";
+                }
+            }
+        }
+        doc.mime_type = mime;
+
+        if (isVideoLike) {
+            TLRPC.TL_documentAttributeVideo attrVideo = new TLRPC.TL_documentAttributeVideo();
+            attrVideo.round_message = MEDIA_ROUND.equals(kind);
+            attrVideo.supports_streaming = true;
+            if (attrVideo.round_message) {
+                int side = w > 0 ? Math.min(w, h > 0 ? h : w) : 384;
+                attrVideo.w = side;
+                attrVideo.h = side;
+            } else {
+                attrVideo.w = w > 0 ? w : 720;
+                attrVideo.h = h > 0 ? h : 1280;
+            }
+            attrVideo.duration = durationSec > 0 ? durationSec : 1.0;
+            doc.attributes.add(attrVideo);
+            if (MEDIA_GIF.equals(kind)) {
+                doc.attributes.add(new TLRPC.TL_documentAttributeAnimated());
+            }
+            try {
+                Bitmap thumbBmp = null;
+                if (!TextUtils.isEmpty(localThumbPath) && new File(localThumbPath).exists()) {
+                    thumbBmp = ImageLoader.loadBitmap(localThumbPath, null, 320, 320, true);
+                }
+                if (thumbBmp == null) {
+                    thumbBmp = SendMessagesHelper.createVideoThumbnail(localMediaPath, MediaStore.Video.Thumbnails.MINI_KIND);
+                }
+                if (thumbBmp != null) {
+                    TLRPC.PhotoSize ps = ImageLoader.scaleAndSaveImage(thumbBmp, 320, 320, 80, false);
+                    if (ps != null) {
+                        doc.thumbs.add(ps);
+                        doc.flags |= 1;
+                    }
+                    thumbBmp.recycle();
+                }
+            } catch (Throwable ignore) {
+            }
+        } else if (isAudioLike) {
+            TLRPC.TL_documentAttributeAudio attrAudio = new TLRPC.TL_documentAttributeAudio();
+            attrAudio.voice = MEDIA_VOICE.equals(kind);
+            attrAudio.duration = durationSec > 0 ? durationSec : 1.0;
+            doc.attributes.add(attrAudio);
+        } else if (MEDIA_STICKER.equals(kind)) {
+            TLRPC.TL_documentAttributeSticker attrSticker = new TLRPC.TL_documentAttributeSticker();
+            attrSticker.alt = "";
+            attrSticker.stickerset = new TLRPC.TL_inputStickerSetEmpty();
+            doc.attributes.add(attrSticker);
+        }
+
+        String displayName = !TextUtils.isEmpty(fileNameHint) ? fileNameHint : mediaFile.getName();
+        if (!TextUtils.isEmpty(displayName)) {
+            TLRPC.TL_documentAttributeFilename attrName = new TLRPC.TL_documentAttributeFilename();
+            attrName.file_name = displayName;
+            doc.attributes.add(attrName);
+        }
+
+        TLRPC.TL_messageMediaDocument mediaDoc = (msg.media instanceof TLRPC.TL_messageMediaDocument)
+                ? (TLRPC.TL_messageMediaDocument) msg.media
+                : new TLRPC.TL_messageMediaDocument();
+        mediaDoc.flags |= 1;
+        mediaDoc.document = doc;
+        mediaDoc.ttl_seconds = 0;
+        if (MEDIA_ROUND.equals(kind) || MEDIA_VIDEO.equals(kind)) {
+            mediaDoc.video = MEDIA_VIDEO.equals(kind);
+            mediaDoc.round = MEDIA_ROUND.equals(kind);
+        } else if (MEDIA_VOICE.equals(kind)) {
+            mediaDoc.voice = true;
+        }
+        msg.media = mediaDoc;
+        msg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+    }
+
+    // =============================================================================================
+    // Public Downloads directory mirroring: Download/MirrlyGram/saved attachments/
+    // =============================================================================================
+
+    public static final String PUBLIC_SAVED_SUBDIR = "MirrlyGram/saved attachments";
+
+    @NonNull
+    private static String buildPublicDisplayName(
+            @NonNull File srcFile,
+            @Nullable String mediaKind,
+            @Nullable String originalFileName,
+            int sendDateSec,
+            long dialogId,
+            int msgId
+    ) {
+        String ext = FileLoader.getFileExtension(srcFile);
+        if (TextUtils.isEmpty(ext) || "dat".equalsIgnoreCase(ext) || "bin".equalsIgnoreCase(ext)) {
+            if (MEDIA_PHOTO.equals(mediaKind)) {
+                ext = "jpg";
+            } else if (MEDIA_VIDEO.equals(mediaKind) || MEDIA_ROUND.equals(mediaKind) || MEDIA_GIF.equals(mediaKind)) {
+                ext = "mp4";
+            } else if (MEDIA_VOICE.equals(mediaKind)) {
+                ext = "ogg";
+            } else if (MEDIA_AUDIO.equals(mediaKind)) {
+                ext = "mp3";
+            } else if (MEDIA_STICKER.equals(mediaKind)) {
+                ext = "webp";
+            } else if (TextUtils.isEmpty(ext)) {
+                ext = "bin";
+            }
+        }
+        String tag = Math.abs(dialogId) + "_" + Math.abs(msgId);
+        if (!TextUtils.isEmpty(originalFileName)) {
+            String clean = originalFileName.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+            if (!TextUtils.isEmpty(clean)) {
+                int dot = clean.lastIndexOf('.');
+                if (dot > 0) {
+                    return clean.substring(0, dot) + "_" + tag + clean.substring(dot);
+                }
+                return clean + "_" + tag + "." + ext;
+            }
+        }
+        String prefix = "FILE";
+        if (MEDIA_PHOTO.equals(mediaKind)) {
+            prefix = "IMG";
+        } else if (MEDIA_ROUND.equals(mediaKind)) {
+            prefix = "ROUND";
+        } else if (MEDIA_VIDEO.equals(mediaKind)) {
+            prefix = "VID";
+        } else if (MEDIA_VOICE.equals(mediaKind)) {
+            prefix = "VOICE";
+        } else if (MEDIA_AUDIO.equals(mediaKind)) {
+            prefix = "AUDIO";
+        } else if (MEDIA_GIF.equals(mediaKind)) {
+            prefix = "GIF";
+        } else if (MEDIA_STICKER.equals(mediaKind)) {
+            prefix = "STICKER";
+        }
+        long ts = sendDateSec > 0 ? sendDateSec * 1000L : srcFile.lastModified();
+        String datePart = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new java.util.Date(ts));
+        return prefix + "_" + datePart + "_" + tag + "." + ext;
+    }
+
+    @NonNull
+    private static String resolveSafeMimeType(@NonNull File file, @Nullable String mimeHint, @Nullable String mediaKind) {
+        if (!TextUtils.isEmpty(mimeHint) && !"application/octet-stream".equalsIgnoreCase(mimeHint)) {
+            return mimeHint;
+        }
+        if (MEDIA_PHOTO.equals(mediaKind)) {
+            return "image/jpeg";
+        }
+        if (MEDIA_VIDEO.equals(mediaKind) || MEDIA_ROUND.equals(mediaKind) || MEDIA_GIF.equals(mediaKind)) {
+            return "video/mp4";
+        }
+        if (MEDIA_VOICE.equals(mediaKind)) {
+            return "audio/ogg";
+        }
+        if (MEDIA_AUDIO.equals(mediaKind)) {
+            return "audio/mpeg";
+        }
+        if (MEDIA_STICKER.equals(mediaKind)) {
+            return "image/webp";
+        }
+        String ext = FileLoader.getFileExtension(file);
+        if (!TextUtils.isEmpty(ext)) {
+            String mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));
+            if (!TextUtils.isEmpty(mapped)) {
+                return mapped;
+            }
+        }
+        return "application/octet-stream";
+    }
+
+    @Nullable
+    public static Uri exportFileToPublicSavedAttachments(
+            @NonNull File sourceFile,
+            @Nullable String preferredDisplayName,
+            @Nullable String mimeType,
+            boolean overwriteOrDeduplicate
+    ) {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null || !sourceFile.exists() || !sourceFile.isFile() || sourceFile.length() <= 0) {
+            return null;
+        }
+        String displayName = !TextUtils.isEmpty(preferredDisplayName)
+                ? preferredDisplayName.replaceAll("[\\\\/:*?\"<>|]", "_").trim()
+                : sourceFile.getName();
+        if (TextUtils.isEmpty(displayName)) {
+            displayName = sourceFile.getName();
+        }
+
+        try {
+            File targetDir = getPublicSavedAttachmentsDir();
+            File dstFile = new File(targetDir, displayName);
+            if (overwriteOrDeduplicate && dstFile.exists() && dstFile.length() > 0) {
+                return Uri.fromFile(dstFile);
+            }
+            if (!overwriteOrDeduplicate && dstFile.exists()) {
+                int dot = displayName.lastIndexOf('.');
+                String stem = dot > 0 ? displayName.substring(0, dot) : displayName;
+                String extPart = dot > 0 ? displayName.substring(dot) : "";
+                for (int n = 1; n <= 50; n++) {
+                    File cand = new File(targetDir, stem + " (" + n + ")" + extPart);
+                    if (!cand.exists()) {
+                        dstFile = cand;
+                        break;
+                    }
+                }
+            }
+
+            boolean directCopied = false;
+            try (InputStream in = new FileInputStream(sourceFile);
+                 FileOutputStream out = new FileOutputStream(dstFile)) {
+                byte[] buf = new byte[65536];
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    out.write(buf, 0, r);
+                }
+                out.flush();
+                directCopied = true;
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+
+            if (directCopied && dstFile.exists() && dstFile.length() > 0) {
+                AndroidUtilities.createEmptyFile(new File(targetDir, ".nomedia"));
+                return Uri.fromFile(dstFile);
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = ctx.getContentResolver();
+                Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                String relPath = Environment.DIRECTORY_DOWNLOADS + "/" + PUBLIC_SAVED_SUBDIR + "/";
+                if (overwriteOrDeduplicate) {
+                    try (Cursor existing = resolver.query(
+                            collection,
+                            new String[]{MediaStore.Downloads._ID, MediaStore.MediaColumns.SIZE},
+                            MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " + MediaStore.MediaColumns.DISPLAY_NAME + " = ?",
+                            new String[]{"%" + PUBLIC_SAVED_SUBDIR + "%", displayName},
+                            null
+                    )) {
+                        if (existing != null && existing.moveToFirst()) {
+                            long id = existing.getLong(0);
+                            long sz = existing.getLong(1);
+                            if (sz > 0) {
+                                return ContentUris.withAppendedId(collection, id);
+                            }
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                }
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+                // Safe non-media MIME type: prevents MediaStore from treating saved attachments as gallery pictures/videos
+                cv.put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream");
+                cv.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                Uri dstUri = resolver.insert(collection, cv);
+                if (dstUri == null) {
+                    return null;
+                }
+                boolean copied = false;
+                try (InputStream in = new FileInputStream(sourceFile);
+                     OutputStream out = resolver.openOutputStream(dstUri)) {
+                    if (out != null) {
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) != -1) {
+                            out.write(buf, 0, r);
+                        }
+                        out.flush();
+                        copied = true;
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+                if (!copied) {
+                    try {
+                        resolver.delete(dstUri, null, null);
+                    } catch (Throwable ignore) {
+                    }
+                    return null;
+                }
+                ContentValues doneCv = new ContentValues();
+                doneCv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(dstUri, doneCv, null, null);
+                try {
+                    AndroidUtilities.createEmptyFile(new File(targetDir, ".nomedia"));
+                } catch (Throwable ignore) {
+                }
+                return dstUri;
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
+        return null;
+    }
+
+    public static void exportSavedAttachmentToPublicDownloadsAsync(
+            @Nullable String localMediaPath,
+            @Nullable String mediaKind,
+            @Nullable String originalFileName,
+            @Nullable String mimeType,
+            int sendDateSec,
+            long dialogId,
+            int msgId
+    ) {
+        if (TextUtils.isEmpty(localMediaPath)) {
+            return;
+        }
+        final String dedupeKey = dialogId + "_" + msgId + "_" + localMediaPath;
+        if (!EXPORTED_PUBLIC_KEYS.add(dedupeKey)) {
+            return;
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            File f = new File(localMediaPath);
+            if (!f.exists() || f.length() <= 0) {
+                EXPORTED_PUBLIC_KEYS.remove(dedupeKey);
+                return;
+            }
+            String pubName = buildPublicDisplayName(f, mediaKind, originalFileName, sendDateSec, dialogId, msgId);
+            Uri uri = exportFileToPublicSavedAttachments(f, pubName, mimeType, true);
+            if (uri == null) {
+                EXPORTED_PUBLIC_KEYS.remove(dedupeKey);
+            }
+        });
+    }
+
+    public static void saveFileToPublicSavedAttachmentsAsync(
+            @Nullable String localMediaPath,
+            @Nullable String mediaKind,
+            @Nullable String preferredName,
+            @Nullable String mimeType,
+            int sendDateSec,
+            long dialogId,
+            int msgId,
+            @Nullable Utilities.Callback<Uri> onSavedUi
+    ) {
+        if (TextUtils.isEmpty(localMediaPath)) {
+            if (onSavedUi != null) {
+                AndroidUtilities.runOnUIThread(() -> onSavedUi.run(null));
+            }
+            return;
+        }
+        new Thread(() -> {
+            File f = new File(localMediaPath);
+            String pubName = buildPublicDisplayName(f, mediaKind, preferredName, sendDateSec, dialogId, msgId);
+            Uri uri = exportFileToPublicSavedAttachments(f, pubName, mimeType, true);
+            if (onSavedUi != null) {
+                AndroidUtilities.runOnUIThread(() -> onSavedUi.run(uri));
+            }
+        }).start();
+    }
+
+    private void syncExistingAttachmentsToPublicDownloadsAsync() {
+        Utilities.globalQueue.postRunnable(() -> {
+            try {
+                List<DeletedRecord> all;
+                synchronized (dbLock) {
+                    SQLiteDatabase db = getDbLocked(false);
+                    if (db == null) {
+                        return;
+                    }
+                    all = new ArrayList<>();
+                    try (Cursor c = db.rawQuery(
+                            "SELECT uid, dialog_id, msg_id, grouped_id, sender_id, peer_title, sender_name, msg_text, send_date, deleted_at, deleted_by_me, is_ephemeral, media_kind, file_name, mime_type, media_duration, media_size, media_w, media_h, local_media_path, local_thumb_path, msg_tl_blob FROM " + TABLE_DELETED + " WHERE local_media_path IS NOT NULL AND local_media_path != '' ORDER BY deleted_at DESC LIMIT 300",
+                            null
+                    )) {
+                        while (c.moveToNext()) {
+                            all.add(readRecordFromCursor(c));
+                        }
+                    }
+                }
+                for (int i = 0; i < all.size(); i++) {
+                    DeletedRecord rec = all.get(i);
+                    if (rec.hasLocalFile()) {
+                        String key = rec.dialogId + "_" + rec.msgId + "_" + rec.localMediaPath;
+                        if (EXPORTED_PUBLIC_KEYS.add(key)) {
+                            File src = new File(rec.localMediaPath);
+                            String pubName = buildPublicDisplayName(src, rec.mediaKind, rec.fileName, rec.sendDate > 0 ? rec.sendDate : rec.deletedAt, rec.dialogId, rec.msgId);
+                            exportFileToPublicSavedAttachments(src, pubName, rec.mimeType, true);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    // =============================================================================================
+    // Reliable Forwarding / Resending for Deleted & Ephemeral Records (Text, Photo, Video, Round, Voice, Docs)
+    // =============================================================================================
+
+    private static void ensureTargetPeerLoaded(int account, long targetDialogId) {
+        MessagesController mc = MessagesController.getInstance(account);
+        MessagesStorage ms = MessagesStorage.getInstance(account);
+        MirrlyDeletedChatsStorage.getInstance(account).hydratePeersIntoMemory();
+        if (DialogObject.isEncryptedDialog(targetDialogId)) {
+            return;
+        }
+        if (DialogObject.isUserDialog(targetDialogId)) {
+            if (targetDialogId == UserConfig.getInstance(account).getClientUserId()) {
+                TLRPC.User self = UserConfig.getInstance(account).getCurrentUser();
+                if (self != null) {
+                    mc.putUser(self, true);
+                }
+                return;
+            }
+            if (mc.getUser(targetDialogId) == null) {
+                TLRPC.User u = ms.getUserSync(targetDialogId);
+                if (u != null) {
+                    mc.putUser(u, true);
+                }
+            }
+        } else if (DialogObject.isChatDialog(targetDialogId)) {
+            long chatId = -targetDialogId;
+            if (mc.getChat(chatId) == null) {
+                TLRPC.Chat c = ms.getChatSync(chatId);
+                if (c != null) {
+                    mc.putChat(c, true);
+                }
+            }
+        }
+    }
+
+    @Nullable
+    public static MessageObject buildTopicReplyTopMessage(int account, long targetDialogId, long topicId) {
+        if (topicId == 0 || !DialogObject.isChatDialog(targetDialogId)) {
+            return null;
+        }
+        TLRPC.Chat chat = MessagesController.getInstance(account).getChat(-targetDialogId);
+        if (chat == null || !chat.forum) {
+            return null;
+        }
+        TLRPC.TL_forumTopic topic = MessagesController.getInstance(account).getTopicsController().findTopic(-targetDialogId, topicId);
+        if (topic != null && topic.topicStartMessage != null) {
+            return new MessageObject(account, topic.topicStartMessage, false, false);
+        }
+        TLRPC.TL_messageService syntheticTop = new TLRPC.TL_messageService();
+        syntheticTop.id = (int) topicId;
+        syntheticTop.dialog_id = targetDialogId;
+        syntheticTop.peer_id = MessagesController.getInstance(account).getPeer(targetDialogId);
+        TLRPC.TL_messageActionTopicCreate action = new TLRPC.TL_messageActionTopicCreate();
+        action.title = topic != null && topic.title != null ? topic.title : "";
+        syntheticTop.action = action;
+        return new MessageObject(account, syntheticTop, false, false);
+    }
+
+    public static void forwardRecordsToDialog(
+            int account,
+            long targetDialogId,
+            long topicId,
+            @NonNull List<DeletedRecord> records,
+            @Nullable CharSequence commentMessage,
+            boolean notify,
+            int scheduleDate
+    ) {
+        if (targetDialogId == 0 || records.isEmpty()) {
+            return;
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            ensureTargetPeerLoaded(account, targetDialogId);
+            AndroidUtilities.runOnUIThread(() -> {
+                MessageObject replyTop = buildTopicReplyTopMessage(account, targetDialogId, topicId);
+                if (!TextUtils.isEmpty(commentMessage)) {
+                    SendMessagesHelper.SendMessageParams commentParams = SendMessagesHelper.SendMessageParams.of(
+                            commentMessage.toString(), targetDialogId, replyTop, replyTop, null, true, null, null, null, notify, scheduleDate, 0, null, false
+                    );
+                    SendMessagesHelper.getInstance(account).sendMessage(commentParams);
+                }
+                for (int i = 0; i < records.size(); i++) {
+                    DeletedRecord rec = records.get(i);
+                    if (rec != null) {
+                        sendDeletedRecordInternalOnUi(account, targetDialogId, replyTop, rec, notify, scheduleDate);
+                    }
+                }
+            });
+        });
+    }
+
+    public static boolean forwardDeletedMessageObject(
+            int account,
+            @Nullable MessageObject msgObj,
+            long targetDialogId,
+            @Nullable MessageObject replyTop,
+            boolean hideCaption,
+            boolean notify,
+            int scheduleDate
+    ) {
+        if (msgObj == null || msgObj.messageOwner == null || targetDialogId == 0) {
+            return false;
+        }
+        TLRPC.Message m = msgObj.messageOwner;
+        String localPath = !TextUtils.isEmpty(m.mirrlySavedAttachPath) && new File(m.mirrlySavedAttachPath).exists()
+                ? m.mirrlySavedAttachPath
+                : (!TextUtils.isEmpty(m.attachPath) && new File(m.attachPath).exists() ? m.attachPath : "");
+        if (TextUtils.isEmpty(localPath)) {
+            File resolved = FileLoader.getInstance(account).getPathToMessage(m);
+            if (resolved != null) {
+                localPath = rescueOrDecryptToSavedIfNeeded(resolved, "fwd_" + m.dialog_id + "_" + m.id, resolveFallbackExtension(m), resolveFileName(m));
+            }
+        }
+        int[] whd = resolveMediaDimsAndDuration(m);
+        DeletedRecord tempRec = new DeletedRecord(
+                "fwd_" + m.dialog_id + "_" + m.id,
+                m.dialog_id,
+                m.id,
+                m.grouped_id,
+                resolveSenderId(m, m.dialog_id),
+                "",
+                "",
+                hideCaption ? "" : (m.message != null ? m.message : ""),
+                m.date,
+                m.mirrlyDeletedAt,
+                m.mirrlyDeletedByMe,
+                isEphemeralOrOnce(m),
+                resolveMediaKind(m),
+                resolveFileName(m),
+                resolveMimeType(m),
+                whd[2],
+                resolveMediaSize(m, localPath),
+                whd[0],
+                whd[1],
+                localPath,
+                "",
+                serializeTlObject(m)
+        );
+        Utilities.globalQueue.postRunnable(() -> {
+            ensureTargetPeerLoaded(account, targetDialogId);
+            AndroidUtilities.runOnUIThread(() -> sendDeletedRecordInternalOnUi(account, targetDialogId, replyTop, tempRec, notify, scheduleDate));
+        });
+        return true;
+    }
+
+    private static void sendDeletedRecordInternalOnUi(
+            int account,
+            long targetDialogId,
+            @Nullable MessageObject replyTop,
+            @NonNull DeletedRecord rec,
+            boolean notify,
+            int scheduleDate
+    ) {
+        AccountInstance accountInstance = AccountInstance.getInstance(account);
+        SendMessagesHelper smh = SendMessagesHelper.getInstance(account);
+        TLRPC.Message decoded = rec.decodeMessage(account);
+        ArrayList<TLRPC.MessageEntity> entities = (decoded != null && decoded.entities != null && !decoded.entities.isEmpty())
+                ? new ArrayList<>(decoded.entities)
+                : null;
+        String text = !TextUtils.isEmpty(rec.text) ? rec.text : (decoded != null && !TextUtils.isEmpty(decoded.message) ? decoded.message : null);
+
+        String localPath = rec.localMediaPath;
+        if ((TextUtils.isEmpty(localPath) || !new File(localPath).exists()) && decoded != null) {
+            localPath = getInstance(account).rescueMessageMediaFile(decoded, rec.dialogId, rec.msgId);
+        }
+        boolean hasFile = !TextUtils.isEmpty(localPath) && new File(localPath).exists() && new File(localPath).length() > 0;
+
+        String kind = !TextUtils.isEmpty(rec.mediaKind) ? rec.mediaKind : (decoded != null ? resolveMediaKind(decoded) : MEDIA_NONE);
+        if (hasFile && (TextUtils.isEmpty(kind) || (MEDIA_DOCUMENT.equals(kind) && decoded != null && isBurnedMediaPlaceholder(decoded)))) {
+            String inferred = inferMediaKindFromPath(localPath);
+            if (!TextUtils.isEmpty(inferred)) {
+                kind = inferred;
+            }
+        }
+
+        if (!hasFile) {
+            if (decoded != null && decoded.media != null) {
+                if (decoded.media instanceof TLRPC.TL_messageMediaPhoto
+                        && decoded.media.photo instanceof TLRPC.TL_photo
+                        && decoded.media.photo.id != 0) {
+                    SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                            (TLRPC.TL_photo) decoded.media.photo, null, targetDialogId, replyTop, replyTop, text, entities, null, null, notify, scheduleDate, 0, 0, decoded, false, false
+                    );
+                    smh.sendMessage(p);
+                    return;
+                }
+                if (decoded.media instanceof TLRPC.TL_messageMediaDocument
+                        && decoded.media.document instanceof TLRPC.TL_document
+                        && decoded.media.document.id != 0) {
+                    SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                            (TLRPC.TL_document) decoded.media.document, null, null, targetDialogId, replyTop, replyTop, text, entities, null, null, notify, scheduleDate, 0, 0, decoded, null, false, false
+                    );
+                    smh.sendMessage(p);
+                    return;
+                }
+                if (decoded.media instanceof TLRPC.TL_messageMediaGeo
+                        || decoded.media instanceof TLRPC.TL_messageMediaVenue) {
+                    SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                            decoded.media, targetDialogId, replyTop, replyTop, null, null, notify, scheduleDate, 0
+                    );
+                    smh.sendMessage(p);
+                    return;
+                }
+                if (decoded.media instanceof TLRPC.TL_messageMediaContact) {
+                    TLRPC.User contactUser = new TLRPC.TL_user();
+                    contactUser.first_name = decoded.media.first_name;
+                    contactUser.last_name = decoded.media.last_name;
+                    contactUser.phone = decoded.media.phone_number;
+                    contactUser.id = decoded.media.user_id;
+                    SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                            contactUser, targetDialogId, replyTop, replyTop, null, null, notify, scheduleDate, 0
+                    );
+                    smh.sendMessage(p);
+                    return;
+                }
+            }
+            if (!TextUtils.isEmpty(text)) {
+                TLRPC.WebPage webPage = (decoded != null && decoded.media instanceof TLRPC.TL_messageMediaWebPage) ? decoded.media.webpage : null;
+                SendMessagesHelper.SendMessageParams params = SendMessagesHelper.SendMessageParams.of(
+                        text, targetDialogId, replyTop, replyTop, webPage, webPage != null, entities, null, null, notify, scheduleDate, 0, null, false
+                );
+                smh.sendMessage(params);
+            }
+            return;
+        }
+
+        final String finalLocalPath = localPath;
+        final String finalThumbPath = (!TextUtils.isEmpty(rec.localThumbPath) && new File(rec.localThumbPath).exists()) ? rec.localThumbPath : null;
+        final String finalKind = kind;
+
+        switch (finalKind) {
+            case MEDIA_PHOTO: {
+                SendMessagesHelper.prepareSendingPhoto(
+                        accountInstance, finalLocalPath, null, null, targetDialogId, replyTop, replyTop, null, null, entities, null, null, 0, null, null, notify, scheduleDate, 0, 0, false, text, null, 0, 0, 0, null
+                );
+                break;
+            }
+            case MEDIA_VIDEO: {
+                SendMessagesHelper.prepareSendingVideo(
+                        accountInstance, finalLocalPath, null, finalThumbPath, null, targetDialogId, replyTop, replyTop, null, null, entities, 0, null, notify, scheduleDate, 0, false, false, text, null, 0, 0, 0, null
+                );
+                break;
+            }
+            case MEDIA_ROUND: {
+                Utilities.globalQueue.postRunnable(() -> {
+                    File src = new File(finalLocalPath);
+                    TLRPC.TL_document roundDoc = new TLRPC.TL_document();
+                    roundDoc.id = 0;
+                    roundDoc.access_hash = 0;
+                    roundDoc.file_reference = new byte[0];
+                    roundDoc.date = AccountInstance.getInstance(account).getConnectionsManager().getCurrentTime();
+                    roundDoc.size = src.length();
+                    roundDoc.mime_type = "video/mp4";
+
+                    int side = rec.mediaWidth > 0 ? rec.mediaWidth : 384;
+                    double dur = rec.mediaDuration > 0 ? rec.mediaDuration : 0;
+                    if (dur <= 0 || rec.mediaWidth <= 0) {
+                        MediaMetadataRetriever mmr = null;
+                        try {
+                            mmr = new MediaMetadataRetriever();
+                            mmr.setDataSource(finalLocalPath);
+                            String ds = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                            if (!TextUtils.isEmpty(ds)) {
+                                dur = Math.max(1.0, Long.parseLong(ds) / 1000.0);
+                            }
+                            String ws = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
+                            if (!TextUtils.isEmpty(ws)) {
+                                int parsedW = Integer.parseInt(ws);
+                                if (parsedW > 0) {
+                                    side = parsedW;
+                                }
+                            }
+                        } catch (Throwable ignore) {
+                        } finally {
+                            if (mmr != null) {
+                                try {
+                                    mmr.release();
+                                } catch (Throwable ignore) {
+                                }
+                            }
+                        }
+                    }
+                    if (dur <= 0) {
+                        dur = 1.0;
+                    }
+                    try {
+                        Bitmap thumb = finalThumbPath != null
+                                ? ImageLoader.loadBitmap(finalThumbPath, null, 320, 320, true)
+                                : SendMessagesHelper.createVideoThumbnail(finalLocalPath, MediaStore.Video.Thumbnails.MINI_KIND);
+                        if (thumb != null) {
+                            TLRPC.PhotoSize ps = ImageLoader.scaleAndSaveImage(thumb, 320, 320, 80, DialogObject.isEncryptedDialog(targetDialogId));
+                            if (ps != null) {
+                                roundDoc.thumbs.add(ps);
+                                roundDoc.flags |= 1;
+                            }
+                            thumb.recycle();
+                        }
+                    } catch (Throwable ignore) {
+                    }
+
+                    TLRPC.TL_documentAttributeVideo attrVideo = DialogObject.isEncryptedDialog(targetDialogId)
+                            ? new TLRPC.TL_documentAttributeVideo_layer159()
+                            : new TLRPC.TL_documentAttributeVideo();
+                    attrVideo.round_message = true;
+                    attrVideo.supports_streaming = true;
+                    attrVideo.w = side;
+                    attrVideo.h = side;
+                    attrVideo.duration = dur;
+                    roundDoc.attributes.add(attrVideo);
+
+                    HashMap<String, String> paramsMap = new HashMap<>();
+                    paramsMap.put("originalPath", finalLocalPath);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                                roundDoc, null, finalLocalPath, targetDialogId, replyTop, replyTop, null, null, null, paramsMap, notify, scheduleDate, 0, 0, null, null, false, false
+                        );
+                        SendMessagesHelper.getInstance(account).sendMessage(p);
+                        if (!TextUtils.isEmpty(text)) {
+                            SendMessagesHelper.SendMessageParams tp = SendMessagesHelper.SendMessageParams.of(
+                                    text, targetDialogId, replyTop, replyTop, null, true, entities, null, null, notify, scheduleDate, 0, null, false
+                            );
+                            SendMessagesHelper.getInstance(account).sendMessage(tp);
+                        }
+                    });
+                });
+                break;
+            }
+            case MEDIA_VOICE: {
+                Utilities.globalQueue.postRunnable(() -> {
+                    File src = new File(finalLocalPath);
+                    TLRPC.TL_document voiceDoc = new TLRPC.TL_document();
+                    voiceDoc.id = 0;
+                    voiceDoc.access_hash = 0;
+                    voiceDoc.file_reference = new byte[0];
+                    voiceDoc.date = AccountInstance.getInstance(account).getConnectionsManager().getCurrentTime();
+                    voiceDoc.size = src.length();
+                    voiceDoc.mime_type = "audio/ogg";
+
+                    double dur = rec.mediaDuration > 0 ? rec.mediaDuration : 0;
+                    byte[] waveform = null;
+                    if (decoded != null) {
+                        TLRPC.Document origDoc = MessageObject.getDocument(decoded);
+                        if (origDoc != null && origDoc.attributes != null) {
+                            for (int i = 0; i < origDoc.attributes.size(); i++) {
+                                TLRPC.DocumentAttribute a = origDoc.attributes.get(i);
+                                if (a instanceof TLRPC.TL_documentAttributeAudio) {
+                                    if (a.duration > 0) {
+                                        dur = a.duration;
+                                    }
+                                    waveform = a.waveform;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (dur <= 0) {
+                        MediaMetadataRetriever mmr = null;
+                        try {
+                            mmr = new MediaMetadataRetriever();
+                            mmr.setDataSource(finalLocalPath);
+                            String ds = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                            if (!TextUtils.isEmpty(ds)) {
+                                dur = Math.max(1.0, Long.parseLong(ds) / 1000.0);
+                            }
+                        } catch (Throwable ignore) {
+                        } finally {
+                            if (mmr != null) {
+                                try {
+                                    mmr.release();
+                                } catch (Throwable ignore) {
+                                }
+                            }
+                        }
+                    }
+                    if (dur <= 0) {
+                        dur = 1.0;
+                    }
+                    TLRPC.TL_documentAttributeAudio attrAudio = new TLRPC.TL_documentAttributeAudio();
+                    attrAudio.voice = true;
+                    attrAudio.duration = dur;
+                    if (waveform != null && waveform.length > 0) {
+                        attrAudio.waveform = waveform;
+                        attrAudio.flags |= 4;
+                    }
+                    voiceDoc.attributes.add(attrAudio);
+
+                    HashMap<String, String> paramsMap = new HashMap<>();
+                    paramsMap.put("originalPath", finalLocalPath);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        SendMessagesHelper.SendMessageParams p = SendMessagesHelper.SendMessageParams.of(
+                                voiceDoc, null, finalLocalPath, targetDialogId, replyTop, replyTop, text, entities, null, paramsMap, notify, scheduleDate, 0, 0, null, null, false, false
+                        );
+                        SendMessagesHelper.getInstance(account).sendMessage(p);
+                    });
+                });
+                break;
+            }
+            default: {
+                ArrayList<String> files = new ArrayList<>(1);
+                files.add(finalLocalPath);
+                String sendMime = !TextUtils.isEmpty(rec.mimeType) ? rec.mimeType : resolveSafeMimeType(new File(finalLocalPath), null, finalKind);
+                SendMessagesHelper.prepareSendingDocuments(
+                        accountInstance, files, files, null, text, entities, sendMime, targetDialogId, replyTop, replyTop, null, null, null, notify, scheduleDate, 0, null, null, 0, false, 0, 0, null
+                );
+                break;
+            }
+        }
     }
 
     @NonNull

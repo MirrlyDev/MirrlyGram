@@ -3,6 +3,7 @@ package org.telegram.utils.glass;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.Trace;
 import android.view.View;
 import android.view.ViewParent;
@@ -13,6 +14,7 @@ import androidx.annotation.Nullable;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.viewpager.widget.ViewPager;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.UserConfig;
@@ -23,6 +25,7 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SectionsScrollView;
 import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.Components.blur3.DownscaleScrollableNoiseSuppressor;
+import org.telegram.utils.glass.source.GlassSource;
 import org.telegram.utils.glass.source.GlassSourceColor;
 import org.telegram.ui.Components.chat.ViewPositionWatcher;
 import org.telegram.utils.glass.positions.GlassPositionsArray;
@@ -108,9 +111,85 @@ public class GlassEngine {
 
 
     private View rootView;
+    private boolean hasCapturedOnce;
+    private long lastCaptureUptimeMs;
+    private int lastCaptureScrollOffsetX;
+    private int lastCaptureScrollOffsetY;
+    private int pendingDeferredFlags;
+    private boolean scrollStateIdlePending;
+    private boolean trailingFlushDue;
+    private boolean trailingFlushPosted;
+    private int activeCaptureSourceMask;
+    private int lastActualCaptureCount;
+    private boolean actualCaptureReportedThisFrame;
+
+    private final Runnable trailingFlushRunnable = () -> {
+        trailingFlushPosted = false;
+        if (!isRootActive()) {
+            pendingDeferredFlags = 0;
+            return;
+        }
+        if (pendingDeferredFlags != 0) {
+            trailingFlushDue = true;
+            rootView.invalidate();
+        }
+    };
+
+    private final RectF tmpWindowViewportRect = new RectF();
+
+    private boolean isRootActive() {
+        if (rootView == null
+                || !rootView.isAttachedToWindow()
+                || rootView.getVisibility() != View.VISIBLE
+                || rootView.getAlpha() <= 0f
+                || rootView.getWidth() <= 0
+                || rootView.getHeight() <= 0
+                || !rootView.isShown()) {
+            return false;
+        }
+        if (viewPositionStates.isEmpty() && externalCapturePosition.isEmpty() && glassInvalidationListener == null) {
+            return false;
+        }
+        final View decor = rootView.getRootView();
+        if (decor instanceof android.view.ViewGroup && decor != rootView && decor.getWidth() > 0 && decor.getHeight() > 0) {
+            if (ViewPositionWatcher.computeRectInParent(rootView, (android.view.ViewGroup) decor, tmpWindowViewportRect)) {
+                if (!tmpWindowViewportRect.intersects(0f, 0f, decor.getWidth(), decor.getHeight())) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void cancelTrailingFlush() {
+        if (trailingFlushPosted && rootView != null) {
+            rootView.removeCallbacks(trailingFlushRunnable);
+        }
+        trailingFlushPosted = false;
+    }
+
+    private void scheduleTrailingFlush(long delayMs) {
+        if (!trailingFlushPosted && rootView != null) {
+            trailingFlushPosted = true;
+            rootView.postDelayed(trailingFlushRunnable, delayMs);
+        }
+    }
+
+    public int getActiveCaptureSourceMask() {
+        return activeCaptureSourceMask;
+    }
+
+    public void reportActualCaptureCount(int count) {
+        actualCaptureReportedThisFrame = true;
+        lastActualCaptureCount += Math.max(0, count);
+    }
 
     public void setRoot(View root) {
         if (rootView != root) {
+            cancelTrailingFlush();
+            pendingDeferredFlags = 0;
+            trailingFlushDue = false;
+            hasCapturedOnce = false;
             if (rootView != null) {
                 ViewOnPostDrawListener.removeListener(rootView, onPostDrawListener);
             }
@@ -138,6 +217,9 @@ public class GlassEngine {
 
             @Override
             public void onPageScrollStateChanged(int state) {
+                if (state == ViewPager.SCROLL_STATE_IDLE) {
+                    scrollStateIdlePending = true;
+                }
                 scrollGenerationId++;
             }
         });
@@ -189,6 +271,9 @@ public class GlassEngine {
         recyclerListView.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    scrollStateIdlePending = true;
+                }
                 scrollGenerationId++;
             }
 
@@ -274,7 +359,11 @@ public class GlassEngine {
     private int onDrawUpdateFlags;
 
     private void onDraw() {
-        checkGlassSettings();
+        if (!isRootActive()) {
+            cancelTrailingFlush();
+            return;
+        }
+        checkGlassSettings(false);
         int flags = 0;
         if (lastGlassSettingsGenerationId != glassSettingsGenerationId) {
             lastGlassSettingsGenerationId = glassSettingsGenerationId;
@@ -324,8 +413,13 @@ public class GlassEngine {
     }
 
     private void onPostDraw() {
+        if (!isRootActive()) {
+            cancelTrailingFlush();
+            return;
+        }
         Trace.beginSection("G.CheckPositions");
         hasInvalidatedDrawables = false;
+        hasUrgentCaptureInvalidation = false;
         final boolean hasInvalidatedPositionsOrVisibility = checkDrawablePositionsIfNeeded();
         Trace.endSection();
 
@@ -336,14 +430,13 @@ public class GlassEngine {
             flags |= FLAG_INVALIDATED_POSITIONS;
         }
 
-
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             for (int a = 0, N = downscaleScrollableNoiseSuppressors.size(); a < N; a++) {
                 final DownscaleScrollableNoiseSuppressor s = downscaleScrollableNoiseSuppressors.get(a);
                 if (s.hasLostDisplayLists) {
                     s.hasLostDisplayLists = false;
                     otherGenerationId++;
+                    hasUrgentCaptureInvalidation = true;
                 }
             }
         }
@@ -363,39 +456,116 @@ public class GlassEngine {
             flags |= FLAG_INVALIDATED_SCROLL;
         }
 
+        if (pendingDeferredFlags != 0) {
+            flags |= pendingDeferredFlags;
+        }
+
         if (flags != 0 || hasInvalidatedDrawables) {
+            final boolean urgent = !hasCapturedOnce
+                    || trailingFlushDue
+                    || scrollStateIdlePending
+                    || hasUrgentCaptureInvalidation
+                    || BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_THEMED)
+                    || BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_LITE_MODE);
+            final long minIntervalMs = urgent ? 0L : GlassPowerController.getCaptureMinIntervalMs();
+            final long nowMs = SystemClock.uptimeMillis();
+            if (minIntervalMs > 0L) {
+                final long elapsedMs = nowMs - lastCaptureUptimeMs;
+                if (elapsedMs < minIntervalMs) {
+                    if (hasInvalidatedDrawables || BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_POSITIONS)) {
+                        for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
+                            final ViewPositionState state = viewPositionStates.get(a);
+                            if (state.visible && state.invalidated) {
+                                state.invalidated = false;
+                                if (state.drawable.shouldHaveDisplayList()) {
+                                    state.drawable.buildDisplayList();
+                                } else {
+                                    state.drawable.invalidateSelf();
+                                    state.view.invalidate();
+                                }
+                            }
+                        }
+                    }
+                    pendingDeferredFlags |= flags;
+                    scheduleTrailingFlush(Math.max(8L, minIntervalMs - elapsedMs + 2L));
+                    return;
+                }
+            }
+
+            cancelTrailingFlush();
+            pendingDeferredFlags = 0;
+            trailingFlushDue = false;
+            scrollStateIdlePending = false;
+            hasCapturedOnce = true;
+            lastCaptureUptimeMs = nowMs;
+
+            final long glassStartNs = System.nanoTime();
+            actualCaptureReportedThisFrame = false;
+            lastActualCaptureCount = 0;
+
             if (flags != 0) {
                 Trace.beginSection("G.Listeners");
                 if (glassInvalidationListener != null) {
                     glassInvalidationListener.onGlassInvalidated(flags);
                 }
                 Trace.endSection();
+                final int minGuardPad = AndroidUtilities.dp(14);
+                for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
+                    final ViewPositionState state = viewPositionStates.get(a);
+                    if (state.visible) {
+                        state.lastCapturedBounds.set(state.captureBoundsRelativeRootWithOutset);
+                        final float extraX = Math.max(0f, minGuardPad - state.drawable.getOutsetX());
+                        final float extraY = Math.max(0f, minGuardPad - state.drawable.getOutsetY());
+                        if (extraX > 0f || extraY > 0f) {
+                            state.lastCapturedBounds.inset(-extraX, -extraY);
+                        }
+                        state.hasCapturedBounds = true;
+                    } else {
+                        state.hasCapturedBounds = false;
+                    }
+                }
             }
 
             final boolean invalidateAll = BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_POSITIONS);
             final boolean invalidateScroll = BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_SCROLL)
                 || BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_SCROLL_EDGES);
+            final boolean scrollOffsetChanged = lastCaptureScrollOffsetX != scrollOffsetX
+                    || lastCaptureScrollOffsetY != scrollOffsetY;
+            lastCaptureScrollOffsetX = scrollOffsetX;
+            lastCaptureScrollOffsetY = scrollOffsetY;
+
+            final boolean skipUnchangedRebuild = actualCaptureReportedThisFrame
+                    && lastActualCaptureCount == 0
+                    && !invalidateAll
+                    && !hasInvalidatedDrawables
+                    && !scrollOffsetChanged
+                    && !BitwiseUtils.hasFlag(flags, FLAG_INVALIDATED_THEMED | FLAG_INVALIDATED_LITE_MODE);
 
             Trace.beginSection("G.UpdateDisplayLists");
-            final long glassStartNs = System.nanoTime();
             int rebuiltGlassCount = 0;
-            for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
-                final ViewPositionState state = viewPositionStates.get(a);
-                if (state.visible && (state.invalidated || invalidateAll || invalidateScroll)) {
-                    state.invalidated = false;
-                    rebuiltGlassCount++;
-                    if (state.drawable.shouldHaveDisplayList()) {
-                        state.drawable.buildDisplayList();
-                    } else {
-                        state.drawable.invalidateSelf();
-                        state.view.invalidate();
+            if (!skipUnchangedRebuild) {
+                for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
+                    final ViewPositionState state = viewPositionStates.get(a);
+                    if (state.visible && (state.invalidated || invalidateAll || invalidateScroll)) {
+                        state.invalidated = false;
+                        rebuiltGlassCount++;
+                        if (state.drawable.shouldHaveDisplayList()) {
+                            state.drawable.buildDisplayList();
+                        } else {
+                            state.drawable.invalidateSelf();
+                            state.view.invalidate();
+                        }
                     }
                 }
             }
-            if (rebuiltGlassCount > 0) {
+            final int actualCaptures = actualCaptureReportedThisFrame
+                    ? lastActualCaptureCount
+                    : ((flags != 0 && rebuiltGlassCount > 0) ? 1 : 0);
+            if (rebuiltGlassCount > 0 || actualCaptures > 0) {
                 final GlassSettings gs = glassSettings;
                 org.telegram.messenger.mirrly.MirrlyPowerTelemetry.recordGlassRebuild(
                         rebuiltGlassCount,
+                        actualCaptures,
                         System.nanoTime() - glassStartNs,
                         gs != null && gs.isLiquidGlassEnabled,
                         gs != null && gs.isLiquidGlassEverywhere
@@ -415,6 +585,7 @@ public class GlassEngine {
 
     /** A glass changed inside its reserved bounds: recorded again, the capture stays. */
     private boolean hasInvalidatedDrawables;
+    private boolean hasUrgentCaptureInvalidation;
 
     private int lastRootWidth, lastRootHeight;
 
@@ -433,10 +604,12 @@ public class GlassEngine {
             lastRootWidth = W;
             lastRootHeight = H;
             hasInvalidatedPositionsOrVisibility = true;
+            hasUrgentCaptureInvalidation = true;
         }
         if (externalCapturePositionInvalidated) {
             externalCapturePositionInvalidated = false;
             hasInvalidatedPositionsOrVisibility = true;
+            hasUrgentCaptureInvalidation = true;
         }
 
         for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
@@ -502,8 +675,10 @@ public class GlassEngine {
                 && view.getScaleX() != 0
                 && view.getScaleY() != 0;
 
-            final boolean hasDisplayList = isViewVisible && state.drawable.hasDisplayList();
-            final boolean visibilityInvalidated = state.visible != isViewVisible || isViewVisible && !hasDisplayList;
+            final boolean missingDisplayList = isViewVisible
+                && state.drawable.shouldHaveDisplayList()
+                && !state.drawable.hasDisplayList();
+            final boolean visibilityInvalidated = state.visible != isViewVisible || missingDisplayList;
             if (visibilityInvalidated) {
                 state.visible = isViewVisible;
                 state.invalidated = true;
@@ -512,11 +687,41 @@ public class GlassEngine {
 
             if (visibilityInvalidated) {
                 captureInvalidated = true;
+                if (isViewVisible) {
+                    hasUrgentCaptureInvalidation = true;
+                } else {
+                    state.hasCapturedBounds = false;
+                }
+            } else if (isViewVisible && (!state.hasCapturedBounds || !state.lastCapturedBounds.contains(state.drawableBoundsRelativeRoot))) {
+                hasUrgentCaptureInvalidation = true;
             }
             if ((isViewVisible || visibilityInvalidated) && captureInvalidated) {
                 hasInvalidatedPositionsOrVisibility = true;
             } else if (isViewVisible && invalidated) {
                 hasInvalidatedDrawables = true;
+            }
+        }
+
+        int nextSourceMask = 0;
+        for (int a = 0, N = viewPositionStates.size(); a < N; a++) {
+            final ViewPositionState state = viewPositionStates.get(a);
+            if (state.visible) {
+                nextSourceMask |= state.drawable.getRequiredCaptureSourceMask();
+            }
+        }
+        if (!externalCapturePosition.isEmpty()) {
+            final GlassSettings gs = glassSettings;
+            if (gs != null && gs.isLiquidGlassEnabled && Build.VERSION.SDK_INT >= 33) {
+                nextSourceMask |= GlassSource.CAPTURE_MASK_GLASS;
+            } else {
+                nextSourceMask |= GlassSource.CAPTURE_MASK_FROSTED;
+            }
+        }
+        if (nextSourceMask != activeCaptureSourceMask) {
+            activeCaptureSourceMask = nextSourceMask;
+            hasInvalidatedPositionsOrVisibility = true;
+            if (nextSourceMask != 0) {
+                hasUrgentCaptureInvalidation = true;
             }
         }
 
@@ -569,6 +774,8 @@ public class GlassEngine {
         private final RectF drawableBoundsRelativeRoot = new RectF();
         private final RectF drawableBoundsRelativeRootWithOutset = new RectF();
         private final RectF captureBoundsRelativeRootWithOutset = new RectF();
+        private final RectF lastCapturedBounds = new RectF();
+        private boolean hasCapturedBounds;
         private boolean invalidated;
         private boolean visible;
 
@@ -615,8 +822,21 @@ public class GlassEngine {
 
     private static GlassSettings glassSettings;
     private static int glassSettingsGenerationId;
+    private static volatile boolean settingsDirty = true;
+    private static volatile long lastSettingsCheckMs = 0L;
 
     private static void checkGlassSettings() {
+        checkGlassSettings(false);
+    }
+
+    private static void checkGlassSettings(boolean force) {
+        final long nowMs = SystemClock.uptimeMillis();
+        if (!force && !settingsDirty && glassSettings != null && (nowMs - lastSettingsCheckMs) < 1000L) {
+            return;
+        }
+        lastSettingsCheckMs = nowMs;
+        settingsDirty = false;
+
         boolean isBlurEnabled = LiteMode.isEnabled(LiteMode.FLAG_CHAT_BLUR);
         if (isBlurEnabled) {
             try {
@@ -638,6 +858,8 @@ public class GlassEngine {
         final float refractScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassRefractScale();
         final int thicknessDp = org.telegram.messenger.mirrly.MirrlyConfig.getGlassThicknessDp();
         final float rimScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassRimScale();
+        final int qualityProfile = GlassPowerController.getEffectiveQualityProfile();
+        final int thermalTier = GlassPowerController.getThermalTier();
 
         final boolean glassSettingsInvalidated = glassSettings == null
             || glassSettings.isBlurEnabled != isBlurEnabled
@@ -648,7 +870,9 @@ public class GlassEngine {
             || Math.abs(glassSettings.saturationScale - saturationScale) > 0.001f
             || Math.abs(glassSettings.refractScale - refractScale) > 0.001f
             || glassSettings.thicknessDp != thicknessDp
-            || Math.abs(glassSettings.rimScale - rimScale) > 0.001f;
+            || Math.abs(glassSettings.rimScale - rimScale) > 0.001f
+            || glassSettings.qualityProfile != qualityProfile
+            || glassSettings.thermalTier != thermalTier;
 
         if (glassSettingsInvalidated) {
             glassSettings = new GlassSettings(
@@ -660,18 +884,21 @@ public class GlassEngine {
                     saturationScale,
                     refractScale,
                     thicknessDp,
-                    rimScale
+                    rimScale,
+                    qualityProfile,
+                    thermalTier
             );
             glassSettingsGenerationId++;
         }
     }
 
     public static void notifyGlassSettingsChanged() {
-        checkGlassSettings();
+        settingsDirty = true;
+        checkGlassSettings(true);
     }
 
     public static GlassSettings getCurrentGlassSettings() {
-        checkGlassSettings();
+        checkGlassSettings(false);
         return glassSettings;
     }
 

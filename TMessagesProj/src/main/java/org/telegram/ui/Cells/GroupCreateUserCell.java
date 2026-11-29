@@ -464,7 +464,9 @@ public class GroupCreateUserCell extends FrameLayout implements Theme.Colorable 
                         ThemeBind.textColor(statusTextView, forceDarkTheme ? Theme.key_voipgroup_lastSeenText : Theme.key_windowBackgroundWhiteGrayText, resourcesProvider);
                         statusTextView.setText(LocaleController.getString(R.string.Bot));
                     } else {
-                        if (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id)) {
+                        boolean isGhostSelf = currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId()
+                                && org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount);
+                        if (!isGhostSelf && (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id))) {
                             statusTextView.setTag(Theme.key_windowBackgroundWhiteBlueText);
                             ThemeBind.textColor(statusTextView, forceDarkTheme ? Theme.key_voipgroup_listeningText : Theme.key_windowBackgroundWhiteBlueText, resourcesProvider);
                             statusTextView.setText(LocaleController.getString(R.string.Online));

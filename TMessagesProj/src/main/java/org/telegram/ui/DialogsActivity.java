@@ -523,6 +523,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private RLottieDrawable themeToggleDrawable;
     private boolean lastThemeToggleDark;
     private ActionBarMenuItem proxyItem;
+    private ActionBarMenuItem ghostItem;
     private ActionBarMenuItem donateItem;
     private ActionBarMenuItem optionsItem;
     private ActionBarMenuItem settingsItem;
@@ -2962,6 +2963,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         observersGroup.addGlobal(NotificationCenter.mirrlyGlassSettingsDidChange);
         observersGroup.addGlobal(NotificationCenter.mirrlyInterfaceSettingsChanged);
         observersGroup.addGlobal(NotificationCenter.mirrlyBottomBarConfigChanged);
+        observersGroup.addGlobal(NotificationCenter.mirrlyBlockedUsersUpdated);
+        observersGroup.addGlobal(NotificationCenter.mirrlyGhostModeChanged);
         observersGroup
             .add(NotificationCenter.messagesDeleted)
             .add(NotificationCenter.onDatabaseMigration)
@@ -3512,6 +3515,24 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     proxyItem = menu.addItemWithWidth(101, R.drawable.mirrly_about_proxy, headerCircleWidth,
                             LocaleController.getString(R.string.MirrlySettingsNetworkTitle));
                     proxyItem.setOnClickListener(v -> presentFragment(new MirrlyNetworkSettingsActivity()));
+                }
+
+                if (MirrlyInterfaceConfig.isShowTopGhostBtn()) {
+                    ghostItem = menu.addItemWithWidth(104, R.drawable.mirrly_settings_ghost, headerCircleWidth,
+                            LocaleController.getString(R.string.MirrlySettingsGhostTitle));
+                    updateGhostItemState();
+                    ghostItem.setOnClickListener(v -> {
+                        int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(currentAccount);
+                        updateGhostItemState();
+                        BulletinFactory.of(this).createSimpleBulletin(
+                                res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
+                                getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
+                        ).show();
+                    });
+                    ghostItem.setOnLongClickListener(v -> {
+                        presentFragment(new MirrlyGhostSettingsActivity());
+                        return true;
+                    });
                 }
 
                 if (MirrlyInterfaceConfig.isShowTopDonateBtn()) {
@@ -5852,10 +5873,25 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         checkUi_searchFieldStyle();
 
         glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
+        glassEngine.setPositionsMerger(new GlassPositionsMerger(dp(64), dp(36)));
 
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onApplyWindowInsets);
         return fragmentView;
+    }
+
+    private void updateGhostItemState() {
+        if (ghostItem == null) {
+            return;
+        }
+        boolean isGhost = org.telegram.messenger.mirrly.MirrlyGhostController.isGhostModeActive(currentAccount);
+        if (isGhost) {
+            int activeColor = Theme.getColor(Theme.key_featuredStickers_addButton, getResourceProvider());
+            ghostItem.setIconColor(activeColor);
+            ghostItem.setContentDescription(LocaleController.getString(R.string.MirrlyGhostHeaderHintActive));
+        } else {
+            ghostItem.setIconColor(getThemedColor(Theme.key_actionBarDefaultIcon));
+            ghostItem.setContentDescription(LocaleController.getString(R.string.MirrlyGhostHeaderHintInactive));
+        }
     }
 
     private void setStoriesOvercroll(ViewPage viewPage, float storiesOverscroll) {
@@ -7546,6 +7582,17 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         return super.onBackPressed(invoked);
     }
 
+    public boolean canUseSystemBack() {
+        return fragmentView != null && rightSlidingDialogContainer != null && dialogStoriesCell != null
+                && !onlySelect && initialDialogsType == DIALOGS_TYPE_DEFAULT && searchString == null && folderId == 0
+                && !tabsAnimationInProgress && !startedTracking
+                && (filterTabsView == null || filterTabsView.getVisibility() != View.VISIBLE || filterTabsView.isFirstTabSelected())
+                && !rightSlidingDialogContainer.hasFragment()
+                && (getLastStoryViewer() == null || !getLastStoryViewer().attachedToParent())
+                && (actionBar == null || !actionBar.isSearchFieldVisible())
+                && onBackPressed(false);
+    }
+
     @Override
     public void onBecomeFullyHidden() {
         if (closeSearchFieldOnHide) {
@@ -8885,22 +8932,47 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         if (!isCommunityCell) {
-            ActionBarMenuSubItem markAsUnreadItem = new ActionBarMenuSubItem(getParentActivity(), !hasFolders, false);
             if (cell.getHasUnread()) {
-                markAsUnreadItem.setTextAndIcon(LocaleController.getString(R.string.MarkAsRead), R.drawable.msg_markread);
-            } else {
-                markAsUnreadItem.setTextAndIcon(LocaleController.getString(R.string.MarkAsUnread), R.drawable.msg_markunread);
-            }
-            markAsUnreadItem.setMinimumWidth(160);
-            markAsUnreadItem.setOnClickListener(e -> {
-                if (cell.getHasUnread()) {
-                    markAsRead(dialogId);
+                if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontReadMessages(currentAccount)) {
+                    ActionBarMenuSubItem readLocallyItem = new ActionBarMenuSubItem(getParentActivity(), !hasFolders, false);
+                    readLocallyItem.setTextAndIcon(LocaleController.getString(R.string.MirrlyGhostReadLocally), R.drawable.msg_markread);
+                    readLocallyItem.setMinimumWidth(160);
+                    readLocallyItem.setOnClickListener(e -> {
+                        org.telegram.messenger.mirrly.MirrlyGhostController.markDialogAsReadLocally(currentAccount, dialogId);
+                        finishPreviewFragment();
+                        BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadLocallyDone)).show();
+                    });
+                    previewMenu[0].addView(readLocallyItem);
+
+                    ActionBarMenuSubItem readOnServerItem = new ActionBarMenuSubItem(getParentActivity(), !hasFolders, false);
+                    readOnServerItem.setTextAndIcon(LocaleController.getString(R.string.MirrlyGhostReadOnServer), R.drawable.ic_ab_done);
+                    readOnServerItem.setMinimumWidth(160);
+                    readOnServerItem.setOnClickListener(e -> {
+                        org.telegram.messenger.mirrly.MirrlyGhostController.sendServerRead(currentAccount, dialogId);
+                        finishPreviewFragment();
+                        BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadOnServerDone)).show();
+                    });
+                    previewMenu[0].addView(readOnServerItem);
                 } else {
-                    markAsUnread(dialogId);
+                    ActionBarMenuSubItem markAsReadItem = new ActionBarMenuSubItem(getParentActivity(), !hasFolders, false);
+                    markAsReadItem.setTextAndIcon(LocaleController.getString(R.string.MarkAsRead), R.drawable.msg_markread);
+                    markAsReadItem.setMinimumWidth(160);
+                    markAsReadItem.setOnClickListener(e -> {
+                        markAsRead(dialogId);
+                        finishPreviewFragment();
+                    });
+                    previewMenu[0].addView(markAsReadItem);
                 }
-                finishPreviewFragment();
-            });
-            previewMenu[0].addView(markAsUnreadItem);
+            } else {
+                ActionBarMenuSubItem markAsUnreadItem = new ActionBarMenuSubItem(getParentActivity(), !hasFolders, false);
+                markAsUnreadItem.setTextAndIcon(LocaleController.getString(R.string.MarkAsUnread), R.drawable.msg_markunread);
+                markAsUnreadItem.setMinimumWidth(160);
+                markAsUnreadItem.setOnClickListener(e -> {
+                    markAsUnread(dialogId);
+                    finishPreviewFragment();
+                });
+                previewMenu[0].addView(markAsUnreadItem);
+            }
         }
 
         final boolean[] hasPinAction = new boolean[1];
@@ -9672,7 +9744,23 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
             } else if (action == read) {
                 if (canReadCount != 0) {
-                    markAsRead(selectedDialog);
+                    if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontReadMessages(currentAccount)) {
+                        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                        builder.setTitle(LocaleController.getString(R.string.MirrlyGhostReadChooseTitle));
+                        builder.setMessage(LocaleController.getString(R.string.MirrlyGhostReadChooseSubtitle));
+                        builder.setPositiveButton(LocaleController.getString(R.string.MirrlyGhostReadLocally), (d, w) -> {
+                            org.telegram.messenger.mirrly.MirrlyGhostController.markDialogAsReadLocally(currentAccount, selectedDialog);
+                            BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadLocallyDone)).show();
+                        });
+                        builder.setNeutralButton(LocaleController.getString(R.string.MirrlyGhostReadOnServer), (d, w) -> {
+                            org.telegram.messenger.mirrly.MirrlyGhostController.sendServerRead(currentAccount, selectedDialog);
+                            BulletinFactory.of(DialogsActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadOnServerDone)).show();
+                        });
+                        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+                        showDialog(builder.create());
+                    } else {
+                        markAsRead(selectedDialog);
+                    }
                 } else {
                     markAsUnread(selectedDialog);
                 }
@@ -10981,6 +11069,34 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             checkUi_itemPasscodeVisibility();
         } else if (id == NotificationCenter.mirrlyGlassSettingsDidChange) {
             applyDialogsHeaderStyle();
+        } else if (id == NotificationCenter.mirrlyGhostModeChanged) {
+            updateGhostItemState();
+        } else if (id == NotificationCenter.mirrlyBlockedUsersUpdated) {
+            int updatedAccount = args != null && args.length > 0 && args[0] instanceof Integer ? (Integer) args[0] : -1;
+            if (updatedAccount == -1 || updatedAccount == currentAccount) {
+                if (viewPages != null) {
+                    for (int a = 0; a < viewPages.length; a++) {
+                        ViewPage page = viewPages[a];
+                        if (page == null) {
+                            continue;
+                        }
+                        if (page.dialogsAdapter != null) {
+                            page.dialogsAdapter.notifyDataSetChanged();
+                        }
+                        if (page.listView != null) {
+                            for (int c = 0, cn = page.listView.getChildCount(); c < cn; c++) {
+                                View child = page.listView.getChildAt(c);
+                                if (child instanceof DialogCell) {
+                                    ((DialogCell) child).update(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (searchViewPager != null && searchViewPager.dialogsSearchAdapter != null) {
+                    searchViewPager.dialogsSearchAdapter.notifyDataSetChanged();
+                }
+            }
         } else if (id == NotificationCenter.mirrlyInterfaceSettingsChanged) {
             if (storiesVisibilityAnimator != null) {
                 storiesVisibilityAnimator.cancel();
@@ -11357,6 +11473,39 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (frozen && frozenDialogsList != null) {
             return frozenDialogsList;
         }
+        return filterHiddenBlockedDialogs(currentAccount, dialogsType, getDialogsArrayUnfiltered(currentAccount, dialogsType, folderId));
+    }
+
+    private ArrayList<TLRPC.Dialog> filterHiddenBlockedDialogs(int currentAccount, int dialogsType, ArrayList<TLRPC.Dialog> source) {
+        if (source == null || source.isEmpty() || dialogsType == DIALOGS_TYPE_BLOCK
+                || !org.telegram.messenger.mirrly.MirrlyConfig.isHideBlockedUsers()
+                || !org.telegram.messenger.mirrly.MirrlyConfig.isHideBlockedDialogs()) {
+            return source;
+        }
+        ArrayList<TLRPC.Dialog> filtered = null;
+        for (int i = 0, n = source.size(); i < n; i++) {
+            TLRPC.Dialog d = source.get(i);
+            boolean hidden = d != null
+                    && !(d instanceof TLRPC.TL_dialogFolder)
+                    && !(d instanceof TLRPC.TL_dialogCommunity)
+                    && !(d instanceof DialogsHeader)
+                    && org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideDialog(currentAccount, d.id);
+            if (hidden) {
+                if (filtered == null) {
+                    filtered = new ArrayList<>(n);
+                    for (int j = 0; j < i; j++) {
+                        filtered.add(source.get(j));
+                    }
+                }
+            } else if (filtered != null) {
+                filtered.add(d);
+            }
+        }
+        return filtered != null ? filtered : source;
+    }
+
+    @NonNull
+    private ArrayList<TLRPC.Dialog> getDialogsArrayUnfiltered(int currentAccount, int dialogsType, int folderId) {
         MessagesController messagesController = AccountInstance.getInstance(currentAccount).getMessagesController();
         if (dialogsType == DIALOGS_TYPE_DEFAULT) {
             return messagesController.getDialogs(folderId);
@@ -13913,6 +14062,21 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                         pendingGap = true;
                     }
                     break;
+                case MirrlyInterfaceConfig.DRAWER_GHOST_TOGGLE: {
+                    boolean isGhost = org.telegram.messenger.mirrly.MirrlyGhostController.isGhostModeActive(currentAccount);
+                    io.add(R.drawable.mirrly_settings_ghost,
+                            getString(isGhost ? R.string.MirrlyGhostDrawerDisable : R.string.MirrlyGhostDrawerEnable),
+                            () -> {
+                                int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(currentAccount);
+                                updateGhostItemState();
+                                BulletinFactory.of(this).createSimpleBulletin(
+                                        res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
+                                        getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
+                                ).show();
+                            });
+                    addedCount++;
+                    break;
+                }
                 case MirrlyInterfaceConfig.DRAWER_ARCHIVE:
                     io.add(R.drawable.msg_archive, buildDrawerArchiveTitle(), () -> {
                         Bundle args = new Bundle();
@@ -14683,6 +14847,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private int lastDialogsAdaptiveScrollSig = Integer.MIN_VALUE;
+
     private void updateDialogsAdaptiveGlassContrast(boolean forceSample) {
         if (actionBar == null || viewPages == null || viewPages.length == 0 || viewPages[0] == null || viewPages[0].listView == null || fragmentView == null) {
             return;
@@ -14700,9 +14866,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
         final long now = android.os.SystemClock.uptimeMillis();
         final long elapsed = now - lastDialogsAdaptiveSampleMs;
-        if (forceSample || elapsed >= 80L) {
+        if (forceSample || elapsed >= 115L) {
             cancelDialogsAdaptiveTick();
             lastDialogsAdaptiveSampleMs = now;
+            final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(targetList);
+            if (!forceSample && scrollSig == lastDialogsAdaptiveScrollSig) {
+                return;
+            }
+            lastDialogsAdaptiveScrollSig = scrollSig;
             if (dialogsBarColors == null) {
                 dialogsBarColors = BlurredBackgroundProviderImpl.simpleActionBar(resourceProvider);
             }
@@ -14724,7 +14895,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
         } else if (!dialogsAdaptiveTickPosted) {
             dialogsAdaptiveTickPosted = true;
-            fragmentView.postDelayed(dialogsAdaptiveTickRunnable, Math.max(16L, 84L - elapsed));
+            fragmentView.postDelayed(dialogsAdaptiveTickRunnable, Math.max(16L, 118L - elapsed));
         }
     }
 
@@ -14913,21 +15084,26 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private boolean lastDialogsBlurNeedFrosted;
+
     private void invalidateBlurCaptures(int flags) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || scrollableViewNoiseSuppressor == null) {
             return;
         }
 
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
         if (BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_POSITIONS)
                 || BitwiseUtils.hasFlag(flags, GlassEngine.FLAG_INVALIDATED_LITE_MODE)
-                || parentGlassPositionInvalidated) {
+                || parentGlassPositionInvalidated
+                || lastDialogsBlurNeedFrosted != needFrosted) {
             parentGlassPositionInvalidated = false;
+            lastDialogsBlurNeedFrosted = needFrosted;
             final boolean isLiquidGlass = GlassEngine.getCurrentGlassSettings().isLiquidGlassEnabled;
-            final int outset = isLiquidGlass ? dp(8) : dp(48);
+            final int outset = (isLiquidGlass && !needFrosted) ? dp(8) : dp(48);
             if (iBlur3FactoryLiquidGlass != null) {
                 iBlur3FactoryLiquidGlass.setOutset(outset);
             }
-            final int additionalList = dp(48);
+            final int additionalList = (isLiquidGlass && !needFrosted) ? dp(14) : dp(48);
             final int mainTabBottom = fragmentView.getMeasuredHeight() - navigationBarHeight - dp(DialogsActivity.MAIN_TABS_MARGIN);
             final int mainTabTop = mainTabBottom - dp(DialogsActivity.MAIN_TABS_HEIGHT);
 
@@ -14978,7 +15154,9 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             iBlur3PositionsMerger.merge(iBlur3PositionsRaw, iBlur3PositionsMerged);
             scrollableViewNoiseSuppressor.setupRenderNodes(iBlur3PositionsMerged);
         }
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
         final boolean updated = scrollableViewNoiseSuppressor.invalidateResultRenderNodes(iBlur3Capture, fragmentView.getMeasuredWidth(), fragmentView.getMeasuredHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
         if (updated && onParentGlassCaptured != null) {
             onParentGlassCaptured.run();
         }

@@ -284,6 +284,9 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
     }
 
     private boolean filter(Object obj) {
+        if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideObject(currentAccount, obj)) {
+            return false;
+        }
         if (dialogsType != DialogsActivity.DIALOGS_TYPE_START_ATTACH_BOT) {
             return true;
         }
@@ -466,7 +469,13 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
                         nextSearchRate = res.next_rate;
                         for (int a = 0; a < res.messages.size(); a++) {
                             TLRPC.Message message = res.messages.get(a);
+                            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, message)) {
+                                continue;
+                            }
                             long did = MessageObject.getDialogId(message);
+                            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideDialog(currentAccount, did)) {
+                                continue;
+                            }
                             int maxId = MessagesController.getInstance(currentAccount).deletedHistory.get(did);
                             if (maxId != 0 && message.id <= maxId) {
                                 continue;
@@ -624,7 +633,13 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
                         nextSearchRate = res.next_rate;
                         for (int a = 0; a < res.messages.size(); a++) {
                             TLRPC.Message message = res.messages.get(a);
+                            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, message)) {
+                                continue;
+                            }
                             long did = MessageObject.getDialogId(message);
+                            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideDialog(currentAccount, did)) {
+                                continue;
+                            }
                             int maxId = MessagesController.getInstance(currentAccount).deletedHistory.get(did);
                             if (maxId != 0 && message.id <= maxId) {
                                 continue;
@@ -1132,7 +1147,7 @@ public class DialogsSearchAdapter extends RecyclerListView.SelectionAdapter {
                 ConnectionsManager.getInstance(currentAccount).cancelRequest(sponsoredReqId, true);
                 sponsoredReqId = 0;
             }
-            if (query == null || query.length() < 4 || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
+            if (query == null || query.length() < 4 || org.telegram.messenger.mirrly.MirrlyConfig.isHideSponsoredMessagesEnabled() || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
                 sponsoredQuery = null;
             } else {
                 final TLRPC.TL_contacts_getSponsoredPeers req = new TLRPC.TL_contacts_getSponsoredPeers();

@@ -136,7 +136,11 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
         // First, remove stuff
         boolean hadThanos = false;
         final boolean supportsThanos = getThanosEffectContainer != null && supportsThanosEffectContainer != null && supportsThanosEffectContainer.run();
-        if (supportsThanos) {
+        final boolean allowBatchThanos = supportsThanos && toBeSnapped.size() <= 8 && mPendingRemovals.size() <= 16;
+        if (!allowBatchThanos) {
+            toBeSnapped.clear();
+        }
+        if (allowBatchThanos) {
             LongSparseArray<ArrayList<RecyclerView.ViewHolder>> groupsToRemoveWithThanos = null;
             for (int i = 0; i < mPendingRemovals.size(); ++i) {
                 RecyclerView.ViewHolder holder = mPendingRemovals.get(i);
@@ -181,7 +185,7 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
             }
         }
         for (RecyclerView.ViewHolder holder : mPendingRemovals) {
-            boolean thanos = toBeSnapped.remove(holder) && supportsThanos;
+            boolean thanos = toBeSnapped.remove(holder) && allowBatchThanos;
             animateRemoveImpl(holder, thanos);
             if (thanos) {
                 hadThanos = true;
@@ -1548,8 +1552,8 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
         }
         final View view = holder.itemView;
         mRemoveAnimations.add(holder);
-        if (thanos && getThanosEffectContainer != null) {
-            ThanosEffect thanosEffect = getThanosEffectContainer.run();
+        ThanosEffect thanosEffect = (thanos && getThanosEffectContainer != null) ? getThanosEffectContainer.run() : null;
+        if (thanosEffect != null) {
             dispatchRemoveStarting(holder);
             thanosEffect.animate(view, () -> {
                 view.setVisibility(View.VISIBLE);
@@ -1587,11 +1591,20 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
     }
 
     private void animateRemoveGroupImpl(final ArrayList<RecyclerView.ViewHolder> holders) {
+        if (holders == null || holders.isEmpty()) {
+            return;
+        }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("animate remove group impl with thanos");
         }
+        ThanosEffect thanosEffect = getThanosEffectContainer != null ? getThanosEffectContainer.run() : null;
+        if (thanosEffect == null) {
+            for (int i = 0; i < holders.size(); ++i) {
+                animateRemoveImpl(holders.get(i), false);
+            }
+            return;
+        }
         mRemoveAnimations.addAll(holders);
-        ThanosEffect thanosEffect = getThanosEffectContainer.run();
         for (int i = 0; i < holders.size(); ++i) {
             dispatchRemoveStarting(holders.get(i));
         }
@@ -1611,7 +1624,7 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
             }
             thanosViews.removeAll(views);
         });
-        thanosViews.add(views.get(0));
+        thanosViews.addAll(views);
         recyclerListView.stopScroll();
     }
 

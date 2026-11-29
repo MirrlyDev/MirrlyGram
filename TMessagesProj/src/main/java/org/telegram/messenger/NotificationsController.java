@@ -166,6 +166,30 @@ public class NotificationsController extends BaseController implements Notificat
 
     private SpoilerEffect mediaSpoilerEffect = new SpoilerEffect();
 
+    private final java.util.Set<String> mirrlyDeletedPushMessageKeys = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private volatile boolean mirrlySilentRefresh = false;
+
+    private static String makeMirrlyPushMsgKey(MessageObject msg) {
+        if (msg == null) {
+            return "";
+        }
+        return msg.getDialogId() + ":" + msg.getId();
+    }
+
+    private String applyMirrlyDeletedPrefixIfNeeded(MessageObject msg, String text, boolean hiddenByPasscode) {
+        if (text == null || msg == null || hiddenByPasscode) {
+            return text;
+        }
+        if (!mirrlyDeletedPushMessageKeys.contains(makeMirrlyPushMsgKey(msg))) {
+            return text;
+        }
+        String prefix = LocaleController.getString(R.string.MirrlyNotifDeletedPrefix);
+        if (TextUtils.isEmpty(prefix) || text.startsWith(prefix)) {
+            return text;
+        }
+        return prefix + " " + text;
+    }
+
     public static final int SETTING_SOUND_ON = 0;
     public static final int SETTING_SOUND_OFF = 1;
 
@@ -591,6 +615,8 @@ public class NotificationsController extends BaseController implements Notificat
         ArrayList<MessageObject> popupArrayRemove = new ArrayList<>(0);
         notificationsQueue.postRunnable(() -> {
             int old_unread_count = total_unread_count;
+            boolean keepDeleted = !isReactions && org.telegram.messenger.mirrly.MirrlyConfig.isKeepDeletedInNotifications();
+            boolean markedDeleted = false;
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
             for (int a = 0; a < deletedMessages.size(); a++) {
                 long key = deletedMessages.keyAt(a);
@@ -608,6 +634,13 @@ public class NotificationsController extends BaseController implements Notificat
                         if (isReactions && !messageObject.isReactionPush) {
                             continue;
                         }
+                        if (keepDeleted && !messageObject.isReactionPush && !messageObject.isStoryPush) {
+                            if (mirrlyDeletedPushMessageKeys.add(makeMirrlyPushMsgKey(messageObject))) {
+                                markedDeleted = true;
+                            }
+                            continue;
+                        }
+                        mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
                         long dialogId = messageObject.getDialogId();
                         Integer currentCount = pushDialogs.get(dialogId);
                         if (currentCount == null) {
@@ -668,6 +701,13 @@ public class NotificationsController extends BaseController implements Notificat
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.notificationsCountUpdated, currentAccount);
                     getNotificationCenter().postNotificationName(NotificationCenter.dialogsUnreadCounterChanged, pushDialogsCount);
                 });
+            } else if (markedDeleted) {
+                mirrlySilentRefresh = true;
+                try {
+                    showOrUpdateNotification(false);
+                } finally {
+                    mirrlySilentRefresh = false;
+                }
             }
             notifyCheck = false;
             if (showBadgeNumber) {
@@ -680,6 +720,8 @@ public class NotificationsController extends BaseController implements Notificat
         ArrayList<MessageObject> popupArrayRemove = new ArrayList<>(0);
         notificationsQueue.postRunnable(() -> {
             int old_unread_count = total_unread_count;
+            boolean keepDeleted = org.telegram.messenger.mirrly.MirrlyConfig.isKeepDeletedInNotifications();
+            boolean markedDeleted = false;
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
 
             for (int a = 0; a < deletedMessages.size(); a++) {
@@ -695,6 +737,13 @@ public class NotificationsController extends BaseController implements Notificat
                 for (int c = 0; c < pushMessages.size(); c++) {
                     MessageObject messageObject = pushMessages.get(c);
                     if (messageObject.getDialogId() == dialogId && messageObject.getId() <= id) {
+                        if (keepDeleted && !messageObject.isReactionPush && !messageObject.isStoryReactionPush && !messageObject.isStoryPush) {
+                            if (mirrlyDeletedPushMessageKeys.add(makeMirrlyPushMsgKey(messageObject))) {
+                                markedDeleted = true;
+                            }
+                            continue;
+                        }
+                        mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
                         SparseArray<MessageObject> sparseArray = pushMessagesDict.get(dialogId);
                         if (sparseArray != null) {
                             sparseArray.remove(messageObject.getId());
@@ -754,6 +803,13 @@ public class NotificationsController extends BaseController implements Notificat
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.notificationsCountUpdated, currentAccount);
                     getNotificationCenter().postNotificationName(NotificationCenter.dialogsUnreadCounterChanged, pushDialogsCount);
                 });
+            } else if (markedDeleted) {
+                mirrlySilentRefresh = true;
+                try {
+                    showOrUpdateNotification(false);
+                } finally {
+                    mirrlySilentRefresh = false;
+                }
             }
             notifyCheck = false;
             if (showBadgeNumber) {
@@ -935,6 +991,7 @@ public class NotificationsController extends BaseController implements Notificat
                                 }
                             }
                             delayedPushMessages.remove(messageObject);
+                            mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
                             pushMessages.remove(a);
                             a--;
                         }
@@ -980,6 +1037,7 @@ public class NotificationsController extends BaseController implements Notificat
                                     pushMessagesDict.remove(did);
                                 }
                             }
+                            mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
                             pushMessages.remove(a);
                             delayedPushMessages.remove(messageObject);
                             popupArrayRemove.add(messageObject);
@@ -1143,6 +1201,13 @@ public class NotificationsController extends BaseController implements Notificat
 
             for (int a = 0; a < messageObjects.size(); a++) {
                 MessageObject messageObject = messageObjects.get(a);
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, messageObject)) {
+                    continue;
+                }
+                if (messageObject != null && messageObject.isStoryPush
+                        && org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHidePeer(currentAccount, messageObject.getDialogId())) {
+                    continue;
+                }
                 if (messageObject.messageOwner != null && (messageObject.isImportedForward() ||
                         messageObject.messageOwner.action instanceof TLRPC.TL_messageActionSetMessagesTTL ||
                         messageObject.messageOwner.silent && (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionContactSignUp || messageObject.messageOwner.action instanceof TLRPC.TL_messageActionUserJoined)) ||
@@ -1525,6 +1590,7 @@ public class NotificationsController extends BaseController implements Notificat
                             pushMessages.remove(a);
                             a--;
                             delayedPushMessages.remove(messageObject);
+                            mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
                             long did;
                             if (messageObject.messageOwner.peer_id.channel_id != 0) {
                                 did = -messageObject.messageOwner.peer_id.channel_id;
@@ -3365,6 +3431,7 @@ public class NotificationsController extends BaseController implements Notificat
             notificationManager.cancel(notificationId);
             pushMessages.clear();
             pushMessagesDict.clear();
+            mirrlyDeletedPushMessageKeys.clear();
             lastWearNotifiedMessageId.clear();
             for (int a = 0; a < wearNotificationsIds.size(); a++) {
                 long did = wearNotificationsIds.keyAt(a);
@@ -3731,10 +3798,14 @@ public class NotificationsController extends BaseController implements Notificat
                 SharedPreferences.Editor editor = preferences.edit();
                 for (Map.Entry<String, ?> entry : values.entrySet()) {
                     String key = entry.getKey();
-                    if (key.startsWith("org.telegram.key")) {
-                        if (!key.endsWith("_s")) {
+                    if (key != null && (key.startsWith("org.telegram.key") || key.startsWith("channels") || key.startsWith("groups")
+                            || key.startsWith("private") || key.startsWith("stories") || key.startsWith("reactions") || key.startsWith("silent"))) {
+                        if (!key.endsWith("_s") && entry.getValue() instanceof String) {
                             String id = (String) entry.getValue();
-                            systemNotificationManager.deleteNotificationChannel(id);
+                            try {
+                                systemNotificationManager.deleteNotificationChannel(id);
+                            } catch (Exception ignore) {
+                            }
                             if (BuildVars.LOGS_ENABLED) {
                                 FileLog.d("delete all channel " + id);
                             }
@@ -3743,6 +3814,64 @@ public class NotificationsController extends BaseController implements Notificat
                     }
                 }
                 editor.commit();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        });
+    }
+
+    public void forceRepairAllNotificationChannels() {
+        if (Build.VERSION.SDK_INT < 26 || systemNotificationManager == null) {
+            return;
+        }
+        notificationsQueue.postRunnable(() -> {
+            try {
+                SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
+                Map<String, ?> allPrefs = preferences.getAll();
+                SharedPreferences.Editor editor = preferences.edit();
+
+                String[] globalKeys = new String[]{
+                        "private", "groups", "channels", "stories", "reactions", "silent",
+                        "private_ia", "groups_ia", "channels_ia", "stories_ia", "reactions_ia"
+                };
+                for (String gk : globalKeys) {
+                    deleteChannelKeysAndPrefix(preferences, allPrefs, editor, gk, gk + "_", gk.endsWith("_ia") ? null : gk + "_ia");
+                }
+
+                for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {
+                    String key = entry.getKey();
+                    if (key != null && (key.startsWith("org.telegram.key") || key.contains("channel_"))) {
+                        if (!key.endsWith("_s") && entry.getValue() instanceof String) {
+                            String chId = (String) entry.getValue();
+                            try {
+                                systemNotificationManager.deleteNotificationChannel(chId);
+                            } catch (Exception ignore) {
+                            }
+                        }
+                        editor.remove(key);
+                    }
+                }
+
+                editor.putInt("priority_messages", 1);
+                editor.putInt("priority_group", 1);
+                editor.putInt("priority_channel", 1);
+                editor.putInt("priority_stories", 1);
+                editor.putInt("priority_react", 1);
+                editor.putBoolean("EnableInAppPopup", true);
+                editor.putBoolean("EnableInAppSounds", true);
+
+                String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI.getPath();
+                editor.putString("GlobalSound", LocaleController.getString(R.string.SoundDefault));
+                editor.putString("GlobalSoundPath", defaultPath);
+
+                editor.commit();
+
+                checkOtherNotificationsChannel();
+                ensureGroupsCreated();
+
+                AndroidUtilities.runOnUIThread(() -> {
+                    getNotificationCenter().postNotificationName(NotificationCenter.notificationsSettingsUpdated);
+                });
             } catch (Exception e) {
                 FileLog.e(e);
             }
@@ -3986,8 +4115,8 @@ public class NotificationsController extends BaseController implements Notificat
         boolean secretChat = !isDefault && DialogObject.isEncryptedDialog(dialogId);
         boolean shouldOverwrite = !isInApp && overwriteKey != null && preferences.getBoolean(overwriteKey, false);
 
-        int nosoundPatch = 2; // when changing code here about no-sound issues, make sure to increment this value
-        String soundHash = Utilities.MD5(sound == null ? "NoSound" + nosoundPatch : sound.toString());
+        int nosoundPatch = 3; // when changing code here about no-sound issues, make sure to increment this value
+        String soundHash = Utilities.MD5((sound == null ? "NoSound" : sound.toString()) + "_v" + nosoundPatch);
         if (soundHash != null && soundHash.length() > 5) {
             soundHash = soundHash.substring(0, 5);
         }
@@ -4459,9 +4588,10 @@ public class NotificationsController extends BaseController implements Notificat
             int silent = 2;
             String lastMessage = null;
             boolean hasNewMessages = false;
+            boolean hiddenByPasscodeSummary = AndroidUtilities.needShowPasscode() || SharedConfig.isWaitingForPasscodeEnter;
             if (pushMessages.size() <= 1 || !allowSummary) {
                 boolean[] text = new boolean[1];
-                String message = lastMessage = getStringForMessage(lastMessageObject, false, text, null);
+                String message = getStringForMessage(lastMessageObject, false, text, null);
                 silent = isSilentMessage(lastMessageObject) ? 1 : 0;
                 if (message == null) {
                     return;
@@ -4477,6 +4607,7 @@ public class NotificationsController extends BaseController implements Notificat
                         }
                     }
                 }
+                message = lastMessage = applyMirrlyDeletedPrefixIfNeeded(lastMessageObject, message, hiddenByPasscodeSummary);
                 mBuilder.setContentText(message);
                 if (!allowSummary) {
                     detailText = message;
@@ -4511,13 +4642,18 @@ public class NotificationsController extends BaseController implements Notificat
                             }
                         }
                     }
+                    message = applyMirrlyDeletedPrefixIfNeeded(messageObject, message, hiddenByPasscodeSummary);
                     inboxStyle.addLine(message);
                 }
                 inboxStyle.setSummaryText(detailText);
                 mBuilder.setStyle(inboxStyle);
             }
 
-            if (!notifyAboutLast || !value || MediaController.getInstance().isRecordingAudio() || silent == 1) {
+            if (!notifyAboutLast || !value || MediaController.getInstance().isRecordingAudio() || silent == 1 || mirrlySilentRefresh) {
+                notifyDisabled = true;
+            }
+            if (!notifyDisabled && ApplicationLoader.mainInterfacePaused && ApplicationLoader.isScreenOn
+                    && org.telegram.messenger.mirrly.MirrlyConfig.isQuietNotificationsWhenScreenOn()) {
                 notifyDisabled = true;
             }
 
@@ -4840,6 +4976,17 @@ public class NotificationsController extends BaseController implements Notificat
                 }
             }
 
+            int channelTargetImportance = NotificationManager.IMPORTANCE_HIGH;
+            if (importance == 0) {
+                channelTargetImportance = NotificationManager.IMPORTANCE_DEFAULT;
+            } else if (importance == 1 || importance == 2) {
+                channelTargetImportance = NotificationManager.IMPORTANCE_HIGH;
+            } else if (importance == 4) {
+                channelTargetImportance = NotificationManager.IMPORTANCE_MIN;
+            } else if (importance == 5) {
+                channelTargetImportance = NotificationManager.IMPORTANCE_LOW;
+            }
+
             if (silent != 1 && !notifyDisabled) {
                 if (!isInApp || preferences.getBoolean("EnableInAppPreview", true) && lastMessage != null) {
                     if (lastMessage.length() > 100) {
@@ -4920,7 +5067,8 @@ public class NotificationsController extends BaseController implements Notificat
                 }
             }
 
-            if (!hasCallback && Build.VERSION.SDK_INT < 24 && SharedConfig.passcodeHash.length() == 0 && hasMessagesToReply()) {
+            if (!hasCallback && Build.VERSION.SDK_INT < 24 && SharedConfig.passcodeHash.length() == 0 && hasMessagesToReply()
+                    && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionReplyEnabled()) {
                 Intent replyIntent = new Intent(ApplicationLoader.applicationContext, PopupReplyReceiver.class);
                 replyIntent.putExtra("currentAccount", currentAccount);
                 if (Build.VERSION.SDK_INT <= 19) {
@@ -4929,7 +5077,7 @@ public class NotificationsController extends BaseController implements Notificat
                     mBuilder.addAction(R.drawable.ic_ab_reply, LocaleController.getString(R.string.Reply), PendingIntent.getBroadcast(ApplicationLoader.applicationContext, 2, replyIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
                 }
             }
-            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, chatName, vibrationPattern, ledColor, sound, configImportance, isDefault, isInApp, notifyDisabled, chatType);
+            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, chatName, vibrationPattern, ledColor, sound, channelTargetImportance, isDefault, isInApp, notifyDisabled, chatType);
             scheduleNotificationRepeat();
         } catch (Exception e) {
             FileLog.e(e);
@@ -5082,6 +5230,10 @@ public class NotificationsController extends BaseController implements Notificat
         boolean useSummaryNotification = Build.VERSION.SDK_INT <= Build.VERSION_CODES.O_MR1 || sortedDialogs.size() > (storyPushMessages.isEmpty() ? 1 : 2);
         if (useSummaryNotification && Build.VERSION.SDK_INT >= 26) {
             checkOtherNotificationsChannel();
+        }
+        if (useSummaryNotification) {
+            notificationBuilder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN);
+            mainNotification = notificationBuilder.build();
         }
 
         long selfUserId = getUserConfig().getClientUserId();
@@ -5444,6 +5596,7 @@ public class NotificationsController extends BaseController implements Notificat
                         continue;
                     }
                     String message = getShortStringForMessage(messageObject, senderName, preview);
+                    message = applyMirrlyDeletedPrefixIfNeeded(messageObject, message, waitingForPasscode);
                     if (dialogId == UserObject.OAUTH) {
                         senderName[0] = LocaleController.getString(R.string.BotAuthNotificationTitle);
                     } else if (dialogId == UserObject.VERIFY && messageObject.getForwardedFromId() != null) {
@@ -5710,7 +5863,7 @@ public class NotificationsController extends BaseController implements Notificat
             PendingIntent contentIntent = PendingIntent.getActivity(ApplicationLoader.applicationContext, 0, intent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
 
             NotificationCompat.WearableExtender wearableExtender = new NotificationCompat.WearableExtender();
-            if (wearReplyAction != null) {
+            if (wearReplyAction != null && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionReplyEnabled()) {
                 wearableExtender.addAction(wearReplyAction);
             }
             Intent msgHeardIntent = new Intent(ApplicationLoader.applicationContext, AutoMessageHeardReceiver.class);
@@ -5724,6 +5877,29 @@ public class NotificationsController extends BaseController implements Notificat
                     .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
                     .setShowsUserInterface(false)
                     .build();
+
+            NotificationCompat.Action mute1hAction = null;
+            if (!waitingForPasscode && !SharedConfig.isWaitingForPasscodeEnter && !dialogKey.story && selfUserId != dialogId
+                    && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)
+                    && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionMute1hEnabled()) {
+                Intent muteIntent = new Intent(ApplicationLoader.applicationContext, org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.class);
+                muteIntent.setAction(org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.ACTION_MUTE_1H);
+                muteIntent.setPackage(ApplicationLoader.applicationContext.getPackageName());
+                muteIntent.putExtra("dialog_id", dialogId);
+                muteIntent.putExtra("topic_id", topicId);
+                muteIntent.putExtra("currentAccount", currentAccount);
+                PendingIntent mutePendingIntent = PendingIntent.getBroadcast(
+                        ApplicationLoader.applicationContext,
+                        internalId,
+                        muteIntent,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                );
+                mute1hAction = new NotificationCompat.Action.Builder(
+                        R.drawable.msg_mute_1h,
+                        LocaleController.getString(R.string.MirrlyNotifActionMute1h),
+                        mutePendingIntent
+                ).setShowsUserInterface(false).build();
+            }
 
             String dismissalID;
             if (!DialogObject.isEncryptedDialog(dialogId)) {
@@ -5756,6 +5932,8 @@ public class NotificationsController extends BaseController implements Notificat
                 date = ((long) messageObjects.get(0).messageOwner.date) * 1000;
             }
 
+            final boolean isTargetActiveAlert = (dialogId == lastDialogId && topicId == lastTopicId && !isSilent);
+
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ApplicationLoader.applicationContext)
                     .setContentTitle(name)
                     .setSmallIcon(R.drawable.notification)
@@ -5770,7 +5948,8 @@ public class NotificationsController extends BaseController implements Notificat
                     .setContentIntent(contentIntent)
                     .extend(wearableExtender)
                     .setSortKey(String.valueOf(Long.MAX_VALUE - date))
-                    .setOnlyAlertOnce(isSilent || dialogId != lastDialogId || topicId != lastTopicId)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setOnlyAlertOnce(isSilent || !isTargetActiveAlert)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE);
 
             try {
@@ -5791,7 +5970,7 @@ public class NotificationsController extends BaseController implements Notificat
 
             if (useSummaryNotification) {
                 builder.setGroup(notificationGroup);
-                builder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY);
+                builder.setGroupAlertBehavior(isTargetActiveAlert ? NotificationCompat.GROUP_ALERT_CHILDREN : NotificationCompat.GROUP_ALERT_SUMMARY);
             }
 
             TL_keyboard.KeyboardInlineButton copybutton = null;
@@ -5822,11 +6001,16 @@ public class NotificationsController extends BaseController implements Notificat
                 builder.addAction(copyAction);
             }
             if (dialogKey.dialogId != UserObject.VERIFY && dialogKey.dialogId != UserObject.OAUTH) {
-                if (wearReplyAction != null) {
+                if (wearReplyAction != null && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionReplyEnabled()) {
                     builder.addAction(wearReplyAction);
                 }
                 if (!waitingForPasscode && !dialogKey.story && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)) {
-                    builder.addAction(readAction);
+                    if (org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionMarkReadEnabled()) {
+                        builder.addAction(readAction);
+                    }
+                    if (mute1hAction != null) {
+                        builder.addAction(mute1hAction);
+                    }
                 }
             }
             if (sortedDialogs.size() == 1 && !TextUtils.isEmpty(summary) && !dialogKey.story) {
@@ -5866,7 +6050,7 @@ public class NotificationsController extends BaseController implements Notificat
             }
 
             if (Build.VERSION.SDK_INT >= 26) {
-                setNotificationChannel(mainNotification, builder, useSummaryNotification);
+                setNotificationChannel(mainNotification, builder, useSummaryNotification && !isTargetActiveAlert);
             }
             FileLog.d("showExtraNotifications: holders.add " + dialogId);
             holders.add(new NotificationHolder(internalId, dialogId, dialogKey.story, topicId, name, user, chat, builder));

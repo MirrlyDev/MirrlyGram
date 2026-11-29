@@ -945,6 +945,9 @@ public class LocationController extends BaseController implements NotificationCe
             return;
         }
         lastReadLocationTime.put(dialogId, currentDate);
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockReadMessageContents(currentAccount, dialogId)) {
+            return;
+        }
         TLObject request;
         if (DialogObject.isChatDialog(dialogId) && ChatObject.isChannel(-dialogId, currentAccount)) {
             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();

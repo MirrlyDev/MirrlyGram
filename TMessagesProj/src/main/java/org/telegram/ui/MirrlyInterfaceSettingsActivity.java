@@ -15,6 +15,7 @@ import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -102,8 +103,11 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     private static final int ID_HOME_HIDE_FAB_STORIES = 106;
     private static final int ID_HOME_HIDE_FAB_NEW_CHAT = 107;
     private static final int ID_HOME_TOP_PROXY = 108;
+    private static final int ID_HOME_TOP_GHOST = 1081;
     private static final int ID_HOME_TOP_DONATE = 109;
     private static final int ID_HOME_TOP_MORE = 110;
+    private static final int ID_HOME_SHOW_REG_DATE = 111;
+    private static final int ID_HOME_PREDICTIVE_BACK = 112;
 
     private static final int ID_BAR_PREVIEW = 200;
     private static final int ID_BAR_DYNAMIC_STATUS = 201;
@@ -630,6 +634,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         boolean hideArchive = MirrlyInterfaceConfig.isHideArchiveFromChats();
         boolean showThemeBtn = MirrlyInterfaceConfig.isShowTopThemeToggle();
         boolean showProxyBtn = MirrlyInterfaceConfig.isShowTopProxyBtn();
+        boolean showGhostBtn = MirrlyInterfaceConfig.isShowTopGhostBtn();
         boolean showDonateBtn = MirrlyInterfaceConfig.isShowTopDonateBtn();
         boolean showMoreBtn = MirrlyInterfaceConfig.isShowTopMoreBtn();
         boolean showSettingsCircle = MirrlyInterfaceConfig.shouldShowTopSettingsCircle(showCallsTab);
@@ -682,6 +687,12 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 showProxyBtn
         ));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HOME_TOP_GHOST,
+                R.drawable.mirrly_settings_ghost,
+                LocaleController.getString(R.string.MirrlyInterfaceTopGhostBtn),
+                showGhostBtn
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HOME_TOP_DONATE,
                 R.drawable.mirrly_about_support,
                 LocaleController.getString(R.string.MirrlyInterfaceTopDonateBtn),
@@ -693,6 +704,20 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 LocaleController.getString(R.string.MirrlyInterfaceTopMoreBtn),
                 showMoreBtn
         ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HOME_SHOW_REG_DATE,
+                R.drawable.msg_calendar2,
+                LocaleController.getString(R.string.MirrlyInterfaceShowRegDate),
+                MirrlyInterfaceConfig.isShowRegistrationDate()
+        ));
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                    ID_HOME_PREDICTIVE_BACK,
+                    R.drawable.msg_arrow_back,
+                    LocaleController.getString(R.string.MirrlyPredictiveBack),
+                    MirrlyInterfaceConfig.getPredictiveBackIntensity() > 0
+            ));
+        }
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HOME_HIDE_FAB_STORIES,
                 R.drawable.outline_fab_story_24,
@@ -944,6 +969,15 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 AndroidUtilities.vibrateCursor(view);
                 break;
             }
+            case ID_HOME_TOP_GHOST: {
+                boolean next = !MirrlyInterfaceConfig.isShowTopGhostBtn();
+                MirrlyInterfaceConfig.setShowTopGhostBtn(next);
+                if (view instanceof MirrlyUiKit.IconSwitchCell) {
+                    ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+                }
+                AndroidUtilities.vibrateCursor(view);
+                break;
+            }
             case ID_HOME_TOP_DONATE: {
                 boolean next = !MirrlyInterfaceConfig.isShowTopDonateBtn();
                 MirrlyInterfaceConfig.setShowTopDonateBtn(next);
@@ -958,6 +992,25 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 MirrlyInterfaceConfig.setShowTopMoreBtn(next);
                 if (view instanceof MirrlyUiKit.IconSwitchCell) {
                     ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+                }
+                AndroidUtilities.vibrateCursor(view);
+                break;
+            }
+            case ID_HOME_SHOW_REG_DATE: {
+                boolean next = !MirrlyInterfaceConfig.isShowRegistrationDate();
+                MirrlyInterfaceConfig.setShowRegistrationDate(next);
+                if (view instanceof MirrlyUiKit.IconSwitchCell) {
+                    ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+                }
+                AndroidUtilities.vibrateCursor(view);
+                break;
+            }
+            case ID_HOME_PREDICTIVE_BACK: {
+                float current = MirrlyInterfaceConfig.getPredictiveBackIntensity();
+                float next = current > 0 ? 0f : 1.0f;
+                MirrlyInterfaceConfig.setPredictiveBackIntensity(next);
+                if (view instanceof MirrlyUiKit.IconSwitchCell) {
+                    ((MirrlyUiKit.IconSwitchCell) view).setChecked(next > 0);
                 }
                 AndroidUtilities.vibrateCursor(view);
                 break;

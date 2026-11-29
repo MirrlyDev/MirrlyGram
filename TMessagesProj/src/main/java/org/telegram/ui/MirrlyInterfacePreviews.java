@@ -254,6 +254,8 @@ public final class MirrlyInterfacePreviews {
         switch (id) {
             case MirrlyInterfaceConfig.DRAWER_THEME_TOGGLE:
                 return R.drawable.msg_theme;
+            case MirrlyInterfaceConfig.DRAWER_GHOST_TOGGLE:
+                return R.drawable.mirrly_settings_ghost;
             case MirrlyInterfaceConfig.DRAWER_ARCHIVE:
                 return R.drawable.msg_archive;
             case MirrlyInterfaceConfig.DRAWER_PROFILE:
@@ -295,6 +297,8 @@ public final class MirrlyInterfacePreviews {
         switch (id) {
             case MirrlyInterfaceConfig.DRAWER_THEME_TOGGLE:
                 return LocaleController.getString(R.string.MirrlyDrawerItemThemeToggle);
+            case MirrlyInterfaceConfig.DRAWER_GHOST_TOGGLE:
+                return LocaleController.getString(R.string.MirrlySettingsGhostTitle);
             case MirrlyInterfaceConfig.DRAWER_ARCHIVE:
                 return LocaleController.getString(R.string.MirrlyDrawerItemArchive);
             case MirrlyInterfaceConfig.DRAWER_PROFILE:
@@ -362,6 +366,8 @@ public final class MirrlyInterfacePreviews {
                 return R.drawable.msg_stats;
             case MirrlyInterfaceConfig.MSG_SAVE_TO_NOTES:
                 return R.drawable.outline_saved_24;
+            case MirrlyInterfaceConfig.MSG_READ_UNTIL:
+                return R.drawable.msg_markread;
             case MirrlyInterfaceConfig.MSG_REPORT:
                 return R.drawable.msg_report;
             case MirrlyInterfaceConfig.MSG_DELETE:
@@ -405,6 +411,8 @@ public final class MirrlyInterfacePreviews {
                 return LocaleController.getString(R.string.MirrlyMsgMenuItemStats);
             case MirrlyInterfaceConfig.MSG_SAVE_TO_NOTES:
                 return LocaleController.getString(R.string.MirrlyMsgMenuItemSaveToNotes);
+            case MirrlyInterfaceConfig.MSG_READ_UNTIL:
+                return LocaleController.getString(R.string.MirrlyMsgMenuItemReadUntil);
             case MirrlyInterfaceConfig.MSG_REPORT:
                 return LocaleController.getString(R.string.MirrlyMsgMenuItemReport);
             case MirrlyInterfaceConfig.MSG_DELETE:

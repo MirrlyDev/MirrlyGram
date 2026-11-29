@@ -215,12 +215,16 @@ public class UserCell2 extends FrameLayout implements Theme.Colorable {
                 }
             }
             if (currentUser != null && !continueUpdate && (mask & MessagesController.UPDATE_MASK_STATUS) != 0) {
-                int newStatus = 0;
-                if (currentUser.status != null) {
-                    newStatus = currentUser.status.expires;
-                }
-                if (newStatus != lastStatus) {
+                if (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId()) {
                     continueUpdate = true;
+                } else {
+                    int newStatus = 0;
+                    if (currentUser.status != null) {
+                        newStatus = currentUser.status.expires;
+                    }
+                    if (newStatus != lastStatus) {
+                        continueUpdate = true;
+                    }
                 }
             }
             if (!continueUpdate && currentName == null && lastName != null && (mask & MessagesController.UPDATE_MASK_NAME) != 0) {
@@ -281,7 +285,9 @@ public class UserCell2 extends FrameLayout implements Theme.Colorable {
                     statusTextView.setText(LocaleController.getString(R.string.BotStatusCantRead));
                 }
             } else {
-                if (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id)) {
+                boolean isGhostSelf = currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId()
+                        && org.telegram.messenger.mirrly.MirrlyGhostConfig.isDontSendOnline(currentAccount);
+                if (!isGhostSelf && (currentUser.id == UserConfig.getInstance(currentAccount).getClientUserId() || currentUser.status != null && currentUser.status.expires > ConnectionsManager.getInstance(currentAccount).getCurrentTime() || MessagesController.getInstance(currentAccount).onlinePrivacy.containsKey(currentUser.id))) {
                     statusTextView.setTextColor(statusOnlineColor);
                     statusTextView.setText(LocaleController.getString(R.string.Online));
                 } else {

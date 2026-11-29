@@ -211,6 +211,7 @@ public class ApplicationLoader extends Application {
         }
         applicationInited = true;
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
+        org.telegram.messenger.mirrly.MirrlyEngineController.prestartEarlyForBoot();
 
         try {
             LocaleController.getInstance(); //TODO improve
@@ -253,6 +254,9 @@ public class ApplicationLoader extends Application {
 
         LiteMode.registerBatteryReceiver();
         org.telegram.messenger.mirrly.MirrlyPowerTelemetry.init(applicationContext);
+        org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.init(applicationContext);
+        org.telegram.messenger.mirrly.voip.VoipProxyController.prewarmAsync(applicationContext);
+        org.telegram.messenger.mirrly.voip.MiniAppsProxyController.init(applicationContext);
 
         try {
             PowerManager pm = (PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
@@ -303,6 +307,24 @@ public class ApplicationLoader extends Application {
         super();
     }
 
+    private static boolean isAnalyzerProcess() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            String processName = Application.getProcessName();
+            if (processName != null && processName.endsWith(":analyzer")) {
+                return true;
+            }
+        }
+        try (java.io.InputStream input = new java.io.FileInputStream("/proc/self/cmdline")) {
+            byte[] buffer = new byte[256];
+            int length = input.read(buffer);
+            int end = 0;
+            while (end < Math.max(0, length) && buffer[end] != 0) end++;
+            return new String(buffer, 0, end, java.nio.charset.StandardCharsets.UTF_8).endsWith(":analyzer");
+        } catch (Exception ignore) {
+            return false;
+        }
+    }
+
     @Override
     public void onCreate() {
         applicationLoaderInstance = this;
@@ -314,8 +336,8 @@ public class ApplicationLoader extends Application {
 
         super.onCreate();
 
-        // The widget engine's isolated process has no files, network or accounts: none of the client starts there.
-        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
+        // The widget engine and plugin analyzer run in separate processes without the full client runtime.
+        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess() || isAnalyzerProcess()) {
             return;
         }
 
@@ -354,13 +376,14 @@ public class ApplicationLoader extends Application {
 
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
         org.telegram.messenger.mirrly.MirrlyEngineController.ensureDefaultProxyPreconfigured();
-        SharedConfig.loadProxyList();
 
         try {
             ConnectionsManager.native_setJava(false);
         } catch (UnsatisfiedLinkError error) {
             throw new RuntimeException("can't load native libraries " +  Build.CPU_ABI + " lookup folder " + NativeLoader.getAbiFolder());
         }
+        com.exteragram.messenger.plugins.PluginsController.initHookRuntime();
+        com.exteragram.messenger.plugins.PluginsController.applyArtOpts();
         new ForegroundDetector(this) {
             @Override
             public void onActivityStarted(Activity activity) {
@@ -370,7 +393,13 @@ public class ApplicationLoader extends Application {
                     ensureCurrentNetworkGet(true);
                     org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenWake();
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(true);
-                    AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        ApplicationLoader.startPushService();
+                        org.telegram.messenger.voip.VoIPService voip = org.telegram.messenger.voip.VoIPService.getSharedInstance();
+                        if (voip != null) {
+                            voip.updateCurrentForegroundType();
+                        }
+                    });
                 }
             }
 
@@ -379,11 +408,45 @@ public class ApplicationLoader extends Application {
                 super.onActivityStopped(activity);
                 if (isBackground()) {
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(false);
+                    org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.onAppEnteredBackground(applicationContext);
+                    if (!isScreenOn) {
+                        org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenSleep();
+                    }
                 }
             }
         };
         if (BuildConfig.DEBUG_VERSION) {
             new ANRDetector(FileLog::dumpANR);
+        }
+
+        if (BuildVars.DEBUG_VERSION || com.exteragram.messenger.ExteraConfig.INSTANCE.getPluginsEngine()) {
+            Thread.UncaughtExceptionHandler oldDefaultUncaughtExceptionHandler = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+                String stackTrace = android.util.Log.getStackTraceString(e);
+                try {
+                    if (com.exteragram.messenger.ExteraConfig.INSTANCE.getPluginsEngine()) {
+                        android.content.SharedPreferences.Editor editor = com.exteragram.messenger.plugins.PluginsController.getInstance().getPreferences().edit();
+                        editor.putBoolean("had_crash", true).apply();
+
+                        String pluginId = null;
+                        for (String id : com.exteragram.messenger.plugins.PluginsController.getInstance().getPlugins().keySet()) {
+                            if (stackTrace.contains(id)) {
+                                pluginId = id;
+                                break;
+                            }
+                        }
+                        if (pluginId != null) {
+                            editor.putString("crashed_plugin_id", pluginId).apply();
+                            FileLog.e("Plugin crash detected for plugin: " + pluginId);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (oldDefaultUncaughtExceptionHandler != null) {
+                        oldDefaultUncaughtExceptionHandler.uncaughtException(t, e);
+                    }
+                }
+            });
         }
 
         if (BuildVars.LOGS_ENABLED) {
@@ -410,31 +473,7 @@ public class ApplicationLoader extends Application {
         if (applicationContext == null) {
             return;
         }
-        SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
-        boolean enabled = preferences.getBoolean("pushService", true);
-        Intent intent = new Intent(applicationContext, NotificationsService.class);
-        if (enabled) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    applicationContext.startForegroundService(intent);
-                } else {
-                    applicationContext.startService(intent);
-                }
-            } catch (Throwable t) {
-                FileLog.e(t);
-                try {
-                    applicationContext.startService(intent);
-                } catch (Throwable ignore) {
-
-                }
-            }
-        } else {
-            try {
-                applicationContext.stopService(intent);
-            } catch (Throwable ignore) {
-
-            }
-        }
+        org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.syncPushServiceState(applicationContext);
     }
 
     @Override

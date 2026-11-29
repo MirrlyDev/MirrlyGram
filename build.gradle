@@ -12,6 +12,7 @@ ext {
 
 buildscript {
     repositories {
+        maven { url = uri("$rootDir/Tools/maven") }
         mavenCentral()
         google()
         maven { url 'https://developer.huawei.com/repo/' }
@@ -21,7 +22,10 @@ buildscript {
         classpath 'com.google.gms:google-services:4.5.0'
         classpath 'com.huawei.agconnect:agcp:1.9.1.301'
         classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.8'
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.20"
+        classpath "org.jetbrains.kotlin:kotlin-serialization:2.3.20"
+        classpath "com.chaquo.python:gradle:17.0.2"
+        classpath "com.google.devtools.ksp:symbol-processing-gradle-plugin:2.3.14"
     }
 }
 repositories {
@@ -65,7 +69,7 @@ subprojects {
             def releaseDir = rootProject.layout.projectDirectory.dir("release")
             android.applicationVariants.all { variant ->
                 if (variant.assembleProvider != null) {
-                    def archTag = rootProject.ext.mirrlySingleAbi ?: (variant.flavorName == "afat" || !variant.flavorName ? "universal" : variant.flavorName)
+                    def archTag = rootProject.ext.mirrlySingleAbi ?: (variant.flavorName == "afat" || variant.flavorName == "fullAfat" || !variant.flavorName ? "universal" : variant.flavorName)
                     def moduleTag = ""
                     if (project.name == "TMessagesProj_AppStandalone" && variant.buildType.name != "standalone") {
                         moduleTag = "-standalone"

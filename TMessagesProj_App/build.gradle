@@ -2,6 +2,7 @@ apply plugin: 'com.android.application'
 apply plugin: 'org.telegram.build-app-plugin'
 
 repositories {
+    maven { url = uri("$rootDir/Tools/maven") }
     mavenCentral()
     google()
 }
@@ -25,7 +26,16 @@ android {
     compileSdkVersion 36
     buildToolsVersion '36.0.0'
 
+    flavorDimensions "appType", "minApi"
+
+    productFlavors {
+        full {
+            dimension "appType"
+        }
+    }
+
     defaultConfig.applicationId = APP_PACKAGE
+    defaultConfig.missingDimensionStrategy 'appType', 'full'
 
 
     lintOptions {
@@ -35,8 +45,8 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
 
         coreLibraryDesugaringEnabled true
     }
@@ -100,6 +110,7 @@ android {
     packagingOptions {
         jniLibs {
             useLegacyPackaging = true
+            pickFirsts += ['**/libc++_shared.so', '**/libshadowhook.so']
         }
     }
 
@@ -112,7 +123,7 @@ android {
             minifyEnabled false
             shrinkResources false
             multiDexEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro', '../TMessagesProj/proguard-rules-full.pro'
             ndk.debugSymbolLevel = rootProject.ext.mirrlyNativeDebugSymbolLevel
         }
 
@@ -124,7 +135,7 @@ android {
             minifyEnabled true
             shrinkResources true
             multiDexEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro', '../TMessagesProj/proguard-rules-full.pro'
             ndk.debugSymbolLevel = rootProject.ext.mirrlyNativeDebugSymbolLevel
         }
 
@@ -135,7 +146,7 @@ android {
             minifyEnabled true
             shrinkResources true
             multiDexEnabled true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), '../TMessagesProj/proguard-rules.pro', '../TMessagesProj/proguard-rules-full.pro'
             ndk.debugSymbolLevel = rootProject.ext.mirrlyNativeDebugSymbolLevel
         }
     }
@@ -152,10 +163,9 @@ android {
         manifest.srcFile '../TMessagesProj/config/release/AndroidManifest.xml'
     }
 
-    flavorDimensions "minApi"
-
     productFlavors {
         bundleAfat {
+            dimension "minApi"
             ndk {
                 abiFilters "armeabi-v7a", "arm64-v8a"
             }
@@ -165,6 +175,7 @@ android {
             buildConfigField "boolean", "BUNDLE", "true"
         }
         afat {
+            dimension "minApi"
             ndk {
                 abiFilters.addAll(rootProject.ext.mirrlyAfatAbis)
             }
@@ -189,7 +200,8 @@ android {
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
             outputFileName = "app.apk"
-            output.versionCodeOverride = defaultConfig.versionCode * 10 + variant.productFlavors.get(0).abiVersionCode
+            def abiCode = variant.productFlavors.find { it.hasProperty('abiVersionCode') }?.abiVersionCode ?: 9
+            output.versionCodeOverride = defaultConfig.versionCode * 10 + abiCode
         }
     }
 
@@ -201,7 +213,7 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 23
+        minSdkVersion 24
         targetSdkVersion 36
         versionName APP_VERSION_NAME
         ndkVersion "27.2.12479018"

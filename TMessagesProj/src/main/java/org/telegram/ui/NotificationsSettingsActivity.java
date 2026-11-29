@@ -148,6 +148,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
     private int pinnedMessageRow;
     private int otherSection2Row;
     private int otherSectionRow;
+    private int mirrlyNotificationsRow;
     private int badgeNumberSection;
     @Keep
     private int badgeNumberShowRow;
@@ -221,6 +222,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
         otherSection2Row = rowCount++;
 
         otherSectionRow = rowCount++;
+        mirrlyNotificationsRow = rowCount++;
         notificationsServiceRow = rowCount++;
         notificationsServiceConnectionRow = rowCount++;
         batteryOptimizationRow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? rowCount++ : -1;
@@ -774,6 +776,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                         }
                     }
                 }
+            } else if (position == mirrlyNotificationsRow) {
+                presentFragment(new MirrlyNotificationsSettingsActivity());
+                return;
             } else if (position == notificationsServiceRow) {
                 SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
                 enabled = preferences.getBoolean("pushService", true);
@@ -1165,6 +1170,8 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                     settingsCell.setMultilineDetail(true);
                     if (position == resetNotificationsRow) {
                         settingsCell.setTextAndValue(getString("ResetAllNotifications", R.string.ResetAllNotifications), getString("UndoAllCustom", R.string.UndoAllCustom), false);
+                    } else if (position == mirrlyNotificationsRow) {
+                        settingsCell.setTextAndValue(getString(R.string.MirrlySettingsNotificationsTitle), getString(R.string.MirrlySettingsNotificationsSub), true);
                     } else if (position == systemNotificationsDisabledRow) {
                         String value = isSystemNotificationsEnabled()
                                 ? getString(R.string.MirrlyBatteryUnrestrictedEnabled)
@@ -1338,7 +1345,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                     position == badgeNumberShowRow || position == inappPriorityRow || position == inchatSoundRow ||
                     position == androidAutoAlertRow || position == accountsAllRow) {
                 return 1;
-            } else if (position == resetNotificationsRow || position == systemNotificationsDisabledRow) {
+            } else if (position == resetNotificationsRow || position == systemNotificationsDisabledRow || position == mirrlyNotificationsRow) {
                 return 2;
             } else if (position == privateRow || position == groupRow || position == channelsRow || position == storiesRow || position == reactionsRow) {
                 return 3;

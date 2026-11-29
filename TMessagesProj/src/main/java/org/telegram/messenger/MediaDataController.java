@@ -1337,6 +1337,49 @@ public class MediaDataController extends BaseController {
         return "null";
     }
 
+    public void setPlaceholderImageByIndex(BackupImageView imageView, String setName, int index, String filter) {
+        setPlaceholderImageByIndex(imageView, setName, index, filter, null);
+    }
+
+    public void setPlaceholderImageByIndex(BackupImageView imageView, String setName, int index, String filter, org.telegram.ui.ActionBar.Theme.ResourcesProvider resourcesProvider) {
+        TLRPC.InputStickerSet inputStickerSet = new TLRPC.TL_inputStickerSetShortName();
+        inputStickerSet.short_name = setName;
+        String tag = "sticker_" + setName + "_" + index;
+        imageView.setTag(tag);
+        imageView.setImageDrawable(null);
+        imageView.setColorFilter(null);
+        MediaDataController.getInstance(currentAccount).getStickerSet(inputStickerSet, 0, false, set -> {
+            if (!tag.equals(imageView.getTag())) {
+                return;
+            }
+            if (set == null || set.documents == null || set.documents.isEmpty()) {
+                imageView.setImageDrawable(null);
+                return;
+            }
+            TLRPC.Document document;
+            if (index >= 0 && index < set.documents.size()) {
+                document = set.documents.get(index);
+            } else {
+                imageView.setImageDrawable(null);
+                return;
+            }
+            if (document != null) {
+                android.graphics.drawable.Drawable thumbDrawable = DocumentObject.getSvgThumb(document, org.telegram.ui.ActionBar.Theme.key_windowBackgroundWhiteGrayIcon, 0.2f, 1f, null);
+                imageView.setColorFilter(MessageObject.isTextColorEmoji(document) ? org.telegram.ui.ActionBar.Theme.getAnimatedEmojiColorFilter(resourcesProvider) : null);
+                imageView.setImage(
+                        ImageLocation.getForDocument(document),
+                        filter,
+                        thumbDrawable,
+                        0,
+                        document
+                );
+                imageView.invalidate();
+            } else {
+                imageView.setImageDrawable(null);
+            }
+        });
+    }
+
     private final HashSet<String> loadingStickerSetsKeys = new HashSet<>();
 
     public TLRPC.TL_messages_stickerSet getStickerSet(TLRPC.StickerSet set, boolean cacheOnly) {
@@ -5067,6 +5110,27 @@ public class MediaDataController extends BaseController {
                 } else {
                     arrayList.add(shortcut);
                     if (shortcutsToUpdate.contains("compose")) {
+                        ShortcutManagerCompat.updateShortcuts(ApplicationLoader.applicationContext, arrayList);
+                    } else {
+                        ShortcutManagerCompat.addDynamicShortcuts(ApplicationLoader.applicationContext, arrayList);
+                    }
+                    arrayList.clear();
+                }
+
+                Intent ghostIntent = new Intent(ApplicationLoader.applicationContext, LaunchActivity.class);
+                ghostIntent.setAction("org.telegram.messenger.OPEN_GHOST_MODE");
+                ShortcutInfoCompat ghostShortcut = new ShortcutInfoCompat.Builder(ApplicationLoader.applicationContext, "mirrly_enter_ghost_mode")
+                        .setShortLabel(LocaleController.getString(R.string.MirrlyGhostShortcutShort))
+                        .setLongLabel(LocaleController.getString(R.string.MirrlyGhostShortcutLong))
+                        .setIcon(IconCompat.createWithResource(ApplicationLoader.applicationContext, R.drawable.mirrly_settings_ghost))
+                        .setRank(1)
+                        .setIntent(ghostIntent)
+                        .build();
+                if (recreateShortcuts) {
+                    ShortcutManagerCompat.pushDynamicShortcut(ApplicationLoader.applicationContext, ghostShortcut);
+                } else {
+                    arrayList.add(ghostShortcut);
+                    if (shortcutsToUpdate.contains("mirrly_enter_ghost_mode")) {
                         ShortcutManagerCompat.updateShortcuts(ApplicationLoader.applicationContext, arrayList);
                     } else {
                         ShortcutManagerCompat.addDynamicShortcuts(ApplicationLoader.applicationContext, arrayList);

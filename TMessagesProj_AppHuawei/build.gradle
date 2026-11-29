@@ -3,6 +3,7 @@ apply plugin: 'com.huawei.agconnect'
 apply plugin: 'org.telegram.build-app-plugin'
 
 repositories {
+    maven { url = uri("$rootDir/Tools/maven") }
     mavenCentral()
     google()
     maven { url 'https://developer.huawei.com/repo/' }

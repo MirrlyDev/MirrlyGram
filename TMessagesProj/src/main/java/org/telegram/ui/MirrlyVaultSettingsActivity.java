@@ -14,6 +14,7 @@ import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -35,6 +36,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyDeletedChatsStorage;
@@ -50,6 +52,7 @@ import org.telegram.ui.Components.BackgroundGradientDrawable;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.ColorPicker;
 import org.telegram.ui.Components.CubicBezierInterpolator;
+import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.MotionBackgroundDrawable;
 import org.telegram.ui.Components.RecyclerListView;
@@ -75,7 +78,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_SAVE_EDIT_HISTORY = 20;
     private static final int ID_CLEAR_EDIT_HISTORY = 21;
 
-    private static final int ID_DELETED_PREVIEW = 30;
     private static final int ID_SAVE_DELETED = 31;
     private static final int ID_OPEN_DELETED_CHAT = 32;
     private static final int ID_DELETED_ALPHA_SLIDER = 33;
@@ -83,6 +85,11 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_DELETED_TRASH_COLOR = 35;
     private static final int ID_DELETED_LOCAL_POLICY = 36;
     private static final int ID_CLEAR_DELETED = 37;
+    private static final int ID_DELETED_EXCLUSIONS_HEADER = 38;
+    private static final int ID_DELETED_EXCLUSIONS_ADD = 39;
+    private static final int ID_DELETED_EXCLUSIONS_RESET_ALL = 43;
+    private static final int ID_DELETED_EXCLUSIONS_HINT = 44;
+    private static final int ID_DELETED_EXCLUSION_ITEM_BASE = 5000;
     private static final int ID_SAVE_DELETED_CHATS = 40;
     private static final int ID_OPEN_DELETED_CHATS_LIST = 41;
     private static final int ID_CLEAR_DELETED_CHATS = 42;
@@ -103,7 +110,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedDidUpdate);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedChatsDidUpdate);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedAppearanceChanged);
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewWallpapper);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
         return super.onFragmentCreate();
     }
@@ -114,7 +120,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedDidUpdate);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedChatsDidUpdate);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedAppearanceChanged);
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewWallpapper);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
@@ -127,8 +132,8 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         MirrlyConfig.load();
-        int notesCount = MirrlyVaultStorage.getNotesCount();
-        int editCount = MirrlyVaultStorage.getEditHistoryMessagesCount();
+        int notesCount = MirrlyVaultStorage.getInstance(currentAccount).getNotesCount();
+        int editCount = MirrlyVaultStorage.getInstance(currentAccount).getEditHistoryMessagesCount();
         int deletedCount = MirrlyDeletedStorage.getInstance(currentAccount).getCount();
         int deletedChatsCount = MirrlyDeletedChatsStorage.getInstance(currentAccount).getChatCount();
 
@@ -147,8 +152,40 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 )
         ));
 
+        // 1. Заметки (Local Notes)
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultNotesHeader)));
+        items.add(UItem.asButton(
+                ID_OPEN_NOTES_CHAT,
+                R.drawable.outline_saved_24,
+                LocaleController.getString(R.string.MirrlyVaultOpenNotesChat),
+                notesCount > 0 ? String.valueOf(notesCount) : LocaleController.getString(R.string.MirrlyVaultCountEmpty)
+        ));
+        items.add(UItem.asButton(
+                ID_CLEAR_NOTES,
+                R.drawable.msg_delete,
+                LocaleController.getString(R.string.MirrlyVaultClearNotes),
+                ""
+        ).red());
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultNotesHint)));
+
+        // 2. История правок (Edit History)
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultHistoryHeader)));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_SAVE_EDIT_HISTORY,
+                R.drawable.msg_edit,
+                LocaleController.getString(R.string.MirrlyVaultSaveHistory),
+                MirrlyConfig.saveEditHistory
+        ));
+        items.add(UItem.asButton(
+                ID_CLEAR_EDIT_HISTORY,
+                R.drawable.msg_delete,
+                LocaleController.getString(R.string.MirrlyVaultClearHistory),
+                editCount > 0 ? String.valueOf(editCount) : ""
+        ).red());
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultHistoryHint)));
+
+        // 3. Удалённые сообщения (Deleted Messages)
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultDeletedHeader)));
-        items.add(DeletedMessagePreviewCell.Factory.of(ID_DELETED_PREVIEW));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_SAVE_DELETED,
                 R.drawable.msg_delete,
@@ -194,6 +231,38 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedHint)));
 
+        // 4. Исключения (Exclusions)
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultDeletedExceptionsHeader)));
+        items.add(UItem.asButton(
+                ID_DELETED_EXCLUSIONS_ADD,
+                R.drawable.msg_addcontact,
+                LocaleController.getString(R.string.MirrlyVaultDeletedAddExclusion)
+        ).accent());
+
+        ArrayList<Long> excludedDialogs = MirrlyConfig.getDeletedMessagesExcludedDialogs();
+        for (int i = 0; i < excludedDialogs.size(); i++) {
+            long did = excludedDialogs.get(i);
+            String name = resolveDialogTitle(did);
+            UItem it = UItem.asSettingsCell(
+                    ID_DELETED_EXCLUSION_ITEM_BASE + i,
+                    R.drawable.msg_delete,
+                    name,
+                    LocaleController.getString(R.string.MirrlyVaultDeletedExcludedBadge)
+            );
+            it.object = did;
+            items.add(it);
+        }
+
+        if (!excludedDialogs.isEmpty()) {
+            items.add(UItem.asButton(
+                    ID_DELETED_EXCLUSIONS_RESET_ALL,
+                    R.drawable.msg_delete,
+                    LocaleController.getString(R.string.MirrlyVaultDeletedResetAllExclusions)
+            ).red());
+        }
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedExceptionsHint)));
+
+        // 5. Удалённые чаты (Deleted Chats)
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultDeletedChatsHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_SAVE_DELETED_CHATS,
@@ -214,36 +283,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 ""
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedChatsHint)));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultNotesHeader)));
-        items.add(UItem.asButton(
-                ID_OPEN_NOTES_CHAT,
-                R.drawable.outline_saved_24,
-                LocaleController.getString(R.string.MirrlyVaultOpenNotesChat),
-                notesCount > 0 ? String.valueOf(notesCount) : LocaleController.getString(R.string.MirrlyVaultCountEmpty)
-        ));
-        items.add(UItem.asButton(
-                ID_CLEAR_NOTES,
-                R.drawable.msg_delete,
-                LocaleController.getString(R.string.MirrlyVaultClearNotes),
-                ""
-        ).red());
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultNotesHint)));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultHistoryHeader)));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_SAVE_EDIT_HISTORY,
-                R.drawable.msg_edit,
-                LocaleController.getString(R.string.MirrlyVaultSaveHistory),
-                MirrlyConfig.saveEditHistory
-        ));
-        items.add(UItem.asButton(
-                ID_CLEAR_EDIT_HISTORY,
-                R.drawable.msg_delete,
-                LocaleController.getString(R.string.MirrlyVaultClearHistory),
-                editCount > 0 ? String.valueOf(editCount) : ""
-        ).red());
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultHistoryHint)));
     }
 
     @Override
@@ -272,7 +311,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 boolean next = !MirrlyConfig.isDeletedTrashIconEnabled();
                 MirrlyConfig.setDeletedTrashIconEnabled(next);
                 updateList(true);
-                refreshPreviewInList(false);
                 break;
             }
 
@@ -312,8 +350,9 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         String.format(Locale.US, LocaleController.getString(R.string.MirrlyVaultClearDeletedConfirmText), deleted),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyDeletedStorage.getInstance(currentAccount).clearAll();
-                            updateList(true);
+                            Utilities.globalQueue.postRunnable(() ->
+                                    MirrlyDeletedStorage.getInstance(currentAccount).clearAll()
+                            );
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.ic_delete,
                                     LocaleController.getString(R.string.MirrlyVaultClearDeletedDone)
@@ -322,6 +361,14 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 );
                 break;
             }
+
+            case ID_DELETED_EXCLUSIONS_ADD:
+                handleAddDeletedExclusionClick();
+                break;
+
+            case ID_DELETED_EXCLUSIONS_RESET_ALL:
+                handleResetAllDeletedExclusionsClick(view);
+                break;
 
             case ID_SAVE_DELETED_CHATS: {
                 boolean next = !MirrlyConfig.isSaveDeletedChats();
@@ -371,7 +418,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 break;
 
             case ID_CLEAR_NOTES:
-                if (MirrlyVaultStorage.getNotesCount() == 0) {
+                if (MirrlyVaultStorage.getInstance(currentAccount).getNotesCount() == 0) {
                     BulletinFactory.of(this).createSimpleBulletin(
                             R.raw.info,
                             LocaleController.getString(R.string.MirrlyVaultClearNotesEmpty)
@@ -385,7 +432,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         LocaleController.getString(R.string.MirrlyVaultClearNotesConfirmText),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyVaultStorage.clearDossierNotes();
+                            MirrlyVaultStorage.getInstance(currentAccount).clearDossierNotes();
                             updateList(true);
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.ic_delete,
@@ -407,7 +454,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 break;
 
             case ID_CLEAR_EDIT_HISTORY:
-                int edits = MirrlyVaultStorage.getEditHistoryMessagesCount();
+                int edits = MirrlyVaultStorage.getInstance(currentAccount).getEditHistoryMessagesCount();
                 if (edits == 0) {
                     BulletinFactory.of(this).createSimpleBulletin(
                             R.raw.info,
@@ -422,7 +469,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         String.format(Locale.US, LocaleController.getString(R.string.MirrlyVaultClearHistoryConfirmText), edits),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyVaultStorage.clearEditHistory();
+                            MirrlyVaultStorage.getInstance(currentAccount).clearEditHistory();
                             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotesDidUpdate);
                             updateList(true);
                             BulletinFactory.of(this).createSimpleBulletin(
@@ -433,23 +480,108 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 );
                 break;
         }
+        if (item.id >= ID_DELETED_EXCLUSION_ITEM_BASE && item.object instanceof Long) {
+            long did = (Long) item.object;
+            showExclusionItemMenu(did, view);
+            return;
+        }
+    }
+
+    @Override
+    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
+        if (item != null && item.id >= ID_DELETED_EXCLUSION_ITEM_BASE && item.object instanceof Long) {
+            long did = (Long) item.object;
+            showExclusionItemMenu(did, view);
+            return true;
+        }
+        return super.onLongClick(item, view, position, x, y);
+    }
+
+    private String resolveDialogTitle(long dialogId) {
+        MessagesController mc = MessagesController.getInstance(currentAccount);
+        if (dialogId > 0) {
+            TLRPC.User user = mc.getUser(dialogId);
+            if (user != null) {
+                return UserObject.getUserName(user);
+            }
+        } else {
+            TLRPC.Chat chat = mc.getChat(-dialogId);
+            if (chat != null && !TextUtils.isEmpty(chat.title)) {
+                return chat.title;
+            }
+        }
+        return "ID: " + dialogId;
+    }
+
+    private void handleAddDeletedExclusionClick() {
+        Bundle args = new Bundle();
+        args.putBoolean("onlySelect", true);
+        args.putBoolean("checkCanWrite", false);
+        args.putInt("dialogsType", DialogsActivity.DIALOGS_TYPE_DEFAULT);
+        DialogsActivity dialogsActivity = new DialogsActivity(args);
+        dialogsActivity.setDelegate((fragment, dids, message, param, notify, scheduleDate, scheduleRepeatPeriod, topicsFragment) -> {
+            if (dids != null && !dids.isEmpty()) {
+                fragment.finishFragment();
+                for (int i = 0; i < dids.size(); i++) {
+                    long did = dids.get(i).dialogId;
+                    MirrlyConfig.setDialogExcludedFromDeletedMessages(did, true);
+                }
+                AndroidUtilities.runOnUIThread(() -> {
+                    updateList(true);
+                    BulletinFactory.of(MirrlyVaultSettingsActivity.this)
+                            .createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyVaultDeletedExclusionAdded))
+                            .show();
+                }, 150);
+            }
+            return true;
+        });
+        presentFragment(dialogsActivity);
+    }
+
+    private void handleResetAllDeletedExclusionsClick(@Nullable View anchorView) {
+        if (anchorView != null) {
+            AndroidUtilities.vibrateCursor(anchorView);
+        }
+        MirrlyUiKit.confirmDangerAction(
+                this,
+                getResourceProvider(),
+                LocaleController.getString(R.string.MirrlyVaultDeletedResetExclusionsTitle),
+                LocaleController.getString(R.string.MirrlyVaultDeletedResetExclusionsConfirm),
+                LocaleController.getString(R.string.MirrlyVaultDeletedResetExclusionsBtn),
+                () -> {
+                    MirrlyConfig.clearDeletedMessagesExcludedDialogs();
+                    updateList(true);
+                    BulletinFactory.of(this)
+                            .createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyVaultDeletedResetExclusionsDone))
+                            .show();
+                }
+        );
+    }
+
+    private void showExclusionItemMenu(long dialogId, View anchorView) {
+        String name = resolveDialogTitle(dialogId);
+        ItemOptions options = ItemOptions.makeOptions(this, anchorView);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(anchorView));
+        }
+        options.setGravity(Gravity.RIGHT);
+        options.add(
+                R.drawable.msg_delete,
+                LocaleController.getString(R.string.MirrlyVaultDeletedRemoveExclusion),
+                true,
+                () -> {
+                    MirrlyConfig.setDialogExcludedFromDeletedMessages(dialogId, false);
+                    updateList(true);
+                    BulletinFactory.of(this)
+                            .createSimpleBulletin(R.raw.done, LocaleController.formatString(R.string.MirrlyVaultDeletedExclusionRemoved, name))
+                            .show();
+                }
+        );
+        options.show();
     }
 
     private void onOpacitySliderChanged(int percent, boolean stop) {
         MirrlyConfig.setDeletedMessageAlphaPercent(percent, stop);
-        refreshPreviewInList(false);
-    }
-
-    private void refreshPreviewInList(boolean refreshWallpaper) {
-        if (listView == null) {
-            return;
-        }
-        for (int i = 0; i < listView.getChildCount(); i++) {
-            View child = listView.getChildAt(i);
-            if (child instanceof DeletedMessagePreviewCell) {
-                ((DeletedMessagePreviewCell) child).refreshPreview(refreshWallpaper);
-            }
-        }
     }
 
     private void showTrashColorPickerSheet() {
@@ -494,7 +626,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                     pickerRef[0].setColor(presetColor, 0);
                 }
                 MirrlyConfig.setDeletedTrashIconColor(workingCustom[0] ? presetColor : 0);
-                refreshPreviewInList(false);
             });
             swatchViews.add(swatch);
             presetsRow.addView(swatch, LayoutHelper.createLinear(36, 36, 4, 0, 4, 0));
@@ -510,7 +641,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                     sw.setChecked(sw.swatchColor == workingColor[0]);
                 }
                 MirrlyConfig.setDeletedTrashIconColor(workingCustom[0] ? workingColor[0] : 0);
-                refreshPreviewInList(false);
             }
 
             @Override
@@ -544,7 +674,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         resetBtn.setText(LocaleController.getString(R.string.MirrlyVaultDeletedColorReset));
         resetBtn.setOnClickListener(v -> {
             MirrlyConfig.setDeletedTrashIconColor(0);
-            refreshPreviewInList(false);
             updateList(true);
             sheet.dismiss();
         });
@@ -582,15 +711,9 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.mirrlyNotesDidUpdate
                 || id == NotificationCenter.mirrlyDeletedDidUpdate
-                || id == NotificationCenter.mirrlyDeletedChatsDidUpdate) {
+                || id == NotificationCenter.mirrlyDeletedChatsDidUpdate
+                || id == NotificationCenter.mirrlyDeletedAppearanceChanged) {
             updateList(true);
-        } else if (id == NotificationCenter.mirrlyDeletedAppearanceChanged) {
-            refreshPreviewInList(false);
-            if (listView != null && listView.adapter != null) {
-                listView.adapter.updateWithoutNotify();
-            }
-        } else if (id == NotificationCenter.didSetNewWallpapper) {
-            refreshPreviewInList(true);
         } else if (id == NotificationCenter.didSetNewTheme && listView != null && listView.adapter != null) {
             listView.adapter.updateWithoutNotify();
             for (int i = 0; i < listView.getChildCount(); i++) {
@@ -909,285 +1032,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
             @Override
             public boolean contentsEquals(UItem a, UItem b) {
                 return a.intValue == b.intValue && a.checked == b.checked;
-            }
-        }
-    }
-
-    /**
-     * Live chat wallpaper preview showing an ordinary message above a saved deleted
-     * message with real-time opacity and customizable trash badge rendering.
-     */
-    private static class DeletedMessagePreviewCell extends FrameLayout implements Theme.Colorable {
-        private static final long PREVIEW_USER_ID = 1000002L;
-
-        private final int currentAccount;
-        @Nullable
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final FrameLayout previewContainer;
-        private final LinearLayout messagesContainer;
-        private final ChatMessageCell normalCell;
-        private final ChatMessageCell deletedCell;
-        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF borderRect = new RectF();
-        private final Rect savedDrawableBounds = new Rect();
-
-        @Nullable
-        private Drawable wallpaperDrawable;
-        @Nullable
-        private BackgroundGradientDrawable.Disposable bgDisposable;
-        private boolean wallpaperLoadRequested;
-        private int backdropColor;
-        private float backdropLuminance;
-
-        private MessageObject normalMsg;
-        private MessageObject deletedMsg;
-
-        public DeletedMessagePreviewCell(@NonNull Context context, int currentAccount, @Nullable Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.currentAccount = currentAccount;
-            this.resourcesProvider = resourcesProvider;
-            setPadding(dp(10), dp(10), dp(10), dp(10));
-            setClipToPadding(false);
-
-            previewContainer = new FrameLayout(context) {
-                @Override
-                protected void dispatchDraw(Canvas canvas) {
-                    drawChatWallpaper(canvas, getWidth(), getHeight());
-                    super.dispatchDraw(canvas);
-                    final float radius = dp(14);
-                    borderRect.set(0.5f, 0.5f, getWidth() - 0.5f, getHeight() - 0.5f);
-                    canvas.drawRoundRect(borderRect, radius, radius, borderPaint);
-                }
-
-                @Override
-                protected void onDetachedFromWindow() {
-                    disposeWallpaper();
-                    super.onDetachedFromWindow();
-                }
-            };
-            previewContainer.setClipToOutline(true);
-            previewContainer.setOutlineProvider(new android.view.ViewOutlineProvider() {
-                @Override
-                public void getOutline(View view, android.graphics.Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
-                }
-            });
-
-            messagesContainer = new LinearLayout(context);
-            messagesContainer.setOrientation(LinearLayout.VERTICAL);
-            messagesContainer.setPadding(dp(4), dp(10), dp(4), dp(10));
-
-            normalCell = new ChatMessageCell(context, currentAccount, false, null, resourcesProvider);
-            deletedCell = new ChatMessageCell(context, currentAccount, false, null, resourcesProvider);
-
-            messagesContainer.addView(normalCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 2));
-            messagesContainer.addView(deletedCell, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            previewContainer.addView(messagesContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            addView(previewContainer, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-
-            borderPaint.setStyle(Paint.Style.STROKE);
-            borderPaint.setStrokeWidth(dp(1));
-
-            refreshPreview(true);
-        }
-
-        private void ensureWallpaperAndBackdrop() {
-            Drawable cached = Theme.getCachedWallpaperNonBlocking();
-            if (cached == null && !wallpaperLoadRequested) {
-                wallpaperLoadRequested = true;
-                Theme.loadWallpaper(true);
-                cached = Theme.getCachedWallpaperNonBlocking();
-            }
-            if (cached != wallpaperDrawable) {
-                disposeWallpaper();
-                wallpaperDrawable = cached;
-            }
-            backdropColor = computeBackdropColor(wallpaperDrawable);
-            backdropLuminance = GlassContrastHelper.computeLuminance(backdropColor);
-            borderPaint.setColor(backdropLuminance < 0.50f ? 0x22FFFFFF : 0x18000000);
-        }
-
-        private int computeBackdropColor(@Nullable Drawable drawable) {
-            if (SharedConfig.compactMode) {
-                return Theme.getColor(Theme.key_chat_compact_background, resourcesProvider);
-            }
-            if (drawable instanceof ColorDrawable) {
-                return ColorUtils.setAlphaComponent(((ColorDrawable) drawable).getColor(), 0xFF);
-            }
-            if (drawable instanceof BackgroundGradientDrawable) {
-                int[] colors = ((BackgroundGradientDrawable) drawable).getColorsList();
-                if (colors != null && colors.length > 0) {
-                    return ColorUtils.setAlphaComponent(
-                            colors.length > 1 ? AndroidUtilities.getAverageColor(colors[0], colors[1]) : colors[0],
-                            0xFF
-                    );
-                }
-            }
-            if (drawable instanceof MotionBackgroundDrawable) {
-                int[] colors = ((MotionBackgroundDrawable) drawable).getColors();
-                if (colors != null && colors.length > 0) {
-                    int blended = colors[0];
-                    if (colors.length > 1) {
-                        blended = AndroidUtilities.getAverageColor(blended, colors[1]);
-                    }
-                    return ColorUtils.setAlphaComponent(blended, 0xFF);
-                }
-            }
-            if (drawable instanceof BitmapDrawable) {
-                Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
-                if (bitmap != null && !bitmap.isRecycled()) {
-                    return ColorUtils.setAlphaComponent(AndroidUtilities.calcBitmapColor(bitmap), 0xFF);
-                }
-            }
-            int wallpaperFallback = Theme.getColor(Theme.key_chat_wallpaper, resourcesProvider);
-            if ((wallpaperFallback >>> 24) == 0) {
-                wallpaperFallback = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
-            }
-            return ColorUtils.setAlphaComponent(wallpaperFallback, 0xFF);
-        }
-
-        private void drawChatWallpaper(Canvas canvas, int width, int height) {
-            if (width <= 0 || height <= 0) {
-                return;
-            }
-            if (SharedConfig.compactMode) {
-                canvas.drawColor(Theme.getColor(Theme.key_chat_compact_background, resourcesProvider));
-                return;
-            }
-            if (wallpaperDrawable == null) {
-                wallpaperDrawable = Theme.getCachedWallpaperNonBlocking();
-            }
-            if (wallpaperDrawable == null) {
-                canvas.drawColor(backdropColor);
-                return;
-            }
-            wallpaperDrawable.copyBounds(savedDrawableBounds);
-            if (wallpaperDrawable instanceof BackgroundGradientDrawable) {
-                wallpaperDrawable.setBounds(0, 0, width, height);
-                bgDisposable = ((BackgroundGradientDrawable) wallpaperDrawable).drawExactBoundsSize(canvas, previewContainer, 0.5f);
-            } else if (wallpaperDrawable instanceof BitmapDrawable) {
-                int iw = wallpaperDrawable.getIntrinsicWidth();
-                int ih = wallpaperDrawable.getIntrinsicHeight();
-                if (iw > 0 && ih > 0) {
-                    float scale = Math.max((float) width / iw, (float) height / ih);
-                    int sw = Math.round(iw * scale);
-                    int sh = Math.round(ih * scale);
-                    int dx = (width - sw) / 2;
-                    int dy = (height - sh) / 2;
-                    wallpaperDrawable.setBounds(dx, dy, dx + sw, dy + sh);
-                } else {
-                    wallpaperDrawable.setBounds(0, 0, width, height);
-                }
-                wallpaperDrawable.draw(canvas);
-            } else {
-                wallpaperDrawable.setBounds(0, 0, width, height);
-                wallpaperDrawable.draw(canvas);
-            }
-            wallpaperDrawable.setBounds(savedDrawableBounds);
-        }
-
-        private void disposeWallpaper() {
-            if (bgDisposable != null) {
-                bgDisposable.dispose();
-                bgDisposable = null;
-            }
-        }
-
-        private void ensurePreviewMessages() {
-            long selfId = UserConfig.getInstance(currentAccount).getClientUserId();
-            if (selfId <= 0) {
-                selfId = 1L;
-            }
-            final int now = (int) (System.currentTimeMillis() / 1000L);
-            if (normalMsg == null) {
-                TLRPC.TL_message m1 = createIncomingMessage(2001, PREVIEW_USER_ID, selfId, now - 45, LocaleController.getString(R.string.MirrlyVaultDeletedPreviewNormal), false);
-                normalMsg = new MessageObject(currentAccount, m1, false, false);
-                normalMsg.sendPreview = true;
-            }
-            if (deletedMsg == null) {
-                TLRPC.TL_message m2 = createIncomingMessage(2002, PREVIEW_USER_ID, selfId, now - 15, LocaleController.getString(R.string.MirrlyVaultDeletedPreviewDeleted), true);
-                deletedMsg = new MessageObject(currentAccount, m2, false, false);
-                deletedMsg.sendPreview = true;
-            }
-        }
-
-        private TLRPC.TL_message createIncomingMessage(int id, long peerUserId, long selfId, int date, String text, boolean isDeleted) {
-            TLRPC.TL_message msg = new TLRPC.TL_message();
-            msg.id = id;
-            msg.flags = 256;
-            msg.out = false;
-            msg.unread = false;
-            msg.dialog_id = peerUserId;
-            msg.peer_id = new TLRPC.TL_peerUser();
-            msg.peer_id.user_id = selfId;
-            msg.from_id = new TLRPC.TL_peerUser();
-            msg.from_id.user_id = peerUserId;
-            msg.date = date;
-            msg.message = text;
-            msg.media = new TLRPC.TL_messageMediaEmpty();
-            msg.mirrlyDeleted = isDeleted;
-            msg.mirrlyDeletedAt = isDeleted ? date + 5 : 0;
-            return msg;
-        }
-
-        public void refreshPreview(boolean refreshWallpaper) {
-            if (refreshWallpaper || wallpaperDrawable == null) {
-                ensureWallpaperAndBackdrop();
-            }
-            ensurePreviewMessages();
-
-            normalCell.forceResetMessageObject();
-            normalCell.setMessageObject(normalMsg, null, false, false, false);
-            normalCell.updateMirrlyDeletedState(false);
-
-            deletedCell.forceResetMessageObject();
-            deletedCell.setMessageObject(deletedMsg, null, false, false, false);
-            deletedCell.updateMirrlyDeletedState(false);
-
-            previewContainer.invalidate();
-            requestLayout();
-        }
-
-        @Override
-        public void updateColors() {
-            refreshPreview(true);
-        }
-
-        public static final class Factory extends UItem.UItemFactory<DeletedMessagePreviewCell> {
-            static {
-                setup(new Factory());
-            }
-
-            public static UItem of(int id) {
-                return UItem.ofFactory(Factory.class).setId(id);
-            }
-
-            @Override
-            public DeletedMessagePreviewCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new DeletedMessagePreviewCell(context, currentAccount, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (view instanceof DeletedMessagePreviewCell) {
-                    ((DeletedMessagePreviewCell) view).refreshPreview(true);
-                }
-            }
-
-            @Override
-            public boolean isClickable() {
-                return false;
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return true;
             }
         }
     }

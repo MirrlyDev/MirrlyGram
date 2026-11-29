@@ -382,6 +382,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
                     .setPadding(dp(6));
             d.setLiquidGlassEffectAllowed(false);
             d.setExcludeFromGlobalLiquidGlass(true);
+            d.setPreferGlassSourceWithoutLens(true);
             glassMenuCircleDrawables.put(item, d);
         }
         return d;
@@ -3103,14 +3104,26 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
                 for (int i = 0, N = menu.getChildCount(); i < N; i++) {
                     final View child = menu.getChildAt(i);
                     if (!(child instanceof ActionBarMenuItem) || child.getVisibility() == View.GONE) {
+                        final BlurredBackgroundDrawable hidden = glassMenuCircleDrawables.get(child);
+                        if (hidden != null && hidden.getAlpha() != 0) {
+                            hidden.setAlpha(0);
+                        }
                         continue;
                     }
                     if (overlayOwned && child == openMenuItem) {
+                        final BlurredBackgroundDrawable hidden = glassMenuCircleDrawables.get(child);
+                        if (hidden != null && hidden.getAlpha() != 0) {
+                            hidden.setAlpha(0);
+                        }
                         continue;
                     }
                     final float itemAlpha = child.getAlpha();
                     final float itemScale = Math.min(child.getScaleX(), child.getScaleY());
                     if (itemAlpha <= 0.01f || itemScale <= 0.05f || child.getWidth() <= 0) {
+                        final BlurredBackgroundDrawable hidden = glassMenuCircleDrawables.get(child);
+                        if (hidden != null && hidden.getAlpha() != 0) {
+                            hidden.setAlpha(0);
+                        }
                         continue;
                     }
                     final BlurredBackgroundDrawable circle = getOrCreateMenuCircleDrawable(child);
@@ -3132,11 +3145,26 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
                         canvas.restore();
                     }
                 }
+            } else if (!glassMenuCircleDrawables.isEmpty()) {
+                for (BlurredBackgroundDrawable circle : glassMenuCircleDrawables.values()) {
+                    if (circle != null && circle.getAlpha() != 0) {
+                        circle.setAlpha(0);
+                    }
+                }
             }
-        } else if (glassDrawableMenu != null && menuWidth > 0 && !glassOnlyBack && !doNotDrawGlassMenu && !isMenuPillInOverlay()) {
-            glassDrawableMenu.setBounds(getWidth() - Math.max(s, menuWidth) - p * 2, t, getWidth(), b);
-            glassDrawableMenu.setAlpha(hasForcedMenuWidth ? 255 : (int) (255 * animatorHasMenuItems.getFloatValue()));
-            glassDrawableMenu.draw(canvas);
+        } else {
+            if (!glassMenuCircleDrawables.isEmpty()) {
+                for (BlurredBackgroundDrawable circle : glassMenuCircleDrawables.values()) {
+                    if (circle != null && circle.getAlpha() != 0) {
+                        circle.setAlpha(0);
+                    }
+                }
+            }
+            if (glassDrawableMenu != null && menuWidth > 0 && !glassOnlyBack && !doNotDrawGlassMenu && !isMenuPillInOverlay()) {
+                glassDrawableMenu.setBounds(getWidth() - Math.max(s, menuWidth) - p * 2, t, getWidth(), b);
+                glassDrawableMenu.setAlpha(hasForcedMenuWidth ? 255 : (int) (255 * animatorHasMenuItems.getFloatValue()));
+                glassDrawableMenu.draw(canvas);
+            }
         }
 
         if (blurredBackground && actionBarColor != Color.TRANSPARENT) {

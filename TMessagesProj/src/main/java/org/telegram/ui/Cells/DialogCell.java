@@ -1158,7 +1158,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             TLRPC.Dialog dialog = dialogs.get(a);
             TLRPC.User currentUser = null;
             TLRPC.Chat currentChat = null;
-            if (messagesController.isHiddenByUndo(dialog.id)) {
+            if (messagesController.isHiddenByUndo(dialog.id)
+                    || org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideDialog(currentAccount, dialog.id)) {
                 continue;
             }
             if (DialogObject.isEncryptedDialog(dialog.id)) {
@@ -1218,7 +1219,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
             TLRPC.Dialog dialog = dialogs.get(a);
             TLRPC.User currentUser = null;
             TLRPC.Chat currentChat = null;
-            if (messagesController.isHiddenByUndo(dialog.id)) {
+            if (messagesController.isHiddenByUndo(dialog.id)
+                    || org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideDialog(currentAccount, dialog.id)) {
                 continue;
             }
             if (DialogObject.isEncryptedDialog(dialog.id)) {
@@ -1745,7 +1747,8 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                         boolean lastMessageIsReaction = false;
                         if (dialogsType == 0 && currentDialogId > 0 && message.isOutOwner() && message.messageOwner.reactions != null && message.messageOwner.reactions.recent_reactions != null && !message.messageOwner.reactions.recent_reactions.isEmpty() && reactionMentionCount > 0) {
                             TLRPC.MessagePeerReaction lastReaction = message.messageOwner.reactions.recent_reactions.get(0);
-                            if (lastReaction.unread && lastReaction.peer_id.user_id != 0 &&lastReaction.peer_id.user_id != UserConfig.getInstance(currentAccount).clientUserId) {
+                            if (lastReaction.unread && lastReaction.peer_id.user_id != 0 && lastReaction.peer_id.user_id != UserConfig.getInstance(currentAccount).clientUserId
+                                    && !org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHidePeer(currentAccount, lastReaction.peer_id.user_id)) {
                                 lastMessageIsReaction = true;
                                 ReactionsLayoutInBubble.VisibleReaction visibleReaction = ReactionsLayoutInBubble.VisibleReaction.fromTL(lastReaction.reaction);
                                 currentMessagePaint = Theme.dialogs_messagePrintingPaint[paintIndex];
@@ -1806,6 +1809,12 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                         } else if (!useForceThreeLines && !SharedConfig.useThreeLinesLayout && currentDialogFolderId != 0) {
                             checkMessage = false;
                             messageString = formatArchivedDialogNames();
+                        } else if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, message)) {
+                            currentMessagePaint = Theme.dialogs_messagePrintingPaint[paintIndex];
+                            messageString = getString(R.string.MirrlyBlockedHiddenMessage);
+                            messageNameString = null;
+                            thumbsCount = 0;
+                            checkMessage = false;
                         } else if (message.messageOwner instanceof TLRPC.TL_messageService && (!MessageObject.isTopicActionMessage(message) || message.messageOwner.action instanceof TLRPC.TL_messageActionTopicCreate)) {
                             if (message.messageOwner.action instanceof TLRPC.TL_messageActionPhoneCall) {
                                 final TLRPC.TL_messageActionPhoneCall actionPhoneCall = (TLRPC.TL_messageActionPhoneCall) message.messageOwner.action;
@@ -3255,7 +3264,7 @@ public class DialogCell extends BaseCell implements StoriesListPlaceProvider.Ava
                 if (dialogMessage != null) {
                     ArrayList<MessageObject> groupMessages = dialogMessage.get(dialog.id);
                     MessageObject object = groupMessages != null && !groupMessages.isEmpty() ? groupMessages.get(0) : null;
-                    if (object != null && (maxMessage == null || object.messageOwner.date > maxMessage.messageOwner.date)) {
+                    if (object != null && !org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(currentAccount, object) && (maxMessage == null || object.messageOwner.date > maxMessage.messageOwner.date)) {
                         maxMessage = object;
                     }
                     if (dialog.pinnedNum == 0 && maxMessage != null) {

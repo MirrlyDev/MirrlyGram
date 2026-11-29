@@ -7,6 +7,8 @@ import android.text.TextUtils;
 import android.util.LongSparseArray;
 import android.view.View;
 
+import com.exteragram.messenger.plugins.models.SettingItem;
+
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.TLObject;
@@ -62,6 +64,17 @@ public class UItem extends AdapterWithDiffUtils.Item {
 
     public Object object;
     public Object object2;
+
+    // Plugins / Settings
+    public SettingItem settingItem;
+    public boolean drawLine = true;
+    public int checkBoxIconResId;
+    public boolean multiline;
+    public boolean exteraExpandableSwitch;
+    public View.OnClickListener switchClickCallback;
+    public boolean occupyStatusBar;
+    public Integer iconColor;
+    public boolean prioritizeTitleOverValue;
 
     public boolean withUsername = true;
 
@@ -317,6 +330,32 @@ public class UItem extends AdapterWithDiffUtils.Item {
         return i;
     }
 
+    public static UItem asCheck(int id, CharSequence text, int iconResId) {
+        UItem i = asCheck(id, text);
+        i.iconResId = iconResId;
+        return i;
+    }
+
+    public static UItem asCheck(int id, CharSequence text, CharSequence value, boolean multiline) {
+        UItem i = new UItem(UniversalAdapter.VIEW_TYPE_CHECK, false);
+        i.id = id;
+        i.text = text;
+        i.subtext = value;
+        i.multiline = multiline;
+        return i;
+    }
+
+    public static UItem asButtonWithSubtext(int id, int iconResId, CharSequence text, CharSequence subtext, int pad, int height) {
+        UItem i = new UItem(UniversalAdapter.VIEW_TYPE_TEXT, false);
+        i.id = id;
+        i.iconResId = iconResId;
+        i.text = text;
+        i.subtext = subtext;
+        i.pad = pad;
+        i.intValue = height;
+        return i;
+    }
+
     public static UItem asRadio(int id, CharSequence text) {
         UItem i = new UItem(UniversalAdapter.VIEW_TYPE_RADIO, false);
         i.id = id;
@@ -346,6 +385,10 @@ public class UItem extends AdapterWithDiffUtils.Item {
         i.text = text;
         i.subtext = subtext;
         return i;
+    }
+
+    public static UItem asShadow() {
+        return asShadow((CharSequence) null);
     }
 
     public static UItem asShadow(CharSequence text) {
@@ -719,6 +762,49 @@ public class UItem extends AdapterWithDiffUtils.Item {
 
     public UItem setReordering(boolean reordering) {
         this.reordering = reordering;
+        return this;
+    }
+
+    public UItem setTransparent(boolean transparent) {
+        this.transparent = transparent;
+        return this;
+    }
+
+    public UItem setMultiline(boolean multiline) {
+        this.multiline = multiline;
+        return this;
+    }
+
+    public UItem setValue(CharSequence value) {
+        this.subtext = value;
+        return this;
+    }
+
+    public UItem setIcon(int iconResId) {
+        this.iconResId = iconResId;
+        return this;
+    }
+
+    public UItem setCheckBoxIcon(int iconResId) {
+        this.checkBoxIconResId = iconResId;
+        return this;
+    }
+
+    public UItem showDivider(boolean show) {
+        this.hideDivider = !show;
+        return this;
+    }
+
+    public UItem prioritizeTitleOverValue(boolean value) {
+        this.prioritizeTitleOverValue = value;
+        return this;
+    }
+
+    public UItem setSearchable(Object activity) {
+        return this;
+    }
+
+    public UItem setLinkAlias(String key, Object activity) {
         return this;
     }
 

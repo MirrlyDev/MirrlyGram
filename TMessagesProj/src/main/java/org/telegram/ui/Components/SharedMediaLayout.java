@@ -1487,6 +1487,18 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
             if (messagesDict[loadIndex].indexOfKey(messageObject.getId()) >= 0) {
                 return false;
             }
+            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideMessage(messageObject.currentAccount, messageObject)) {
+                if (!enc) {
+                    if (messageObject.getId() > 0) {
+                        max_id[loadIndex] = Math.min(messageObject.getId(), max_id[loadIndex]);
+                        min_id = Math.max(messageObject.getId(), min_id);
+                    }
+                } else {
+                    max_id[loadIndex] = Math.max(messageObject.getId(), max_id[loadIndex]);
+                    min_id = Math.min(messageObject.getId(), min_id);
+                }
+                return false;
+            }
             ArrayList<MessageObject> messageObjects = sectionArrays.get(messageObject.monthKey);
             if (messageObjects == null) {
                 messageObjects = new ArrayList<>();
@@ -7744,6 +7756,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
                     SharedDocumentCell cell = (SharedDocumentCell) view;
                     TLRPC.Document document = message.getDocument();
                     if (cell.isLoaded()) {
+                        if (com.exteragram.messenger.ExteraFileHandler.open(profileActivity, message)) {
+                            return;
+                        }
                         if (message.canPreviewDocument()) {
                             PhotoViewer.getInstance().setParentActivity(profileActivity);
                             index = sharedMediaData[selectedMode].messages.indexOf(message);

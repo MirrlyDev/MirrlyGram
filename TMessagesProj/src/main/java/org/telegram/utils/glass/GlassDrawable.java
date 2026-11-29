@@ -25,6 +25,10 @@ public abstract class GlassDrawable extends Drawable {
         return false;
     }
 
+    public int getRequiredCaptureSourceMask() {
+        return 0;
+    }
+
 
 
     /* Reserved bounds */

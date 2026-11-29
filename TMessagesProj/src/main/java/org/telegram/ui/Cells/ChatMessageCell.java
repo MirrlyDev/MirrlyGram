@@ -3304,7 +3304,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     private boolean checkDateMotionEvent(MotionEvent event) {
         boolean isImported = currentMessageObject.isImportedForward();
-        boolean hasNote = !isImported && org.telegram.messenger.mirrly.MirrlyVaultStorage.hasDossierNote(currentMessageObject.getDialogId(), currentMessageObject.getId());
+        boolean hasNote = !isImported && org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(currentMessageObject.currentAccount).hasDossierNote(currentMessageObject.getDialogId(), currentMessageObject.getId());
         if (!isImported && !hasNote) {
             return false;
         }
@@ -4069,6 +4069,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             if (compactReplyRow == null) {
                 compactReplyRow = new CompactHeaderRow(false);
             }
+            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject)) {
+                final CharSequence maskedText = LocaleController.getString(R.string.MirrlyBlockedHiddenMessage);
+                compactReplyRow.set(null, null, null, compactHeaderBoldPaint, maskedText, maxWidth);
+                drawCompactReply = true;
+            } else {
             final TLRPC.MessageReplyHeader replyTo = messageObject.messageOwner.reply_to;
             final long dialogId = messageObject.getDialogId();
             final boolean fromAnotherChat = replyTo != null && replyTo.reply_to_peer_id != null && DialogObject.getPeerDialogId(replyTo.reply_to_peer_id) != dialogId;
@@ -4105,6 +4110,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             final CharSequence text = toCompactReplyPlainText(replyTextLayout != null ? replyTextLayout.getText() : replyNameLayout.getText());
             compactReplyRow.set(null, peer, showAuthor ? authorName : null, compactHeaderBoldPaint, text, maxWidth);
             drawCompactReply = true;
+            }
         }
 
         // the bubble forward and reply layouts are replaced by the compact rows: they neither draw nor take space
@@ -6411,6 +6417,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         TLRPC.Message newReply = messageObject.hasValidReplyMessageObject() ? messageObject.replyMessageObject.messageOwner : null;
         boolean messageIdChanged = currentMessageObject == null || currentMessageObject.getId() != messageObject.getId();
         boolean messageChanged = currentMessageObject != messageObject || messageObject.forceUpdate || (isRoundVideo && isPlayingRound != (MediaController.getInstance().isPlayingMessage(currentMessageObject) && delegate != null && !delegate.keyboardIsOpened()));
+        final boolean nextMirrlyDeletedVisual = computeHasMirrlyDeleted(messageObject, groupedMessages);
+        final boolean nextMirrlyTrashShown = nextMirrlyDeletedVisual && org.telegram.messenger.mirrly.MirrlyConfig.isDeletedTrashIconEnabled();
+        final boolean nextMirrlyMaskedReply = org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject);
         if (messageIdChanged || messageChanged || widthChanged) {
             mirrlyTranslateCachedLuma = -1f;
             mirrlyTranslateCachedX = Float.NaN;
@@ -6423,9 +6432,8 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 if (mirrlyTranslateBtnBounce != null) {
                     mirrlyTranslateBtnBounce.setPressed(false);
                 }
-                if (mirrlyDeletedProgressFloat != null) {
-                    boolean isDel = messageObject != null && !messageObject.suppressMirrlyDeletedVisuals && messageObject.isMirrlyDeleted();
-                    mirrlyDeletedProgressFloat.set(isDel ? 1f : 0f, true);
+                if (mirrlyDeletedProgressFloat != null && !mirrlyPreservingDeleteAnim) {
+                    mirrlyDeletedProgressFloat.set(nextMirrlyDeletedVisual ? 1f : 0f, true);
                 }
             }
         }
@@ -6434,7 +6442,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 lastPostAuthor != messageObject.messageOwner.post_author ||
                 wasPinned != isPinned ||
                 newReply != lastReplyMessage ||
-                messageObject.translated != lastTranslated;
+                messageObject.translated != lastTranslated ||
+                nextMirrlyDeletedVisual != lastMirrlyDeletedVisualState ||
+                nextMirrlyTrashShown != lastMirrlyDeletedTrashShown ||
+                nextMirrlyMaskedReply != lastMirrlyMaskedReplyState;
         boolean groupChanged = groupedMessages != currentMessagesGroup;
         boolean pollChanged = false;
 
@@ -6579,6 +6590,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             linkPreviewY = 0;
             factCheckY = 0;
             lastTranslated = messageObject.translated;
+            lastMirrlyDeletedVisualState = nextMirrlyDeletedVisual;
+            lastMirrlyDeletedTrashShown = nextMirrlyTrashShown;
+            lastMirrlyMaskedReplyState = nextMirrlyMaskedReply;
             lastSendState = messageObject.messageOwner.send_state;
             lastDeleteDate = messageObject.messageOwner.destroyTime;
             lastViewsCount = messageObject.messageOwner.views;
@@ -15793,7 +15807,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     private int mirrlyNoteLastColor;
 
     public void updateMirrlyNoteState() {
-        if (currentMessageObject == null) {
+        if (currentMessageObject == null || currentMessageObject.messageOwner == null) {
             return;
         }
         boolean nextHasNote = computeHasMirrlyNote(currentMessageObject);
@@ -15814,7 +15828,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 && !messageObject.notime
                 && !messageObject.isImportedForward()
                 && !messageObject.isDateObject
-                && org.telegram.messenger.mirrly.MirrlyVaultStorage.hasDossierNote(messageObject.getDialogId(), messageObject.getId());
+                && org.telegram.messenger.mirrly.MirrlyVaultStorage.getInstance(messageObject.currentAccount).hasDossierNote(messageObject.getDialogId(), messageObject.getId());
     }
 
     @Nullable
@@ -15832,6 +15846,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     private boolean hasMirrlyDeleted;
+    private boolean lastMirrlyDeletedVisualState;
+    private boolean lastMirrlyMaskedReplyState;
+    private boolean lastMirrlyDeletedTrashShown;
+    private boolean mirrlyPreservingDeleteAnim;
     private Drawable mirrlyDeletedDrawable;
     private int mirrlyDeletedLastColor;
     private boolean mirrlyDeletedHasColor;
@@ -15847,25 +15865,62 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     private float mirrlyCurrentSponsoredFactor = 1f;
     private float mirrlyCurrentDeletedFactor = 1f;
 
+    private void invalidateMirrlyParentHierarchy() {
+        invalidate();
+        invalidateOutbounds();
+        android.view.ViewParent p = getParent();
+        if (p instanceof View) {
+            ((View) p).invalidate();
+            android.view.ViewParent gp = p.getParent();
+            if (gp instanceof View) {
+                ((View) gp).invalidate();
+            }
+        }
+    }
+
     public void updateMirrlyDeletedState(boolean animate) {
-        if (currentMessageObject == null) {
+        MessageObject targetObj = currentMessageObject != null ? currentMessageObject : messageObjectToSet;
+        if (targetObj == null) {
             return;
         }
-        boolean nextHasDeleted = computeShouldShowMirrlyDeletedTrash(currentMessageObject);
-        boolean snap = !animate || !attachedToWindow;
-        float target = currentMessageObject.isMirrlyDeleted() && !currentMessageObject.suppressMirrlyDeletedVisuals ? 1f : 0f;
-        if (mirrlyDeletedProgressFloat == null && target > 0f && !snap) {
-            mirrlyDeletedProgressFloat = new AnimatedFloat(this, 320, CubicBezierInterpolator.EASE_OUT_QUINT);
+        boolean nextDelVisual = computeHasMirrlyDeleted(targetObj, currentMessagesGroup);
+        boolean nextHasDeleted = nextDelVisual && org.telegram.messenger.mirrly.MirrlyConfig.isDeletedTrashIconEnabled();
+        boolean snap = !animate || !attachedToWindow || !SharedConfig.animationsEnabled();
+        float target = nextDelVisual ? 1f : 0f;
+        if (mirrlyDeletedProgressFloat == null) {
+            if (target > 0f) {
+                mirrlyDeletedProgressFloat = new AnimatedFloat(this, 320, CubicBezierInterpolator.EASE_OUT_QUINT);
+                mirrlyDeletedProgressFloat.set(snap ? 1f : 0f, true);
+            }
+        } else if (snap) {
+            if (target == 0f) {
+                mirrlyDeletedProgressFloat.set(0f, true);
+            }
+        } else if (target > 0f && !lastMirrlyDeletedVisualState) {
             mirrlyDeletedProgressFloat.set(0f, true);
-        } else if (mirrlyDeletedProgressFloat != null && snap) {
-            mirrlyDeletedProgressFloat.set(target, true);
         }
-        if (nextHasDeleted != hasMirrlyDeleted) {
-            measureTime(currentMessageObject);
+
+        boolean visualChanged = nextDelVisual != lastMirrlyDeletedVisualState;
+        boolean trashChanged = nextHasDeleted != hasMirrlyDeleted;
+        lastMirrlyDeletedVisualState = nextDelVisual;
+        lastMirrlyDeletedTrashShown = nextHasDeleted;
+
+        if (trashChanged && currentMessageObject != null && !inLayout) {
+            mirrlyPreservingDeleteAnim = true;
+            try {
+                forceResetMessageObject();
+            } finally {
+                mirrlyPreservingDeleteAnim = false;
+            }
+            requestLayout();
+        } else if (trashChanged || visualChanged) {
+            if (currentMessageObject != null && currentMessageObject.messageOwner != null) {
+                measureTime(currentMessageObject);
+            }
             relayout();
             requestLayout();
         }
-        invalidate();
+        invalidateMirrlyParentHierarchy();
     }
 
     public void animateMirrlyDeletedTransition() {
@@ -15873,6 +15928,10 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     private boolean computeHasMirrlyDeleted(MessageObject messageObject) {
+        return computeHasMirrlyDeleted(messageObject, currentMessagesGroup);
+    }
+
+    private boolean computeHasMirrlyDeleted(MessageObject messageObject, @Nullable MessageObject.GroupedMessages group) {
         if (messageObject == null
                 || messageObject.suppressMirrlyDeletedVisuals
                 || messageObject.isSponsored()
@@ -15886,9 +15945,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (messageObject.isMirrlyDeleted()) {
             return true;
         }
-        if (currentMessagesGroup != null && currentMessagesGroup.messages != null) {
-            for (int i = 0; i < currentMessagesGroup.messages.size(); i++) {
-                MessageObject m = currentMessagesGroup.messages.get(i);
+        if (group != null && group.messages != null) {
+            for (int i = 0; i < group.messages.size(); i++) {
+                MessageObject m = group.messages.get(i);
                 if (m != null && !m.suppressMirrlyDeletedVisuals && m.isMirrlyDeleted()) {
                     return true;
                 }
@@ -15975,12 +16034,18 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
     }
 
     void measureTime(MessageObject messageObject) {
+        if (messageObject == null || messageObject.messageOwner == null) {
+            return;
+        }
         CharSequence signString;
         MessageObject primaryMessageObject = getPrimaryMessageObject();
+        if (primaryMessageObject == null) {
+            primaryMessageObject = messageObject;
+        }
         long fromId = messageObject.getFromChatId();
         if (messageObject.scheduled) {
             signString = null;
-        } else if (primaryMessageObject.messageOwner.via_business_bot_id != 0) {
+        } else if (primaryMessageObject.messageOwner != null && primaryMessageObject.messageOwner.via_business_bot_id != 0) {
             TLRPC.User botUser = MessagesController.getInstance(messageObject.currentAccount).getUser(primaryMessageObject.messageOwner.via_business_bot_id);
             if (botUser == null) {
                 signString = null;
@@ -16837,7 +16902,15 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     replyQuoteDrawableColor = Color.WHITE;
                 }
                 final TextPaint textPaint = isReplyQuote && messageObject.shouldDrawWithoutBackground() ? Theme.chat_quoteTextPaint : Theme.chat_replyTextPaint;
-                if (messageObject.messageOwner.reply_to != null && messageObject.messageOwner.reply_to.story_id != 0) {
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject)) {
+                    lastReplyMessage = messageObject.replyMessageObject == null ? null : messageObject.replyMessageObject.messageOwner;
+                    hasReplyQuote = false;
+                    isReplyQuote = false;
+                    needReplyImage = false;
+                    replyImageReceiver.setImageBitmap((Drawable) null);
+                    name = LocaleController.getString(R.string.MirrlyBlockedHiddenMessage);
+                    stringFinalText = LocaleController.getString(R.string.MirrlyBlockedHiddenReply);
+                } else if (messageObject.messageOwner.reply_to != null && messageObject.messageOwner.reply_to.story_id != 0) {
                     name = AndroidUtilities.removeDiacritics(getNameFromDialogId(DialogObject.getPeerDialogId(messageObject.messageOwner.reply_to.peer)));
                     if (messageObject.messageOwner.replyStory == null || messageObject.messageOwner.replyStory instanceof TL_stories.TL_storyItemDeleted) {
                         if (messageObject.messageOwner.replyStory == null) {
@@ -17184,7 +17257,11 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     if (replyLine == null) {
                         replyLine = new ReplyMessageLine(this);
                     }
-                    replyLine.check(currentMessageObject, currentUser, currentChat, resourcesProvider, ReplyMessageLine.TYPE_REPLY);
+                    if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject)) {
+                        replyLine.check(null, null, null, resourcesProvider, ReplyMessageLine.TYPE_REPLY);
+                    } else {
+                        replyLine.check(currentMessageObject, currentUser, currentChat, resourcesProvider, ReplyMessageLine.TYPE_REPLY);
+                    }
                     if (replyLine.hasSticker()) {
                         maxWidth -= dp(38);
                     }
@@ -17791,19 +17868,33 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
 
         mirrlyTrashPendingDraw = false;
+        mirrlyTrashPendingAlpha = 0f;
         final float sponsoredFactor = 1f - isSponsoredMessageHidden.getFloatValue();
         float deletedFactor = 1f;
-        boolean msgIsMirrlyDeleted = currentMessageObject != null && !currentMessageObject.suppressMirrlyDeletedVisuals && currentMessageObject.isMirrlyDeleted();
-        if (msgIsMirrlyDeleted) {
+        boolean ownMsgIsMirrlyDeleted = currentMessageObject != null && !currentMessageObject.suppressMirrlyDeletedVisuals && currentMessageObject.isMirrlyDeleted();
+        boolean anyMirrlyDeleted = computeHasMirrlyDeleted(currentMessageObject, currentMessagesGroup);
+        float delAnimProgress = 0f;
+        if (anyMirrlyDeleted) {
             if (mirrlyDeletedProgressFloat == null) {
                 mirrlyDeletedProgressFloat = new AnimatedFloat(this, 320, CubicBezierInterpolator.EASE_OUT_QUINT);
                 mirrlyDeletedProgressFloat.set(1f, true);
             }
-            float p = mirrlyDeletedProgressFloat.set(1f);
-            deletedFactor = 1f - p * (1f - org.telegram.messenger.mirrly.MirrlyConfig.getDeletedMessageAlphaFactor());
+            delAnimProgress = mirrlyDeletedProgressFloat.set(1f);
         } else if (mirrlyDeletedProgressFloat != null && mirrlyDeletedProgressFloat.get() != 0f) {
-            float p = mirrlyDeletedProgressFloat.set(0f);
-            deletedFactor = 1f - p * (1f - org.telegram.messenger.mirrly.MirrlyConfig.getDeletedMessageAlphaFactor());
+            delAnimProgress = mirrlyDeletedProgressFloat.set(0f);
+        }
+        if (ownMsgIsMirrlyDeleted || (!anyMirrlyDeleted && delAnimProgress > 0f)) {
+            deletedFactor = 1f - delAnimProgress * (1f - org.telegram.messenger.mirrly.MirrlyConfig.getDeletedMessageAlphaFactor());
+        }
+        if (delAnimProgress > 0f && delAnimProgress < 1f && (forceNotDrawTime || shouldDrawTimeOnMedia())) {
+            android.view.ViewParent p = getParent();
+            if (p instanceof View) {
+                ((View) p).invalidate();
+                android.view.ViewParent gp = p.getParent();
+                if (gp instanceof View) {
+                    ((View) gp).invalidate();
+                }
+            }
         }
         mirrlyCurrentSponsoredFactor = sponsoredFactor;
         mirrlyCurrentDeletedFactor = deletedFactor;
@@ -18034,11 +18125,13 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
             if (topPad > 0) {
                 canvas.translate(0, topPad);
             }
+            if (drawPinnedBottom && !shouldDrawTimeOnMedia()) {
+                canvas.translate(0, dp(2));
+            }
             if (isWidthAdaptive()) {
                 canvas.translate(-getBoundsLeft(), 0);
             }
-            float progressScale = mirrlyDeletedProgressFloat != null ? mirrlyDeletedProgressFloat.get() : 1f;
-            float crispAlpha = mirrlyTrashPendingAlpha * mirrlyCurrentSponsoredFactor * Math.max(mirrlyCurrentDeletedFactor, 0.92f) * Math.max(0.25f, progressScale);
+            float crispAlpha = mirrlyTrashPendingAlpha * mirrlyCurrentSponsoredFactor;
             drawMirrlyTrashBadge(canvas, mirrlyTrashPendingX, mirrlyTrashPendingY, mirrlyTrashPendingSize, mirrlyTrashPendingScale, mirrlyTrashPendingUseScale, crispAlpha);
             canvas.restore();
             mirrlyTrashPendingDraw = false;
@@ -22099,24 +22192,29 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     drawClockOrErrorLayout(canvas, drawClock, drawError, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground);
 
                     if (!currentMessageObject.isOutOwner()) {
-                        if (!outDrawClock && !outDrawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f - statusDrawableProgress, drawSelectionBackground);
+                        boolean outViews = !outDrawClock && !outDrawError;
+                        boolean curViews = !drawClock && !drawError;
+                        if (outViews) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f - statusDrawableProgress, drawSelectionBackground, fromParent);
                         }
-                        if (!drawClock && !drawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground);
+                        if (curViews) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground, fromParent);
+                        }
+                        if (!outViews && !curViews && hasMirrlyDeleted) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                         }
                     }
                 } else {
                     if (!currentMessageObject.isOutOwner()) {
-                        if (!drawClock && !drawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
+                        if (!drawClock && !drawError || hasMirrlyDeleted) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                         }
                     }
                     drawClockOrErrorLayout(canvas, drawClock, drawError, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
                 }
 
                 if (currentMessageObject.isOutOwner()) {
-                    drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
+                    drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                 }
 
                 transitionParams.lastStatusDrawableParams = transitionParams.createStatusDrawableParams();
@@ -22170,24 +22268,29 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                     drawClockOrErrorLayout(canvas, drawClock, drawError, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground);
 
                     if (!currentMessageObject.isOutOwner()) {
-                        if (!outDrawClock && !outDrawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f - statusDrawableProgress, drawSelectionBackground);
+                        boolean outViews = !outDrawClock && !outDrawError;
+                        boolean curViews = !drawClock && !drawError;
+                        if (outViews) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f - statusDrawableProgress, drawSelectionBackground, fromParent);
                         }
-                        if (!drawClock && !drawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground);
+                        if (curViews) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, statusDrawableProgress, drawSelectionBackground, fromParent);
+                        }
+                        if (!outViews && !curViews && hasMirrlyDeleted) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                         }
                     }
                 } else {
                     if (!currentMessageObject.isOutOwner()) {
-                        if (!drawClock && !drawError) {
-                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
+                        if (!drawClock && !drawError || hasMirrlyDeleted) {
+                            drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                         }
                     }
                     drawClockOrErrorLayout(canvas, drawClock, drawError, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
                 }
 
                 if (currentMessageObject.isOutOwner()) {
-                    drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground);
+                    drawViewsAndRepliesLayout(canvas, layoutHeight, alpha, timeYOffset, timeX, 1f, drawSelectionBackground, fromParent);
                 }
                 transitionParams.lastStatusDrawableParams = transitionParams.createStatusDrawableParams();
 
@@ -22492,7 +22595,7 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         return timeY;
     }
 
-    private void drawViewsAndRepliesLayout(Canvas canvas, float layoutHeight, float alpha, float timeYOffset, float timeX, float progress, boolean drawSelectionBackground) {
+    private void drawViewsAndRepliesLayout(Canvas canvas, float layoutHeight, float alpha, float timeYOffset, float timeX, float progress, boolean drawSelectionBackground, boolean fromParent) {
         boolean useScale = progress != 1f;
         float scale = 0.5f + 0.5f * progress;
         alpha *= progress;
@@ -22557,16 +22660,23 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 float trashSize = Math.max(dp(11), Theme.chat_timePaint.getTextSize() - dp(0.5f));
                 float trashTop = timeY + (timeLayout != null ? Math.max(0f, (timeLayout.getHeight() - trashSize) * 0.5f) : dp(0.5f));
                 float w = setDrawableBounds(trashDrawable, trashX, trashTop, trashSize);
-                if (mirrlyInsideLayerAlpha) {
+                float animProgress = mirrlyDeletedProgressFloat != null ? mirrlyDeletedProgressFloat.set(1f) : 1f;
+                float badgeScale = (useScale ? scale : 1f) * (0.68f + 0.32f * animProgress);
+                boolean badgeUseScale = useScale || animProgress < 0.999f;
+                float badgeAlphaFactor = Math.max(0.2f, animProgress);
+                if (mirrlyInsideLayerAlpha && !fromParent) {
+                    float contrib = alpha * alphaInternal * badgeAlphaFactor;
+                    if (!mirrlyTrashPendingDraw || contrib >= mirrlyTrashPendingAlpha) {
+                        mirrlyTrashPendingX = trashX;
+                        mirrlyTrashPendingY = trashTop;
+                        mirrlyTrashPendingSize = trashSize;
+                        mirrlyTrashPendingScale = badgeScale;
+                        mirrlyTrashPendingUseScale = badgeUseScale;
+                    }
                     mirrlyTrashPendingDraw = true;
-                    mirrlyTrashPendingX = trashX;
-                    mirrlyTrashPendingY = trashTop;
-                    mirrlyTrashPendingSize = trashSize;
-                    mirrlyTrashPendingScale = scale;
-                    mirrlyTrashPendingUseScale = useScale;
-                    mirrlyTrashPendingAlpha = alpha * alphaInternal;
+                    mirrlyTrashPendingAlpha = Math.min(1f, mirrlyTrashPendingAlpha + contrib);
                 } else {
-                    drawMirrlyTrashBadge(canvas, trashX, trashTop, trashSize, scale, useScale, alpha);
+                    drawMirrlyTrashBadge(canvas, trashX, trashTop, trashSize, badgeScale, badgeUseScale, alpha * badgeAlphaFactor);
                 }
                 offsetX += w + dp(4);
             }
@@ -25631,6 +25741,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         }
         if (selfChatTagGlassDrawable == null) {
             selfChatTagGlassDrawable = selfChatTagGlassFactory.create(this, selfChatTagGlassColorProvider);
+            selfChatTagGlassDrawable.setLiquidGlassEffectAllowed(false);
+            selfChatTagGlassDrawable.setExcludeFromGlobalLiquidGlass(true);
+            selfChatTagGlassDrawable.setPreferGlassSourceWithoutLens(true);
             selfChatTagGlassDrawable.setCallback(this);
         }
     }

@@ -404,7 +404,7 @@ public class MirrlyDeletedChatsListActivity extends BaseFragment implements Noti
             msg = fallback;
         }
         msg.dialog_id = summary.dialogId;
-        MessageObject obj = new MessageObject(currentAccount, msg, false, false);
+        MessageObject obj = new MessageObject(currentAccount, msg, true, false);
         obj.suppressMirrlyNoteBadge = true;
         obj.suppressMirrlyDeletedVisuals = true;
         return obj;

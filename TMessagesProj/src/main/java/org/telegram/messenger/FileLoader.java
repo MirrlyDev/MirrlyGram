@@ -1012,7 +1012,8 @@ public class FileLoader extends BaseController {
                 }
                 if (parentObject instanceof MessageObject) {
                     MessageObject messageObject = (MessageObject) parentObject;
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages() && messageObject.isSecretMedia()) {
+                    if (org.telegram.messenger.mirrly.MirrlyConfig.isSaveDeletedMessages()
+                            && (messageObject.isSecretMedia() || org.telegram.messenger.mirrly.MirrlyDeletedStorage.isEphemeralOrOnceMessage(messageObject.messageOwner))) {
                         org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount).precacheEphemeralMediaAsync(messageObject);
                     }
                     if (document != null && messageObject.putInDownloadsStore) {
@@ -1115,8 +1116,21 @@ public class FileLoader extends BaseController {
                 if (messageObject.isRoundVideo() || messageObject.isVoice() || messageObject.isAnyKindOfSticker() || messageObject.messageOwner.noforwards) {
                     return false;
                 }
+                if (messageObject.isSecretMedia()
+                        || org.telegram.messenger.mirrly.MirrlyDeletedStorage.isEphemeralOrOnceMessage(messageObject.messageOwner)
+                        || (messageObject.messageOwner != null && (messageObject.messageOwner.ttl > 0 || messageObject.messageOwner.destroyTime > 0))) {
+                    return false;
+                }
+                if (messageObject.isMirrlyDeleted()
+                        || (messageObject.messageOwner != null && messageObject.messageOwner.mirrlyDeleted)
+                        || org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount).hasDeletedRecord(dialogId, messageObject.getId())) {
+                    return false;
+                }
             } else {
                 if (metadata.messageType == MessageObject.TYPE_ROUND_VIDEO || metadata.messageType == MessageObject.TYPE_STICKER || metadata.messageType == MessageObject.TYPE_VOICE) {
+                    return false;
+                }
+                if (org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount).hasDeletedRecord(dialogId, metadata.messageId)) {
                     return false;
                 }
             }
@@ -1332,6 +1346,10 @@ public class FileLoader extends BaseController {
         return getPathToAttach(attach, null, false);
     }
 
+    public File getPathToAttachForAccount(TLRPC.Document document) {
+        return getPathToAttach(document, null, null, false, true);
+    }
+
     public File getPathToAttach(TLObject attach, boolean forceCache) {
         return getPathToAttach(attach, null, forceCache);
     }
@@ -1434,7 +1452,7 @@ public class FileLoader extends BaseController {
             return new File("");
         }
         if (documentId != 0) {
-            String path = getInstance(UserConfig.selectedAccount).getFileDatabase().getPath(documentId, dcId, type, useFileDatabaseQueue);
+            String path = getFileDatabase().getPath(documentId, dcId, type, useFileDatabaseQueue);
             if (path != null) {
                 return new File(path);
             }

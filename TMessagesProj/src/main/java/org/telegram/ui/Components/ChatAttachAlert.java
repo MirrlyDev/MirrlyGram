@@ -7481,7 +7481,10 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
 
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
         scrollableViewNoiseSuppressor.invalidateResultRenderNodes(iBlur3Capture, containerView.getWidth(), containerView.getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     @SuppressLint("ViewConstructor")

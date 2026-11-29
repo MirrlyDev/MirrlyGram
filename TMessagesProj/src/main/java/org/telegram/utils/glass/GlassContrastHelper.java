@@ -101,9 +101,13 @@ public final class GlassContrastHelper {
 
     public static float srgbScalarToWcag(float srgb) {
         final float c = MathUtils.clamp(srgb, 0f, 1f);
-        return c <= 0.04045f
-                ? (c / 12.92f)
-                : (float) Math.pow((c + 0.055f) / 1.055f, 2.4f);
+        final float scaled = c * 255f;
+        final int idx = (int) scaled;
+        if (idx >= 255) {
+            return SRGB_TO_LINEAR_LUT[255];
+        }
+        final float frac = scaled - idx;
+        return SRGB_TO_LINEAR_LUT[idx] + (SRGB_TO_LINEAR_LUT[idx + 1] - SRGB_TO_LINEAR_LUT[idx]) * frac;
     }
 
     public static float computeContrastRatio(int fgColor, float bgWcagLuma) {
@@ -1068,6 +1072,14 @@ public final class GlassContrastHelper {
         return resolveAdaptiveColorFromWcag(baseIconColor, wcag, false, isAccent);
     }
 
+    private static final int MAX_CACHED_BAND_CHILDREN = 12;
+    private static final ThreadLocal<View[]> BAND_CHILD_SCRATCH = new ThreadLocal<View[]>() {
+        @Override
+        protected View[] initialValue() {
+            return new View[MAX_CACHED_BAND_CHILDREN];
+        }
+    };
+
     /**
      * Evaluates N horizontal columns across a text element so letters crossing dark/light boundaries
      * dynamically receive per-column contrasting colors via a horizontal {@link android.graphics.LinearGradient}.
@@ -1104,6 +1116,53 @@ public final class GlassContrastHelper {
             return;
         }
 
+        // Hoist parent offset walks and vertical child pre-filtering out of the 5-column loop
+        final float clampedFallback = MathUtils.clamp(fallbackBgLuma, 0f, 1f);
+        final float offsetX = listViewOrContainer != null ? getRelOffsetX(hostView, listViewOrContainer) : getWindowX(hostView);
+        final float offsetY = listViewOrContainer != null ? getRelOffsetY(hostView, listViewOrContainer) : getWindowY(hostView);
+        final float zoneTop = offsetY + localTop;
+        final float zoneBottom = offsetY + localBottom;
+        final float bandZoneLeft = offsetX + localLeft;
+        final float bandZoneRight = offsetX + localRight;
+        final boolean hasBackdrop = backdropSource != null || backdropDrawable != null;
+        final int refW = viewportW > 0 ? viewportW : (listViewOrContainer != null && listViewOrContainer.getWidth() > 0 ? listViewOrContainer.getWidth() : 1080);
+        final int refH = viewportH > 0 ? viewportH : (listViewOrContainer != null && listViewOrContainer.getHeight() > 0 ? listViewOrContainer.getHeight() : 1920);
+        final float ry0 = MathUtils.clamp(zoneTop / Math.max(1f, refH), 0f, 1f);
+        final float ry1 = MathUtils.clamp(zoneBottom / Math.max(1f, refH), 0f, 1f);
+
+        final RecyclerListView parentList = listViewOrContainer instanceof RecyclerListView ? (RecyclerListView) listViewOrContainer : null;
+        final boolean hasSectionDecoration = parentList != null && parentList.hasSections();
+        final float sectionBackdrop = hasSectionDecoration
+                ? computeLuminance(parentList.getSectionsBackdropColor())
+                : clampedFallback;
+
+        View[] hitChildren = null;
+        int hitCount = 0;
+        if (listViewOrContainer != null && listViewOrContainer.getChildCount() > 0) {
+            hitChildren = BAND_CHILD_SCRATCH.get();
+            final int childCount = listViewOrContainer.getChildCount();
+            for (int cIdx = 0; cIdx < childCount && hitCount < MAX_CACHED_BAND_CHILDREN; cIdx++) {
+                final View child = listViewOrContainer.getChildAt(cIdx);
+                if (child == null || child == hostView || child.getVisibility() != View.VISIBLE || child.getAlpha() <= 0.05f) {
+                    continue;
+                }
+                final int cw = child.getWidth();
+                final int ch = child.getHeight();
+                if (cw <= 0 || ch <= 0) {
+                    continue;
+                }
+                final float cTop = child.getY();
+                if (cTop >= zoneBottom || cTop + ch <= zoneTop) {
+                    continue;
+                }
+                final float cLeft = child.getX();
+                if (cLeft >= bandZoneRight || cLeft + cw <= bandZoneLeft) {
+                    continue;
+                }
+                hitChildren[hitCount++] = child;
+            }
+        }
+
         final int n = HorizontalAdaptiveBand.SAMPLE_COUNT;
         final float colHalf = Math.max(AndroidUtilities.dpf2(6f), spanW / (n * 1.4f));
         float minWcag = 1f;
@@ -1116,16 +1175,77 @@ public final class GlassContrastHelper {
             final float frac = i / (float) (n - 1);
             final float cx = localLeft + spanW * frac;
             final float sLeft = Math.max(localLeft, cx - colHalf);
-            final float sRight = Math.min(localRight, cx + colHalf);
-            final float under = estimateUnderlyingLuminanceInBand(
-                    hostView,
-                    listViewOrContainer,
-                    sLeft, localTop, Math.max(sLeft + 1f, sRight), localBottom,
-                    backdropSource, backdropDrawable,
-                    viewportW, viewportH,
-                    fallbackBgLuma,
-                    rp
-            );
+            final float sRight = Math.max(sLeft + 1f, Math.min(localRight, cx + colHalf));
+            final float zLeft = offsetX + sLeft;
+            final float zRight = offsetX + sRight;
+
+            float colBackdrop = clampedFallback;
+            if (hasBackdrop) {
+                final float rx0 = MathUtils.clamp(zLeft / Math.max(1f, refW), 0f, 1f);
+                final float rx1 = MathUtils.clamp(zRight / Math.max(1f, refW), 0f, 1f);
+                colBackdrop = estimateBackdropLuminanceInRegion(backdropSource, backdropDrawable, rx0, ry0, rx1, ry1, clampedFallback);
+            }
+
+            final float under;
+            if (hitCount == 0 || hitChildren == null) {
+                under = hasSectionDecoration ? sectionBackdrop : colBackdrop;
+            } else {
+                final float zoneArea = Math.max(1f, (zRight - zLeft) * (zoneBottom - zoneTop));
+                final float effBg = hasSectionDecoration ? sectionBackdrop : colBackdrop;
+                float weightedLumaSum = 0f;
+                float totalCoverage = 0f;
+                for (int cIdx = 0; cIdx < hitCount; cIdx++) {
+                    final View child = hitChildren[cIdx];
+                    final float cLeft = child.getX();
+                    final float cTop = child.getY();
+                    final float overlapLeft = Math.max(zLeft, cLeft);
+                    final float overlapRight = Math.min(zRight, cLeft + child.getWidth());
+                    if (overlapRight <= overlapLeft) {
+                        continue;
+                    }
+                    final float overlapTop = Math.max(zoneTop, cTop);
+                    final float overlapBottom = Math.min(zoneBottom, cTop + child.getHeight());
+                    if (overlapBottom <= overlapTop) {
+                        continue;
+                    }
+                    final float overlapArea = ((overlapRight - overlapLeft) * (overlapBottom - overlapTop)) * child.getAlpha();
+                    final float childWeight = MathUtils.clamp(overlapArea / zoneArea, 0f, 1f);
+                    if (childWeight <= 0.005f) {
+                        continue;
+                    }
+                    float sectionBase = effBg;
+                    if (hasSectionDecoration && parentList.isVisualSectionChild(child)) {
+                        final int secPad = parentList.getSectionHorizontalPadding();
+                        final float secLeft = secPad;
+                        final float secRight = Math.max(secLeft, parentList.getWidth() - secPad);
+                        final float secOverlapW = Math.max(0f, Math.min(overlapRight, secRight) - Math.max(overlapLeft, secLeft));
+                        final float ovW = Math.max(1f, overlapRight - overlapLeft);
+                        final float secCov = MathUtils.clamp(secOverlapW / ovW, 0f, 1f);
+                        final float cardLuma = computeColorContrastLuminance(parentList.getSectionSurfaceColor(), effBg);
+                        sectionBase = cardLuma * secCov + effBg * (1f - secCov);
+                    }
+                    final float childLuma = estimateChildLuminanceInLocalRect(
+                            child,
+                            overlapLeft - cLeft,
+                            overlapTop - cTop,
+                            overlapRight - cLeft,
+                            overlapBottom - cTop,
+                            sectionBase,
+                            rp,
+                            0
+                    );
+                    weightedLumaSum += childLuma * childWeight;
+                    totalCoverage += childWeight;
+                }
+                if (totalCoverage <= 0.02f) {
+                    under = effBg;
+                } else {
+                    final float normCoverage = MathUtils.clamp(totalCoverage, 0f, 1f);
+                    final float measuredLuma = weightedLumaSum / totalCoverage;
+                    under = MathUtils.clamp(measuredLuma * normCoverage + effBg * (1f - normCoverage), 0f, 1f);
+                }
+            }
+
             final float effSrgb = computeEffectiveGlassLuminance(glassBgColor, under, liquidShaderActive);
             final float wcag = computeCompositeWcagLuminance(glassBgColor, under);
             outBand.columnEffSrgb[i] = effSrgb;
@@ -1139,6 +1259,12 @@ public final class GlassContrastHelper {
                 darkCount++;
             } else {
                 lightCount++;
+            }
+        }
+
+        if (hitChildren != null) {
+            for (int cIdx = 0; cIdx < hitCount; cIdx++) {
+                hitChildren[cIdx] = null;
             }
         }
 
@@ -1156,8 +1282,32 @@ public final class GlassContrastHelper {
         outBand.solidColor = uniformColor;
         outBand.gradientWidth = Math.max(1, Math.round(spanW));
         outBand.haloStrength = mixedZones
-                ? 0.68f
-                : ((avgWcag > 0.08f && avgWcag < 0.35f) ? 0.62f : (outBand.avgInvertFactor > 0.01f ? 0.55f : 0.25f));
+                ? 0.64f
+                : ((avgWcag > 0.11f && avgWcag < 0.28f) ? 0.52f : 0f);
+    }
+
+    public static int computeContainerScrollSignature(@Nullable ViewGroup container) {
+        if (container == null) {
+            return 0;
+        }
+        final int count = container.getChildCount();
+        final int stepPx = Math.max(1, AndroidUtilities.dp(6));
+        int sig = count * 31 + (container.getScrollY() / stepPx);
+        if (count > 0) {
+            final View first = container.getChildAt(0);
+            if (first != null) {
+                sig = sig * 31 + Math.round(first.getY() / stepPx);
+                sig = sig * 31 + System.identityHashCode(first);
+            }
+            if (count > 1) {
+                final View last = container.getChildAt(count - 1);
+                if (last != null) {
+                    sig = sig * 31 + Math.round(last.getY() / stepPx);
+                    sig = sig * 31 + System.identityHashCode(last);
+                }
+            }
+        }
+        return sig;
     }
 
     private static float crispContrastCurve(float t) {
@@ -1216,7 +1366,7 @@ public final class GlassContrastHelper {
         }
         final int alpha = Color.alpha(textColor);
         final float clamped = MathUtils.clamp(strength, 0f, 1f);
-        if (clamped < 0.45f || alpha == 0) {
+        if (clamped < 0.48f || alpha == 0) {
             paint.clearShadowLayer();
             return;
         }

@@ -488,8 +488,18 @@ void initWebRTC(JNIEnv *env) {
 }
 
 extern "C"
-JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeGroupNativeInstance(JNIEnv *env, jclass clazz, jobject instanceObj, jstring logFilePath, jboolean highQuality, jlong videoCapturer, jboolean screencast, jboolean noiseSupression, jboolean conference) {
+JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeGroupNativeInstance(JNIEnv *env, jclass clazz, jobject instanceObj, jstring logFilePath, jboolean highQuality, jlong videoCapturer, jboolean screencast, jboolean noiseSupression, jboolean conference, jobject proxyClass, jint audioBitrateKbps, jint videoBitrateKbps) {
     initWebRTC(env);
+
+    std::shared_ptr<Proxy> proxy = nullptr;
+    if (proxyClass != nullptr && !env->IsSameObject(proxyClass, nullptr)) {
+        JavaObject proxyObject(env, proxyClass);
+        proxy = std::make_shared<Proxy>();
+        proxy->host = tgvoip::jni::JavaStringToStdString(env, proxyObject.getStringField("host"));
+        proxy->port = static_cast<uint16_t>(proxyObject.getIntField("port"));
+        proxy->login = tgvoip::jni::JavaStringToStdString(env, proxyObject.getStringField("login"));
+        proxy->password = tgvoip::jni::JavaStringToStdString(env, proxyObject.getStringField("password"));
+    }
 
     std::shared_ptr<VideoCaptureInterface> videoCapture;
     if (videoCapturer) {
@@ -574,10 +584,13 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeGrou
                 });
             },
             .videoCapture = videoCapture,
+            .outgoingAudioBitrateKbit = audioBitrateKbps > 0 ? (int) audioBitrateKbps : 32,
             .videoContentType = screencast ? VideoContentType::Screencast : VideoContentType::Generic,
             .initialEnableNoiseSuppression = (bool) noiseSupression,
+            .maxOutgoingVideoBitrateKbit = videoBitrateKbps > 0 ? (int) videoBitrateKbps : 1200,
             .e2eEncryptDecrypt = e2eEncryptDecrypt,
             .isConference = (bool) conference,
+            .proxy = proxy,
     };
     if (!screencast) {
         descriptor.requestAudioBroadcastPart = [platformContext](int64_t timestamp, int64_t duration, std::function<void(BroadcastPart &&)> callback) -> std::shared_ptr<BroadcastPartTask> {
@@ -950,10 +963,12 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
             },
     };
     descriptor.version = v;
+    const bool hasProxy = !env->IsSameObject(proxyClass, nullptr);
 
     for (int i = 0, size = env->GetArrayLength(endpoints); i < size; i++) {
         JavaObject endpointObject(env, env->GetObjectArrayElement(endpoints, i));
         bool isRtc = endpointObject.getBooleanField("isRtc");
+        std::string endpointIpv6 = hasProxy ? std::string() : tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6"));
         if (isRtc) {
             RtcServer rtcServer;
             rtcServer.id = static_cast<uint8_t>(endpointObject.getIntField("reflectorId"));
@@ -962,7 +977,7 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
             rtcServer.login = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("username"));
             rtcServer.password = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("password"));
             rtcServer.isTurn = endpointObject.getBooleanField("turn");
-            pushRtcServerWithIpv6(descriptor.rtcServers, std::move(rtcServer), tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6")));
+            pushRtcServerWithIpv6(descriptor.rtcServers, std::move(rtcServer), endpointIpv6);
         } else {
             RtcServer rtcServer;
             rtcServer.id = static_cast<uint8_t>(endpointObject.getIntField("reflectorId"));
@@ -972,11 +987,11 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
             rtcServer.password = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("password"));
             rtcServer.isTurn = true;
             rtcServer.isTcp = endpointObject.getBooleanField("tcp");
-            pushRtcServerWithIpv6(descriptor.rtcServers, std::move(rtcServer), tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6")));
+            pushRtcServerWithIpv6(descriptor.rtcServers, std::move(rtcServer), endpointIpv6);
 
             Endpoint endpoint;
             endpoint.endpointId = endpointObject.getLongField("id");
-            endpoint.host = EndpointHost{tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv4")), tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6"))};
+            endpoint.host = EndpointHost{tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv4")), endpointIpv6};
             endpoint.port = static_cast<uint16_t>(endpointObject.getIntField("port"));
             endpoint.type = parseEndpointType(env, endpointObject.getIntField("type"));
             jbyteArray peerTag = endpointObject.getByteArrayField("peerTag");
@@ -984,6 +999,9 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
                 jbyte *peerTagBytes = env->GetByteArrayElements(peerTag, nullptr);
                 memcpy(endpoint.peerTag, peerTagBytes, 16);
                 env->ReleaseByteArrayElements(peerTag, peerTagBytes, JNI_ABORT);
+            }
+            if (endpoint.type == EndpointType::TcpRelay) {
+                descriptor.config.allowTCP = true;
             }
            descriptor.endpoints.push_back(std::move(endpoint));
         }

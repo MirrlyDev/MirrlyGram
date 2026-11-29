@@ -13,6 +13,8 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyGhostConfig;
+import org.telegram.messenger.mirrly.MirrlyGhostController;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyVaultStorage;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
@@ -45,6 +47,11 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
     private static final int ID_CAT_INTERFACE = 16;
     private static final int ID_CAT_TRANSLATOR = 17;
     private static final int ID_CAT_POWER = 18;
+    private static final int ID_CAT_NOTIFICATIONS = 19;
+    private static final int ID_CAT_CALLS = 20;
+    private static final int ID_CAT_GHOST = 21;
+    private static final int ID_CAT_PLUGINS = 22;
+    private static final int ID_CAT_MEDIA = 23;
 
     private static final int ID_SEARCH_BASE = 100;
 
@@ -96,6 +103,11 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         static final int ACTION_DELETED_CHAT = 17;
         static final int ACTION_DELETED_CHATS_LIST = 18;
         static final int ACTION_POWER = 19;
+        static final int ACTION_NOTIFICATIONS = 20;
+        static final int ACTION_CALLS = 21;
+        static final int ACTION_GHOST = 22;
+        static final int ACTION_PLUGINS = 23;
+        static final int ACTION_MEDIA_RESCUE = 24;
 
         SearchTarget(int id, int actionType, int iconTop, int iconBottom, int iconRes, int titleRes, int categoryRes, int keywordsRes, String extraKeywords) {
             this.id = id;
@@ -123,6 +135,12 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyTranslatorSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyPowerStatsUpdated);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyPowerPolicyChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyGhostModeChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.pluginsUpdated);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.pluginsPySdkInfoChanged);
         return super.onFragmentCreate();
     }
 
@@ -137,6 +155,12 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyTranslatorSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyPowerStatsUpdated);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyPowerPolicyChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyGhostModeChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.pluginsUpdated);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.pluginsPySdkInfoChanged);
         super.onFragmentDestroy();
     }
 
@@ -146,6 +170,12 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 2, SearchTarget.ACTION_NETWORK, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyNetworkTlsEnable, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwTls, "tls 1.2 1.3 sni"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 3, SearchTarget.ACTION_NETWORK, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyNetworkTlsSplit, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwTlsSplit, "fragment split clienthello"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 44, SearchTarget.ACTION_NETWORK, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyNetworkFlowsealPerDcEnable, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwFlowsealPerDc, "cdn flowseal dc datacenter media isolated"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 64, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwMedia, "media rescue photo video 429 cdn worker sni port 80 gateway"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 65, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaTlsSplitAll, R.string.MirrlyMediaTitle, R.string.MirrlySettingsSearchKwMedia, "sni split all domains tls clienthello"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 66, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaHttpFallback, R.string.MirrlyMediaTitle, R.string.MirrlySettingsSearchKwMedia, "http port 80 fallback ws"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 67, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaSafeSocks5, R.string.MirrlyMediaTitle, R.string.MirrlySettingsSearchKwMedia, "socks5 safe media handshake spinner"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 68, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaCdnStripe, R.string.MirrlyMediaTitle, R.string.MirrlySettingsSearchKwMedia, "flowseal cdn stripe 429 rotation"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 69, SearchTarget.ACTION_MEDIA_RESCUE, IconBackgroundColors.BLUE_ALT.top, IconBackgroundColors.BLUE_ALT.bottom, R.drawable.settings_data, R.string.MirrlyMediaGroupWorkerHeader, R.string.MirrlyMediaTitle, R.string.MirrlySettingsSearchKwMedia, "cloudflare worker media gateway 220 93 passthrough"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 4, SearchTarget.ACTION_NETWORK, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyNetworkReconnect, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwReconnect, "socket reconnect"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 5, SearchTarget.ACTION_PROXY_LIST, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyNetworkProxyList, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwProxyList, "proxy list"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 38, SearchTarget.ACTION_DATACENTER_STATUS, IconBackgroundColors.CYAN.top, IconBackgroundColors.CYAN.bottom, R.drawable.mirrly_settings_engine, R.string.MirrlyDatacenterStatusTitle, R.string.MirrlySettingsNetworkTitle, R.string.MirrlySettingsSearchKwDatacenter, "datacenter dc ping status"));
@@ -163,6 +193,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 16, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyChatsReceiveSound, R.string.MirrlySettingsChatsTitle, R.string.MirrlySettingsSearchKwChatSounds, "sound receive message mute"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 22, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyChatsShowOwnTag, R.string.MirrlySettingsChatsTitle, R.string.MirrlySettingsSearchKwChatTags, "tag rank badge admin role own"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 39, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyVibrationDisableAll, R.string.MirrlySettingsChatsTitle, R.string.MirrlySettingsSearchKwVibration, "vibration haptic tactile disable mute off"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 62, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyChatsHideBlockedUsers, R.string.MirrlySettingsChatsTitle, R.string.MirrlySettingsSearchKwBlocked, "blacklist block hide users ignore"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 12, SearchTarget.ACTION_SUPPORT, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.mirrly_settings_support, R.string.MirrlySettingsSupportTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwSupport, "donate cloudtips yandex dalink"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 13, SearchTarget.ACTION_ABOUT, 0xFF8A68F7, 0xFF5B4CE6, R.drawable.settings_mirrly, R.string.MirrlySettingsAboutTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwAbout, "about github gpl license"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 14, SearchTarget.ACTION_PROFILE, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.mirrly_settings_phone, R.string.MirrlySettingsProfileTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwProfile, "phone hide spoof spoiler number"));
@@ -171,6 +202,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 19, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassHeader, R.string.MirrlySettingsCustomizationTitle, R.string.MirrlySettingsSearchKwCustomization, "glass liquid blur opacity refraction rim saturation"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 20, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassDialogsHeader, R.string.MirrlyGlassHeader, R.string.MirrlySettingsSearchKwCustomization, "dialogs header proxy donate floating glass pill circle"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 21, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassEverywhereToggle, R.string.MirrlyGlassHeader, R.string.MirrlySettingsSearchKwCustomization, "liquid glass everywhere adapt blur interface"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 63, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassQualityTitle, R.string.MirrlyGlassHeader, R.string.MirrlySettingsSearchKwPower, "glass performance eco balanced maximum battery thermal fps downsample"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 23, SearchTarget.ACTION_INTERFACE_HOME, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.mirrly_settings_interface, R.string.MirrlySettingsInterfaceTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwInterface, "interface home bottom bar menu"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 24, SearchTarget.ACTION_INTERFACE_HOME, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.mirrly_settings_interface, R.string.MirrlyInterfaceHideStories, R.string.MirrlySettingsInterfaceTitle, R.string.MirrlySettingsSearchKwInterfaceHome, "stories hide top feed"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 25, SearchTarget.ACTION_INTERFACE_HOME, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.mirrly_settings_interface, R.string.MirrlyInterfaceHideArchive, R.string.MirrlySettingsInterfaceTitle, R.string.MirrlySettingsSearchKwInterfaceHome, "archive hide chats list"));
@@ -188,7 +220,21 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 37, SearchTarget.ACTION_TRANSLATOR, 0xFF20B4A6, 0xFF13899E, R.drawable.msg_translate, R.string.MirrlyTranslatorMsgButtonToggle, R.string.MirrlyTranslatorSettingsTitle, R.string.MirrlySettingsSearchKwTranslator, "translate button message bubble toggle"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 45, SearchTarget.ACTION_POWER, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.settings_power, R.string.MirrlyPowerTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwPower, "power battery energy eco mah mw push keepalive wakelock thermal doze"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 46, SearchTarget.ACTION_POWER, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.settings_power, R.string.MirrlyPowerAutoEcoTitle, R.string.MirrlyPowerTitle, R.string.MirrlySettingsSearchKwPower, "auto eco battery threshold saver"));
-        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 47, SearchTarget.ACTION_POWER, IconBackgroundColors.ORANGE_DEEP.top, IconBackgroundColors.ORANGE_DEEP.bottom, R.drawable.msg_notifications, R.string.MirrlyPowerPushSectionHeader, R.string.MirrlyPowerTitle, R.string.MirrlySettingsSearchKwPower, "push service keepalive interval alarm wakelock notifications"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 47, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwNotifications, "notifications push service keepalive interval alarm wakelock stealth banner hide"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 48, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifBannerRow, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "hide banner foreground notification channel silent"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 49, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifKeepDeleted, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "deleted messages notification shade keep"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 50, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifActionsHeader, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "buttons reply mark read mute 1h"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 51, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwCalls, "calls without vpn voip edge cluster ping"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 52, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsAudioQualityHeader, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "opus voice bitrate hd 64 128 quality"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 53, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsDspHeader, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "noise suppression echo cancellation agc microphone tcp"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 54, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsConfirmOutgoingToggle, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "confirm outgoing call muted videochat"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 55, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwGhost, "ghost stealth invisible offline read typing stories lock"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 56, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlyGhostOptDontReadMessages, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsSearchKwGhost, "dont read messages receipt checkmark"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 57, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlyGhostOptDontReadStories, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsSearchKwGhost, "dont read stories view stealth"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 58, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlyGhostOptDontSendOnline, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsSearchKwGhost, "dont send online offline status presence"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 59, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlyGhostOptDontSendTyping, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsSearchKwGhost, "dont send typing upload recording progress"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 60, SearchTarget.ACTION_GHOST, 0xFF6373B8, 0xFF3B4982, R.drawable.mirrly_settings_ghost, R.string.MirrlyGhostOptAutoOffline, R.string.MirrlySettingsGhostTitle, R.string.MirrlySettingsSearchKwGhost, "auto offline packet status"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 61, SearchTarget.ACTION_PLUGINS, IconBackgroundColors.BLUE.top, IconBackgroundColors.BLUE.bottom, R.drawable.msg_plugins, R.string.Plugins, R.string.MirrlySettingsTitle, R.string.PluginsInfo, "plugins catalog python sdk extensions scripts hooks"));
     }
 
     @Override
@@ -274,7 +320,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
     }
 
     private String formatVaultBadge() {
-        int notes = MirrlyVaultStorage.getNotesCount();
+        int notes = MirrlyVaultStorage.getInstance(currentAccount).getNotesCount();
         int deleted = org.telegram.messenger.mirrly.MirrlyDeletedStorage.getInstance(currentAccount).getCount();
         int total = notes + deleted;
         return total > 0 ? String.valueOf(total) : "";
@@ -365,6 +411,24 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 snapshot.getShortBadge()
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_MEDIA,
+                IconBackgroundColors.BLUE_ALT.top,
+                IconBackgroundColors.BLUE_ALT.bottom,
+                R.drawable.settings_data,
+                LocaleController.getString(R.string.MirrlyMediaTitle),
+                LocaleController.getString(R.string.MirrlyMediaHubSub),
+                MirrlyMediaRescueActivity.getShortHubBadge()
+        ));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_CALLS,
+                IconBackgroundColors.GREEN.top,
+                IconBackgroundColors.GREEN.bottom,
+                R.drawable.settings_calls,
+                LocaleController.getString(R.string.MirrlyCallsTitle),
+                LocaleController.getString(R.string.MirrlyCallsHubSub),
+                MirrlyCallsSettingsActivity.getShortHubBadge()
+        ));
+        items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_POWER,
                 IconBackgroundColors.ORANGE_DEEP.top,
                 IconBackgroundColors.ORANGE_DEEP.bottom,
@@ -372,6 +436,24 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 LocaleController.getString(R.string.MirrlyPowerTitle),
                 LocaleController.getString(R.string.MirrlyPowerHubSub),
                 org.telegram.messenger.mirrly.MirrlyPowerTelemetry.getHubShortBadge()
+        ));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_NOTIFICATIONS,
+                IconBackgroundColors.RED.top,
+                IconBackgroundColors.RED.bottom,
+                R.drawable.settings_sounds,
+                LocaleController.getString(R.string.MirrlySettingsNotificationsTitle),
+                LocaleController.getString(R.string.MirrlySettingsNotificationsSub),
+                MirrlyNotificationsSettingsActivity.getShortHubBadge()
+        ));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_GHOST,
+                0xFF6373B8,
+                0xFF3B4982,
+                R.drawable.mirrly_settings_ghost,
+                LocaleController.getString(R.string.MirrlySettingsGhostTitle),
+                LocaleController.getString(R.string.MirrlySettingsGhostSub),
+                MirrlyGhostConfig.getHubShortBadge(currentAccount)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_VAULT,
@@ -423,6 +505,15 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 LocaleController.getString(R.string.MirrlySettingsInterfaceTitle),
                 LocaleController.getString(R.string.MirrlySettingsInterfaceSub)
         ));
+        items.add(SettingsActivity.SettingCell.Factory.of(
+                ID_CAT_PLUGINS,
+                IconBackgroundColors.BLUE.top,
+                IconBackgroundColors.BLUE.bottom,
+                R.drawable.msg_plugins,
+                LocaleController.getString(R.string.Plugins),
+                LocaleController.getString(R.string.MirrlySettingsPluginsSub),
+                formatPluginsBadge()
+        ));
         items.add(UItem.asShadow(null));
 
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -462,8 +553,24 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 presentFragment(new MirrlyNetworkSettingsActivity());
                 break;
 
+            case ID_CAT_MEDIA:
+                presentFragment(new MirrlyMediaRescueActivity());
+                break;
+
+            case ID_CAT_CALLS:
+                presentFragment(new MirrlyCallsSettingsActivity());
+                break;
+
             case ID_CAT_POWER:
                 presentFragment(new MirrlyPowerActivity());
+                break;
+
+            case ID_CAT_NOTIFICATIONS:
+                presentFragment(new MirrlyNotificationsSettingsActivity());
+                break;
+
+            case ID_CAT_GHOST:
+                presentFragment(new MirrlyGhostSettingsActivity());
                 break;
 
             case ID_CAT_VAULT:
@@ -488,6 +595,10 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
 
             case ID_CAT_INTERFACE:
                 presentFragment(new MirrlyInterfaceSettingsActivity());
+                break;
+
+            case ID_CAT_PLUGINS:
+                presentFragment(new com.exteragram.messenger.plugins.ui.PluginsActivity());
                 break;
 
             case ID_OPEN_ABOUT:
@@ -556,6 +667,21 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
             case SearchTarget.ACTION_POWER:
                 presentFragment(new MirrlyPowerActivity());
                 break;
+            case SearchTarget.ACTION_NOTIFICATIONS:
+                presentFragment(new MirrlyNotificationsSettingsActivity());
+                break;
+            case SearchTarget.ACTION_CALLS:
+                presentFragment(new MirrlyCallsSettingsActivity());
+                break;
+            case SearchTarget.ACTION_GHOST:
+                presentFragment(new MirrlyGhostSettingsActivity());
+                break;
+            case SearchTarget.ACTION_PLUGINS:
+                presentFragment(new com.exteragram.messenger.plugins.ui.PluginsActivity());
+                break;
+            case SearchTarget.ACTION_MEDIA_RESCUE:
+                presentFragment(new MirrlyMediaRescueActivity());
+                break;
         }
     }
 
@@ -574,6 +700,65 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
             );
             return true;
         }
+        if (item.id == ID_CAT_CALLS && view != null) {
+            org.telegram.ui.Components.ItemOptions options = org.telegram.ui.Components.ItemOptions.makeOptions(this, view);
+            if (listView != null) {
+                options.setScrimViewBackground(listView.getClipBackground(view));
+            }
+            boolean enabled = MirrlyConfig.isVoipProxyEnabled();
+            options.add(
+                    R.drawable.msg_calls,
+                    LocaleController.getString(enabled ? R.string.MirrlyCallsMenuToggleBypassOff : R.string.MirrlyCallsMenuToggleBypassOn),
+                    () -> {
+                        MirrlyConfig.setVoipProxyEnabled(!enabled);
+                        refreshAllState();
+                    }
+            );
+            options.add(
+                    R.drawable.msg_retry,
+                    LocaleController.getString(R.string.MirrlyCallsMenuCheckPing),
+                    () -> org.telegram.messenger.mirrly.voip.MirrlyCallNodesController.checkAll(true)
+            );
+            options.show();
+            return true;
+        }
+        if (item.id == ID_CAT_GHOST && view != null) {
+            org.telegram.ui.Components.ItemOptions options = org.telegram.ui.Components.ItemOptions.makeOptions(this, view);
+            if (listView != null) {
+                options.setScrimViewBackground(listView.getClipBackground(view));
+            }
+            boolean active = MirrlyGhostConfig.isMasterGhostActive(currentAccount);
+            options.add(
+                    R.drawable.mirrly_settings_ghost,
+                    LocaleController.getString(active ? R.string.MirrlyGhostHubMenuDisable : R.string.MirrlyGhostHubMenuEnable),
+                    () -> {
+                        int res = MirrlyGhostController.toggleMasterGhost(currentAccount);
+                        if (res == MirrlyGhostController.TOGGLE_RESULT_ALL_LOCKED) {
+                            org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                            org.telegram.ui.Components.BulletinFactory.of(this)
+                                    .createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.MirrlyGhostToastAllLocked))
+                                    .show();
+                        } else {
+                            org.telegram.ui.Components.BulletinFactory.of(this)
+                                    .createSimpleBulletin(
+                                            res == MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
+                                            LocaleController.getString(res == MirrlyGhostController.TOGGLE_RESULT_ENABLED
+                                                    ? R.string.MirrlyGhostToastEnabled
+                                                    : R.string.MirrlyGhostToastDisabled)
+                                    )
+                                    .show();
+                        }
+                        refreshAllState();
+                    }
+            );
+            options.add(
+                    R.drawable.msg_settings,
+                    LocaleController.getString(R.string.MirrlyGhostHubMenuOpen),
+                    () -> presentFragment(new MirrlyGhostSettingsActivity())
+            );
+            options.show();
+            return true;
+        }
         return false;
     }
 
@@ -584,6 +769,25 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         }
     }
 
+    private String formatPluginsBadge() {
+        if (!com.exteragram.messenger.plugins.PluginsController.isPluginEngineSupported()) {
+            return null;
+        }
+        if (com.exteragram.messenger.ExteraConfig.INSTANCE.getPluginsSafeMode()) {
+            return LocaleController.getString(R.string.PluginsSafeMode);
+        }
+        if (!com.exteragram.messenger.ExteraConfig.INSTANCE.getPluginsEngine()) {
+            return LocaleController.getString(R.string.NotificationsOff);
+        }
+        int active = 0;
+        for (com.exteragram.messenger.plugins.Plugin p : com.exteragram.messenger.plugins.PluginsController.getInstance().getPlugins().values()) {
+            if (p != null && p.isEnabled()) {
+                active++;
+            }
+        }
+        return active > 0 ? String.valueOf(active) : null;
+    }
+
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.proxySettingsChanged
@@ -592,7 +796,13 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 || id == NotificationCenter.mirrlyDeletedDidUpdate
                 || id == NotificationCenter.mirrlyTranslatorSettingsChanged
                 || id == NotificationCenter.mirrlyPowerStatsUpdated
-                || id == NotificationCenter.mirrlyPowerPolicyChanged) {
+                || id == NotificationCenter.mirrlyPowerPolicyChanged
+                || id == NotificationCenter.mirrlyNotificationSettingsChanged
+                || id == NotificationCenter.mirrlyVoipNodesCheckDone
+                || id == NotificationCenter.mirrlyCallSettingsChanged
+                || id == NotificationCenter.mirrlyGhostModeChanged
+                || id == NotificationCenter.pluginsUpdated
+                || id == NotificationCenter.pluginsPySdkInfoChanged) {
             refreshAllState();
         }
     }

@@ -90,7 +90,7 @@ Mirrlygram یک برنامه رایگان و متن‌باز است. می‌تو
   * ماژول‌های `Balancer`، `Recovery`، `Happy Eyeballs` (RFC 8305)، مفسر `DoH`، `Network Generation Guard` و `TrafficGuard` در هسته Rust.
   * انتخاب خودکار پورت آزاد در صورت اشغال بودن پورت، بازنشانی سوکت‌ها هنگام تغییر شبکه یا بیدار شدن صفحه و دکمه دستی «اتصال مجدد سوکت‌ها».
 * **تاریخچه ویرایش و یادداشت‌های محلی**:
-  * **تاریخچه تغییرات (`MirrlyVaultStorage`)**: ذخیره محلی تا `20` نسخه قبلی پیام‌های ویرایش‌شده روی دستگاه با امکان مشاهده از منوی زمینه پیام.
+  * **تاریخچه تغییرات (`MirrlyVaultStorage`)**: ذخیره محلی اختیاری (به‌صورت پیش‌فرض خاموش) تا `20` نسخه قبلی پیام‌های ویرایش‌شده روی دستگاه (به‌جز چت‌های محرمانه و محتوای خودنابودشونده) با امکان مشاهده از منوی زمینه پیام.
   * **چت یادداشت‌ها (`MirrlyNotesChatActivity`)**: یادداشت‌های مستقل، یادداشت متصل به چت یا پیام همراه با نشانگر `mirrly_note_badge` داخل حباب پیام، پشتیبانی آفلاین از رسانه، جستجو، فیلترها، سنجاق کردن، اسپویلر، انتخاب چندگانه، ویرایش و فوروارد به چت‌ها.
 * **نقشه، اعلان‌ها، رسانه و رابط کاربری**:
   * **نقشه‌های یاندکس (`YandexMapsProvider`)**: مشاهده و ارسال موقعیت مکانی با Yandex MapKit `4.19.0-lite` (اندروید `8.0+`) و باز کردن مسیرها در نقشه یاندکس.
@@ -125,7 +125,7 @@ Mirrlygram یک برنامه رایگان و متن‌باز است. می‌تو
 * **عیب‌یابی زنده**: پنجره عیب‌یابی وضعیت، آدرس و حالت فعال، مدت کارکرد، تعداد اتصالات فعال و کل، شمارنده خطاهای WebSocket و ریست‌ها، حجم ترافیک نشست و دکمه کپی گزارش را نمایش می‌دهد.
 
 ### مخزن محلی (`MirrlyVaultStorage`) و چت یادداشت‌ها (`MirrlyNotesChatActivity`)
-* **تاریخچه ویرایش پیام‌ها**: تا `20` نسخه قبلی پیام‌های ویرایش‌شده را به صورت محلی روی دستگاه ذخیره می‌کند. کنترل ثبت و پاک‌سازی تاریخچه در بخش `ذخیره‌سازی و یادداشت‌ها` قرار دارد.
+* **تاریخچه ویرایش پیام‌ها**: به‌صورت پیش‌فرض غیرفعال است؛ در صورت فعال‌سازی، تا `20` نسخه قبلی پیام‌های ویرایش‌شده را (به‌جز چت‌های محرمانه و محتوای خودنابودشونده) به‌صورت محلی روی دستگاه ذخیره می‌کند. کنترل ثبت و پاک‌سازی تاریخچه در بخش `ذخیره‌سازی و یادداشت‌ها` قرار دارد.
 * **یادداشت برای پیام‌ها، چت‌ها و یادداشت‌های آزاد**: می‌توان یادداشت را به یک پیام خاص، به کل چت متصل کرد یا مستقیماً در چت یادداشت‌ها نوشت. پیام‌های دارای یادداشت با نشانگر `mirrly_note_badge` داخل حباب مشخص می‌شوند.
 * **پشتیبانی آفلاین از رسانه**: عکس، ویدیو، پیام ویدیویی دایره‌ای، پیام صوتی، فایل صوتی، سند، استیکر، GIF، موقعیت مکانی، مخاطب، نظرسنجی و متن قالب‌بندی‌شده.
 * **جستجو و مدیریت**: جستجو با شمارنده نتایج، فیلترهای دسته‌بندی (`همه`، `پیام‌ها`، `یادداشت‌ها`، `رسانه`، `فایل‌ها`، `صوتی`، `اسپویلر`)، نوار یادداشت سنجاق‌شده، مخفی‌سازی متن با اسپویلر، انتخاب چندگانه، ویرایش و فوروارد به چت‌های تلگرام.
@@ -214,7 +214,7 @@ flowchart TD
 | `tlsClientHelloSplit` | `true` | قطعه‌بندی `ClientHello` هنگام فعال بودن TLS (`chrome124`) |
 | `cfProxyEnabled` | `true` | مسیریابی از طریق استخر داخلی Cloudflare Anycast CDN |
 | `workerDomain` | `""` | دامنه شخصی Cloudflare Worker WSS (اختیاری) |
-| `saveEditHistory` | `true` | ذخیره تا `20` نسخه محلی برای هر پیام ویرایش‌شده |
+| `saveEditHistory` | `false` | ذخیره تا `20` نسخه محلی برای هر پیام ویرایش‌شده (به‌جز چت‌های محرمانه و محتوای خودنابودشونده) |
 | `confirmMediaSend` | `false` | نمایش دیالوگ تایید پیش از ارسال استیکر |
 | `roundVideoBackCamera` | `false` | استفاده از دوربین پشت به صورت پیش‌فرض برای پیام‌های ویدیویی |
 | `mapProvider` | `1` (Yandex) | ارائه‌دهنده داخلی نقشه‌های یاندکس (`Android 8.0+`) |
@@ -238,36 +238,17 @@ MirrlyGram V2/
 │       │   └── ui/                # MirrlyGramSettingsActivity, MirrlyNetworkSettingsActivity,
 │       │                          # MirrlyVaultSettingsActivity, MirrlyChatsSettingsActivity,
 │       │                          # MirrlyNotesChatActivity, MirrlyAboutActivity, MirrlyUiKit, MirrlyVaultSheets
-│       ├── jniLibs/               # فایل‌های آماده libmirrlyengine.so (arm64-v8a، armeabi-v7a)
+│       ├── jniLibs/               # کتابخانه‌های بومی آماده: libmirrlyengine.so (arm64-v8a، armeabi-v7a) و libetgadblock.so
 │       └── res/                   # منابع و فایل‌های ترجمه (values، values-ru، values-fa)
 ├── TMessagesProj_App/             # ماژول ساخت APK نهایی (afat / bundleAfat)
 ├── TMessagesProj_Modules/media/   # ماژول‌های Media3 (ExoPlayer و رمزگشای FFmpeg)
-├── mirrlyengine/                  # هسته پروکسی بومی به زبان Rust (Tokio runtime)
-│   ├── src/
-│   │   ├── balancer.rs            # رتبه‌بندی دامنه‌ها بر اساس دیتاسنتر و نسل شبکه
-│   │   ├── bridge.rs              # چرخه حیات و مدیریت زمان اجرا
-│   │   ├── budget.rs              # کنترل بودجه اتصال و حذف درخواست‌های تکراری DoH
-│   │   ├── cfproxy.rs             # Cloudflare Anycast CDN، DoH و Happy Eyeballs (RFC 8305)
-│   │   ├── config.rs              # ساختارهای پیکربندی موتور
-│   │   ├── crypto.rs              # توابع رمزنگاری و تولید کلید مخفی
-│   │   ├── faketls.rs             # استتار FakeTLS و پردازش فریم‌ها
-│   │   ├── generation_guard.rs    # محافظت در برابر تداخل نسل‌های شبکه
-│   │   ├── lib.rs                 # رابط JNI (libmirrlyengine.so)
-│   │   ├── network_profile.rs     # پروفایل‌های شبکه و پارامترهای سوکت
-│   │   ├── node_independence.rs   # جداسازی نودها و مسیرها
-│   │   ├── proxy.rs               # درگاه MTProto و استخر اتصالات
-│   │   ├── recovery.rs            # بازیابی اتصال و تخلیه جریان‌ها
-│   │   ├── socks5.rs              # سرور SOCKS5 (127.0.0.1:10889)
-│   │   ├── tls_observability.rs   # شمارنده‌ها و تله‌متری نشست‌های TLS
-│   │   ├── traffic_guard.rs       # پایش و کنترل ترافیک
-│   │   └── ws.rs                  # انتقال WebSocket و قطعه‌بندی TLS
-│   ├── tests/                     # تست‌های یکپارچه هسته Rust
-│   └── Cargo.toml
 ├── Tools/                         # ابزارهای بیلد و پاک‌سازی کش (clean_mirrlygram.ps1)
 ├── docs/assets/                   # لوگوی پروژه (logo.png)
 ├── buildSrc/ & gradle/            # Gradle Wrapper (8.13) و پلاگین‌های بیلد تلگرام
 └── build.gradle                   # پیکربندی ساخت و کپی خودکار APK به release/
 ```
+
+> هسته پروکسی بومی Rust (`mirrlyengine` شامل Tokio runtime، `SOCKS5` روی `127.0.0.1:10889`، `MTProto` روی `127.0.0.1:1444`، `Cloudflare Anycast CDN`، `FakeTLS` و `WebSocket`) در مخزن جداگانه‌ای نگهداری می‌شود و فایل کامپایل‌شده `libmirrlyengine.so` در مسیر `TMessagesProj/src/main/jniLibs/` قرار می‌گیرد.
 
 ### پیش‌نیازهای ساخت از سورس‌کد
 
@@ -339,8 +320,26 @@ MirrlyGram V2/
 
 ## 12. امنیت، حریم خصوصی و مجوز
 
-* **ذخیره‌سازی فقط روی دستگاه**: تاریخچه ویرایش، یادداشت‌های محلی و رسانه‌های آفلاین در `MirrlyVaultStorage` منحصراً روی دستگاه کاربر ذخیره می‌شوند و به هیچ سرور خارجی ارسال نمی‌گردند.
-* **بدون ردیاب و تبلیغات**: در Mirrlygram هیچ SDK تبلیغاتی یا تله‌متری وجود ندارد.
+### حفاظت از ذخیره‌سازی محلی (`MirrlyVaultStorage`)
+
+* **رمزنگاری با `AndroidKeyStore` (`AES-256-GCM`)**: تاریخچه ویرایش پیام‌ها و یادداشت‌های محلی به جای `SharedPreferences` در فایل‌های دودویی مجزای هر حساب (`files/mirrly_vault/a<account>/vault_v1.enc`) با کلید ۲۵۶ بیتی `AndroidKeyStore` (`AES/GCM/NoPadding`، بردار IV تصادفی برای هر نوشتن، AAD مقید به `MirrlyVault:1:<account>` و نوشتن اتمیک `.tmp` + `fsync` + تغییر نام، بدون بازگشت به JSON متنی) ذخیره می‌شوند. پس از به‌روزرسانی، داده‌های قدیمی `mirrly_vault_store` به‌صورت یک‌باره مهاجرت داده شده و فایل `SharedPreferences` رمزنگاری‌نشده حذف می‌گردد.
+* **جداسازی کامل حساب‌ها**: هر حساب دارای نمونه مستقل `MirrlyVaultStorage`، پوشه رسانه‌های اختصاصی `files/mirrly_vault/a<account>/media/` و بررسی شناسه `owner_user_id` است که در صورت تغییر مالک، داده‌های قبلی را پاک می‌کند.
+* **پاک‌سازی خودکار هنگام حذف و خروج**: با حذف فیزیکی پیام‌ها، انقضای محتوای موقت، حذف گفتگو یا بازنشانی کانال در `MessagesStorage`، سوابق تاریخچه ویرایش، یادداشت‌های متصل و رسانه‌های آفلاین بی‌استفاده حذف می‌شوند. هنگام خروج از حساب (`MessagesController.performLogout`) متد `MirrlyVaultStorage.wipeAccount(currentAccount)` اجرا می‌شود.
+* **محدودیت‌های تاریخچه ویرایش**: ذخیره خودکار تاریخچه ویرایش (`saveEditHistory`) به‌صورت پیش‌فرض خاموش (`false`) است و چت‌های مخفی و پیام‌های خودتخریب‌شونده (`ttl > 0`, `ttl_period > 0`) از ثبت تاریخچه مستثنی هستند.
+
+### زیرساخت شبکه شخص ثالث و بررسی امنیت اتصالات
+
+در Mirrlygram هیچ SDK تبلیغاتی یا سرور تحلیلی/تله‌متری وجود ندارد. جدول زیر تمامی اجزای شبکه شخص ثالث، داده‌های ارسالی، نشانی‌ها و مکانیزم‌های اعتبارسنجی امنیت را مشخص می‌کند:
+
+| بخش | زمان فعال‌سازی | داده‌های ارسالی | نشانی‌ها و اندپوینت‌ها | بررسی امنیت و اعتبارسنجی گواهی |
+| :--- | :--- | :--- | :--- | :--- |
+| **Yandex MapKit** (`com.yandex.android:maps.mobile:4.19.0-lite`, `YandexMapsProvider`) | مقداردهی تنبل (Android 8.0+) فقط هنگام باز کردن نقشه یا انتخاب/مشاهده موقعیت | کلید SDK بیلد (`BuildConfig.YANDEX_MAPKIT_API_KEY`)، مختصات محدوده نقشه برای کاشی‌ها؛ مختصات دستگاه فقط با مجوز موقعیت مکانی سیستم‌عامل؛ پارامتر مسیر `rtext` فقط در صورت باز کردن مسیریاب توسط کاربر | سرورهای رسمی Yandex MapKit SDK؛ لینک مسیریابی خارجی `yandexmaps://maps.yandex.ru/?rtext=...` یا `https://yandex.ru/maps/?rtext=...` | انتقال HTTPS رسمی SDK با اعتبارسنجی زنجیره گواهی سیستم اندروید؛ بازگشت مرورگر وب منحصراً از `https://` استفاده می‌کند |
+| **موتور پروکسی داخلی** (`mirrlyengine` / `libmirrlyengine.so`) | هنگام فعال بودن پروکسی داخلی (`SOCKS5` روی `127.0.0.1:10889` بازه `10889..10938` و `MTProto` روی `127.0.0.1:1444` بازه `1444..1493`) | فقط ترافیک رمزنگاری‌شده MTProto (`tgnet`). هنگام استفاده از WebSocket روی Cloudflare CDN/Worker با TLS خارجی فعال، تنها TLS SNI استاندارد و هدرهای HTTP Upgrade ارسال می‌شود (به همراه `?dst=<dc_ipv4>` در مسیر Worker `/apiws`) | سرورهای WebSocket تلگرام (`kws1..kws5.web.telegram.org`)، استخر Cloudflare Anycast CDN یا `workerDomain` تنظیم‌شده توسط کاربر، DNS سیستم (`lookup_host`) + آدرس‌های Anycast پیش‌فرض (IPv4 مانند `162.159.192.1`, `104.16.249.249`, `172.67.74.152`, `188.114.97.1`, `104.21.234.180`, `188.114.96.1`؛ IPv6 مانند `2606:4700:4700::1111`, `2606:4700:4700::1001`) | TLS 1.2/1.3 از طریق `rustls` (`ring`) با بررسی سخت‌گیرانه گواهی X.509 برابر `webpki_roots::TLS_SERVER_ROOTS` و تطبیق نام میزبان SNI؛ جایگزینی IPهای Anycast فقط برای دامنه‌های تاییدشده Cloudflare (`is_cloudflare_domain`) مجاز است؛ `workerDomain` از کاراکترهای کنترلی/مسیر پاک‌سازی می‌شود (`sanitizeWorkerDomain`). حالت اختیاری FakeTLS (`dd`/`ee` بدون TLS خارجی) بر پایه `Obfuscated2` تلگرام عمل می‌کند |
+| **فهرست دامنه‌های پروکسی از راه دور** (`cfproxy.rs` در `mirrlyengine`) | فقط زمانی که TLS خارجی (`tlsEnabled`) فعال و کش محلی `cfproxy-domains.txt` منقضی شده باشد | درخواست HTTP `GET` ساده (`Host`، `User-Agent: Mozilla/5.0 tg-ws-proxy-android`، `Accept-Encoding: identity`، `Connection: close`). **هیچ شناسه کاربری، شماره تلفن، توکن یا متن پیامی ارسال نمی‌شود** | `https://raw.githubusercontent.com/Flowseal/tg-ws-proxy/main/.github/cfproxy-domains.txt` | بررسی اجباری پیشوند `https` در `fetch_https_text`، TLS با `tokio_rustls` + `webpki_roots::TLS_SERVER_ROOTS` + بررسی نام میزبان، پذیرش فقط کد `200` (بدون دنبال کردن ریدایرکت‌های ناامن)، سقف حجم `256 KiB`، نرمال‌سازی و حذف موارد تکراری پیش از ادغام با فهرست داخلی |
+| **مترجم و تبدیل گفتار اختیاری** (`MirrlyTranslatorEngine`, `MirrlySttEngine`) | منحصراً با درخواست دستی کاربر (حالت محلی Vosk/Whisper کاملاً آفلاین است) | متن پیام انتخاب‌شده و کد زبان یا صدای رمزگشایی‌شده پیام صوتی/ویدیویی در حالت ابری، به‌همراه کلید API اختیاری کاربر (BYOK) | `translate.googleapis.com`, `clients5.google.com`, `lingva.ml`, `lingva.garudalinux.org`, `lingva.lunar.icu`, `api.mymemory.translated.net`؛ در حالت BYOK: `api-free.deepl.com`, `api.deepl.com`, `translate.api.cloud.yandex.net`, `generativelanguage.googleapis.com`, `api.groq.com` یا سرور خودمیزبان | متد `isSafeEndpointUrl` برای تمام سرورهای راه دور فقط `https://` را می‌پذیرد (`http://` فقط برای loopback و شبکه محلی مجاز است) و گواهی توسط پلتفرم اندروید بررسی می‌شود |
+
+### اعتبارسنجی بیلدها و مجوز
+
 * **اعتبارسنجی بیلدها**: در کنار هر انتشار در گیت‌هاب، هش `SHA-256` تمامی فایل‌های APK و اثر انگشت گواهی امضای رسمی (`00:32:69:CB:70:12:DF:37:61:E7:D3:92:79:5C:C3:55:02:43:39:A4:B2:1B:3F:B5:75:A4:C9:2B:CC:DD:25:16`) منتشر می‌شود.
 * **مجوز**: پروژه تحت شرایط [GNU General Public License v3 (GNU GPLv3)](LICENSE) منتشر شده است (پایه [تلگرام برای اندروید](https://github.com/DrKLO/Telegram) تحت [GNU GPLv2+](https://github.com/DrKLO/Telegram/blob/master/LICENSE) و هسته داخلی `mirrlyengine` تحت GNU GPLv3).
 

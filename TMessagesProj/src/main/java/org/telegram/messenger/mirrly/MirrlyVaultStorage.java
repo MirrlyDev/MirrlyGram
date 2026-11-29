@@ -1,15 +1,18 @@
 package org.telegram.messenger.mirrly;
 
-import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Looper;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.KeyProperties;
 import android.text.TextUtils;
 import android.util.Base64;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.json.JSONArray;
@@ -18,29 +21,62 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.SerializedData;
 import org.telegram.tgnet.TLRPC;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.Key;
+import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/**
+ * Per-account local vault for message edit history and offline notes.
+ * Encrypted at rest via Android Keystore (AES-256-GCM) with user-ID binding
+ * and automatic cleanup on message deletion and account logout.
+ */
 public final class MirrlyVaultStorage {
 
-    private static final String PREFS_NAME = "mirrly_vault_store";
+    private static final String LEGACY_PREFS_NAME = "mirrly_vault_store";
+    private static final String LEGACY_MEDIA_DIR_NAME = "mirrly_notes_media";
+    private static final String VAULT_ROOT_DIR_NAME = "mirrly_vault";
+    private static final String VAULT_FILE_NAME = "vault_v1.enc";
+    private static final String VAULT_TMP_FILE_NAME = "vault_v1.enc.tmp";
+    private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String KEYSTORE_ALIAS_PREFIX = "mirrly_vault_key_v1_a";
+    private static final String CIPHER_ALGORITHM = "AES/GCM/NoPadding";
+    private static final byte VAULT_FORMAT_VERSION = 1;
+    private static final int GCM_TAG_BITS = 128;
+    private static final int MAX_VAULT_BYTES = 32 * 1024 * 1024;
+    private static final int VAULT_SCHEMA_VERSION = 1;
+
     private static final String PREFIX_EDIT = "edit_";
     private static final String PREFIX_DOSSIER = "dossier_";
     private static final String PREFIX_DOSSIER_CHAT = "dossier_chat_";
@@ -260,38 +296,114 @@ public final class MirrlyVaultStorage {
                     fileName, mimeType, mediaDuration, mediaSize, mediaWidth, mediaHeight, groupedId
             );
         }
+
+        public DossierNote withMediaPaths(String newMediaPath, String newThumbPath) {
+            return new DossierNote(
+                    id, prefKey, dialogId, msgId, text,
+                    createdAt, updatedAt, spoiler, pinned, peerTitle, authorName, quotePreview, secretChat,
+                    mediaKind, newMediaPath, newThumbPath, serializedMediaBase64, serializedEntitiesBase64,
+                    fileName, mimeType, mediaDuration, mediaSize, mediaWidth, mediaHeight, groupedId
+            );
+        }
     }
 
-    private static final ConcurrentHashMap<String, List<EditRevision>> editCache = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, DossierNote> notesById = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, DossierNote> notesByPrefKey = new ConcurrentHashMap<>();
-    private static final AtomicInteger quickSeq = new AtomicInteger(1);
-    private static volatile boolean initialized = false;
-    private static volatile boolean warmupStarted = false;
+    private static final class PendingEditSnapshot {
+        final String text;
+        final int timestamp;
+        final boolean isOriginal;
+        final boolean excluded;
 
-    private MirrlyVaultStorage() {
+        PendingEditSnapshot(String text, int timestamp, boolean isOriginal, boolean excluded) {
+            this.text = text;
+            this.timestamp = timestamp;
+            this.isOriginal = isOriginal;
+            this.excluded = excluded;
+        }
     }
 
-    private static void ensureInit() {
-        if (initialized) {
+    private static final MirrlyVaultStorage[] INSTANCES = new MirrlyVaultStorage[UserConfig.MAX_ACCOUNT_COUNT];
+    private static final Object LEGACY_MIGRATION_LOCK = new Object();
+
+    private final int currentAccount;
+    private final String keyAlias;
+    private final Object stateLock = new Object();
+    private final Object ioLock = new Object();
+
+    private final ConcurrentHashMap<String, List<EditRevision>> editCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, PendingEditSnapshot> pendingEdits = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DossierNote> notesById = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DossierNote> notesByPrefKey = new ConcurrentHashMap<>();
+    private final AtomicInteger quickSeq = new AtomicInteger(1);
+
+    private volatile long ownerUserId = 0L;
+    private volatile boolean initialized = false;
+    private volatile boolean warmupStarted = false;
+
+    private MirrlyVaultStorage(int account) {
+        this.currentAccount = account;
+        this.keyAlias = KEYSTORE_ALIAS_PREFIX + account;
+    }
+
+    public static MirrlyVaultStorage getInstance(int account) {
+        int idx = account >= 0 && account < INSTANCES.length ? account : 0;
+        MirrlyVaultStorage inst = INSTANCES[idx];
+        if (inst == null) {
+            synchronized (INSTANCES) {
+                inst = INSTANCES[idx];
+                if (inst == null) {
+                    inst = new MirrlyVaultStorage(idx);
+                    INSTANCES[idx] = inst;
+                }
+            }
+        }
+        return inst;
+    }
+
+    public static void warmupAllAccountsAsync() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                getInstance(a).warmupAsync();
+            }
+        }
+    }
+
+    public static void wipeAccount(int account) {
+        getInstance(account).wipeAllAccountData();
+    }
+
+    private void ensureInit() {
+        if (!initialized) {
+            initInternal();
             return;
         }
-        initInternal();
+        long activeUid = getActiveUserId();
+        long knownOwner = ownerUserId;
+        if (knownOwner != 0 && activeUid != 0 && knownOwner != activeUid) {
+            synchronized (stateLock) {
+                if (ownerUserId != 0 && activeUid != 0 && ownerUserId != activeUid) {
+                    wipeAccountStateLocked();
+                    ownerUserId = activeUid;
+                }
+            }
+        }
     }
 
-    private static synchronized void initInternal() {
-        if (initialized) {
-            return;
-        }
+    private void initInternal() {
         Context context = ApplicationLoader.applicationContext;
         if (context == null) {
             return;
         }
-        loadAllNotesFromPrefs();
-        initialized = true;
+        migrateLegacyPlaintextIfNeeded(context);
+        synchronized (stateLock) {
+            if (initialized) {
+                return;
+            }
+            loadEncryptedVaultLocked();
+            initialized = true;
+        }
     }
 
-    public static void warmupAsync() {
+    public void warmupAsync() {
         if (initialized || warmupStarted || ApplicationLoader.applicationContext == null) {
             return;
         }
@@ -305,8 +417,480 @@ public final class MirrlyVaultStorage {
         });
     }
 
-    private static SharedPreferences getPrefs() {
-        return ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, Activity.MODE_PRIVATE);
+    private long getActiveUserId() {
+        try {
+            return UserConfig.getInstance(currentAccount).getClientUserId();
+        } catch (Throwable ignore) {
+            return 0L;
+        }
+    }
+
+    private File getAccountVaultDir() {
+        File root = ApplicationLoader.getFilesDirFixed();
+        File dir = new File(new File(root, VAULT_ROOT_DIR_NAME), "a" + currentAccount);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private File getVaultFile() {
+        return new File(getAccountVaultDir(), VAULT_FILE_NAME);
+    }
+
+    private File getVaultTempFile() {
+        return new File(getAccountVaultDir(), VAULT_TMP_FILE_NAME);
+    }
+
+    public File getNotesMediaDir() {
+        File dir = new File(getAccountVaultDir(), "media");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    private byte[] getAadBytes() {
+        return ("MirrlyVault:1:" + currentAccount).getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Nullable
+    private SecretKey getSecretKey(boolean createIfMissing) throws GeneralSecurityException, IOException {
+        KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+        ks.load(null);
+        if (ks.containsAlias(keyAlias)) {
+            Key existing = ks.getKey(keyAlias, null);
+            if (existing instanceof SecretKey) {
+                return (SecretKey) existing;
+            }
+            return null;
+        }
+        if (!createIfMissing) {
+            return null;
+        }
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                keyAlias,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+        )
+                .setKeySize(256)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build();
+        generator.init(spec);
+        return generator.generateKey();
+    }
+
+    private boolean hasKeyStoreAlias() {
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            ks.load(null);
+            return ks.containsAlias(keyAlias);
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
+    private void deleteKeyStoreAliasQuietly() {
+        try {
+            KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
+            ks.load(null);
+            if (ks.containsAlias(keyAlias)) {
+                ks.deleteEntry(keyAlias);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private void resetUnrecoverableVaultLocked(@Nullable File quarantineSuffixTarget) {
+        notesById.clear();
+        notesByPrefKey.clear();
+        editCache.clear();
+        pendingEdits.clear();
+        ownerUserId = getActiveUserId();
+        deleteKeyStoreAliasQuietly();
+        File vaultFile = getVaultFile();
+        File tmpFile = getVaultTempFile();
+        if (tmpFile.exists()) {
+            tmpFile.delete();
+        }
+        if (quarantineSuffixTarget != null && vaultFile.exists()) {
+            vaultFile.renameTo(quarantineSuffixTarget);
+        } else if (vaultFile.exists()) {
+            vaultFile.delete();
+        }
+        deleteDirectoryFilesQuietly(getNotesMediaDir());
+    }
+
+    private void loadEncryptedVaultLocked() {
+        notesById.clear();
+        notesByPrefKey.clear();
+        editCache.clear();
+        File vaultFile = getVaultFile();
+        if (!vaultFile.exists() || vaultFile.length() == 0) {
+            ownerUserId = getActiveUserId();
+            return;
+        }
+
+        byte[] blob;
+        synchronized (ioLock) {
+            blob = readFileBytesBounded(vaultFile);
+        }
+        if (blob == null || blob.length < 3 || blob[0] != VAULT_FORMAT_VERSION) {
+            FileLog.e("MirrlyVaultStorage: invalid vault container header for account " + currentAccount);
+            resetUnrecoverableVaultLocked(new File(getAccountVaultDir(), "vault_v1.corrupt"));
+            return;
+        }
+
+        int ivLen = blob[1] & 0xFF;
+        if (ivLen < 12 || 2 + ivLen >= blob.length) {
+            FileLog.e("MirrlyVaultStorage: invalid vault IV length for account " + currentAccount);
+            resetUnrecoverableVaultLocked(new File(getAccountVaultDir(), "vault_v1.corrupt"));
+            return;
+        }
+
+        byte[] iv = new byte[ivLen];
+        byte[] ciphertext = new byte[blob.length - 2 - ivLen];
+        System.arraycopy(blob, 2, iv, 0, ivLen);
+        System.arraycopy(blob, 2 + ivLen, ciphertext, 0, ciphertext.length);
+
+        try {
+            SecretKey key = getSecretKey(false);
+            if (key == null) {
+                if (!hasKeyStoreAlias()) {
+                    // Hardware Keystore key does not exist on this device (e.g., backup transfer); reset safely.
+                    FileLog.w("MirrlyVaultStorage: missing Keystore alias for account " + currentAccount + ", resetting unreadable vault");
+                    resetUnrecoverableVaultLocked(null);
+                }
+                return;
+            }
+            Cipher cipher = Cipher.getInstance(CIPHER_ALGORITHM);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+            cipher.updateAAD(getAadBytes());
+            byte[] plain = cipher.doFinal(ciphertext);
+            String jsonStr = new String(plain, StandardCharsets.UTF_8);
+            parseVaultJsonLocked(jsonStr);
+        } catch (KeyPermanentlyInvalidatedException e) {
+            FileLog.e("MirrlyVaultStorage: Keystore key invalidated for account " + currentAccount, e);
+            resetUnrecoverableVaultLocked(null);
+        } catch (GeneralSecurityException e) {
+            FileLog.e("MirrlyVaultStorage: failed to decrypt vault for account " + currentAccount, e);
+            resetUnrecoverableVaultLocked(new File(getAccountVaultDir(), "vault_v1.corrupt"));
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private void parseVaultJsonLocked(String jsonStr) {
+        if (TextUtils.isEmpty(jsonStr)) {
+            ownerUserId = getActiveUserId();
+            return;
+        }
+        try {
+            JSONObject root = new JSONObject(jsonStr);
+            long storedOwner = root.optLong("owner_user_id", 0L);
+            long activeUid = getActiveUserId();
+            if (storedOwner != 0 && activeUid != 0 && storedOwner != activeUid) {
+                FileLog.w("MirrlyVaultStorage: userId mismatch on account " + currentAccount + ", wiping foreign vault");
+                wipeAccountStateLocked();
+                ownerUserId = activeUid;
+                return;
+            }
+            ownerUserId = storedOwner != 0 ? storedOwner : activeUid;
+
+            int now = nowSec();
+            JSONObject notesObj = root.optJSONObject("notes");
+            if (notesObj != null) {
+                Iterator<String> keys = notesObj.keys();
+                while (keys.hasNext()) {
+                    String prefKey = keys.next();
+                    if (TextUtils.isEmpty(prefKey) || !prefKey.startsWith(PREFIX_DOSSIER)) {
+                        continue;
+                    }
+                    Object val = notesObj.opt(prefKey);
+                    String raw = val != null ? val.toString() : null;
+                    if (TextUtils.isEmpty(raw)) {
+                        continue;
+                    }
+                    DossierNote parsed = parseNoteEntry(prefKey, raw, now);
+                    if (parsed != null && parsed.hasContent()) {
+                        notesById.put(parsed.id, parsed);
+                        notesByPrefKey.put(parsed.prefKey, parsed);
+                    }
+                }
+            }
+
+            JSONObject editsObj = root.optJSONObject("edits");
+            if (editsObj != null) {
+                Iterator<String> keys = editsObj.keys();
+                while (keys.hasNext()) {
+                    String msgKey = keys.next();
+                    JSONArray arr = editsObj.optJSONArray(msgKey);
+                    if (TextUtils.isEmpty(msgKey) || arr == null || arr.length() == 0) {
+                        continue;
+                    }
+                    if (isEncryptedMsgKey(msgKey)) {
+                        continue;
+                    }
+                    List<EditRevision> list = parseEditArray(arr);
+                    if (!list.isEmpty()) {
+                        editCache.put(msgKey, list);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private boolean persistVaultLocked() {
+        if (ApplicationLoader.applicationContext == null) {
+            return false;
+        }
+        long activeUid = getActiveUserId();
+        if (ownerUserId == 0 && activeUid != 0) {
+            ownerUserId = activeUid;
+        }
+        try {
+            JSONObject root = new JSONObject();
+            root.put("v", VAULT_SCHEMA_VERSION);
+            root.put("account", currentAccount);
+            root.put("owner_user_id", ownerUserId);
+
+            JSONObject notesObj = new JSONObject();
+            for (DossierNote note : notesByPrefKey.values()) {
+                JSONObject noteJson = serializeNoteToJson(note);
+                if (noteJson != null) {
+                    notesObj.put(note.prefKey, noteJson);
+                }
+            }
+            root.put("notes", notesObj);
+
+            JSONObject editsObj = new JSONObject();
+            for (Map.Entry<String, List<EditRevision>> entry : editCache.entrySet()) {
+                List<EditRevision> list = entry.getValue();
+                if (list == null || list.isEmpty()) {
+                    continue;
+                }
+                editsObj.put(entry.getKey(), serializeEditArray(list));
+            }
+            root.put("edits", editsObj);
+
+            byte[] plain = root.toString().getBytes(StandardCharsets.UTF_8);
+            synchronized (ioLock) {
+                SecretKey key = getSecretKey(true);
+                if (key == null) {
+                    FileLog.e("MirrlyVaultStorage: unable to obtain AndroidKeyStore key for account " + currentAccount);
+                    return false;
+                }
+                Cipher cipher = Cipher.getInstance(CIPHER_ALGORITHM);
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                cipher.updateAAD(getAadBytes());
+                byte[] iv = cipher.getIV();
+                byte[] ciphertext = cipher.doFinal(plain);
+                if (iv == null || iv.length == 0 || iv.length > 255) {
+                    throw new GeneralSecurityException("Invalid GCM IV length");
+                }
+
+                File tmpFile = getVaultTempFile();
+                File dstFile = getVaultFile();
+                try (FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
+                    fos.write(VAULT_FORMAT_VERSION);
+                    fos.write(iv.length & 0xFF);
+                    fos.write(iv);
+                    fos.write(ciphertext);
+                    fos.flush();
+                    fos.getFD().sync();
+                }
+                if (dstFile.exists() && !tmpFile.renameTo(dstFile)) {
+                    if (!dstFile.delete() || !tmpFile.renameTo(dstFile)) {
+                        throw new IOException("Unable to replace encrypted vault file");
+                    }
+                } else if (!dstFile.exists() && !tmpFile.renameTo(dstFile)) {
+                    throw new IOException("Unable to move encrypted vault file");
+                }
+            }
+            return true;
+        } catch (KeyPermanentlyInvalidatedException e) {
+            FileLog.e("MirrlyVaultStorage: Keystore key invalidated during persist", e);
+            return false;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return false;
+        }
+    }
+
+    private static byte[] readFileBytesBounded(File file) {
+        long len = file.length();
+        if (len <= 0 || len > MAX_VAULT_BYTES) {
+            return null;
+        }
+        try (FileInputStream fis = new FileInputStream(file);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream((int) len)) {
+            byte[] buf = new byte[8192];
+            int read;
+            while ((read = fis.read(buf)) != -1) {
+                baos.write(buf, 0, read);
+            }
+            return baos.toByteArray();
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
+    }
+
+    private static void migrateLegacyPlaintextIfNeeded(@NonNull Context context) {
+        synchronized (LEGACY_MIGRATION_LOCK) {
+            try {
+                SharedPreferences legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE);
+                Map<String, ?> all = legacyPrefs.getAll();
+                if (all == null || all.isEmpty()) {
+                    try {
+                        context.deleteSharedPreferences(LEGACY_PREFS_NAME);
+                    } catch (Throwable ignore) {
+                    }
+                    return;
+                }
+
+                int targetAccount = resolveLegacyMigrationTargetAccount();
+                MirrlyVaultStorage target = getInstance(targetAccount);
+                synchronized (target.stateLock) {
+                    if (!target.initialized) {
+                        target.loadEncryptedVaultLocked();
+                        target.initialized = true;
+                    }
+                    int now = nowSec();
+                    File targetMediaDir = target.getNotesMediaDir();
+                    for (Map.Entry<String, ?> entry : all.entrySet()) {
+                        String key = entry.getKey();
+                        Object rawVal = entry.getValue();
+                        if (TextUtils.isEmpty(key) || !(rawVal instanceof String)) {
+                            continue;
+                        }
+                        String strVal = (String) rawVal;
+                        if (TextUtils.isEmpty(strVal)) {
+                            continue;
+                        }
+                        if (key.startsWith(PREFIX_DOSSIER)) {
+                            DossierNote parsed = parseNoteEntry(key, strVal, now);
+                            if (parsed != null && parsed.hasContent() && !target.notesByPrefKey.containsKey(parsed.prefKey)) {
+                                String newMediaPath = moveLegacyMediaFile(parsed.localMediaPath, targetMediaDir);
+                                String newThumbPath = moveLegacyMediaFile(parsed.localThumbPath, targetMediaDir);
+                                if (!TextUtils.equals(newMediaPath, parsed.localMediaPath)
+                                        || !TextUtils.equals(newThumbPath, parsed.localThumbPath)) {
+                                    parsed = parsed.withMediaPaths(newMediaPath, newThumbPath);
+                                }
+                                target.notesById.put(parsed.id, parsed);
+                                target.notesByPrefKey.put(parsed.prefKey, parsed);
+                            }
+                        } else if (key.startsWith(PREFIX_EDIT)) {
+                            String msgKey = key.substring(PREFIX_EDIT.length());
+                            if (!TextUtils.isEmpty(msgKey) && !isEncryptedMsgKey(msgKey) && !target.editCache.containsKey(msgKey)) {
+                                try {
+                                    List<EditRevision> list = parseEditArray(new JSONArray(strVal));
+                                    if (!list.isEmpty()) {
+                                        target.editCache.put(msgKey, list);
+                                    }
+                                } catch (Throwable ignore) {
+                                }
+                            }
+                        }
+                    }
+                    if (target.persistVaultLocked()) {
+                        legacyPrefs.edit().clear().commit();
+                        try {
+                            context.deleteSharedPreferences(LEGACY_PREFS_NAME);
+                        } catch (Throwable ignore) {
+                        }
+                        File legacyMediaDir = new File(ApplicationLoader.getFilesDirFixed(), LEGACY_MEDIA_DIR_NAME);
+                        deleteDirectoryFilesQuietly(legacyMediaDir);
+                        if (legacyMediaDir.exists()) {
+                            legacyMediaDir.delete();
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        }
+    }
+
+    private static int resolveLegacyMigrationTargetAccount() {
+        try {
+            if (UserConfig.getInstance(0).isClientActivated()) {
+                return 0;
+            }
+            if (UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
+                return UserConfig.selectedAccount;
+            }
+            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                if (UserConfig.getInstance(a).isClientActivated()) {
+                    return a;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return 0;
+    }
+
+    private static String moveLegacyMediaFile(@Nullable String path, @NonNull File targetMediaDir) {
+        if (TextUtils.isEmpty(path)) {
+            return "";
+        }
+        File src = new File(path);
+        if (!src.exists() || !src.isFile()) {
+            return path;
+        }
+        if (src.getParentFile() != null && src.getParentFile().equals(targetMediaDir)) {
+            return path;
+        }
+        File dst = new File(targetMediaDir, src.getName());
+        if (src.renameTo(dst)) {
+            return dst.getAbsolutePath();
+        }
+        try (FileInputStream in = new FileInputStream(src);
+             FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int read;
+            while ((read = in.read(buf)) != -1) {
+                out.write(buf, 0, read);
+            }
+            out.flush();
+            src.delete();
+            return dst.getAbsolutePath();
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return path;
+        }
+    }
+
+    private static void deleteDirectoryFilesQuietly(@Nullable File dir) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) {
+            return;
+        }
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f != null && f.isFile()) {
+                    f.delete();
+                }
+            }
+        }
+    }
+
+    private static boolean isEncryptedMsgKey(String msgKey) {
+        int idx = msgKey.indexOf('_');
+        if (idx <= 0) {
+            return false;
+        }
+        try {
+            long dialogId = Long.parseLong(msgKey.substring(0, idx));
+            return DialogObject.isEncryptedDialog(dialogId);
+        } catch (NumberFormatException ignore) {
+            return false;
+        }
     }
 
     private static String msgKey(long dialogId, int msgId) {
@@ -340,52 +924,6 @@ public final class MirrlyVaultStorage {
         AndroidUtilities.runOnUIThread(() ->
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotesDidUpdate)
         );
-    }
-
-    private static void loadAllNotesFromPrefs() {
-        if (ApplicationLoader.applicationContext == null) {
-            return;
-        }
-        SharedPreferences prefs = getPrefs();
-        Map<String, ?> all = prefs.getAll();
-        if (all == null || all.isEmpty()) {
-            return;
-        }
-        SharedPreferences.Editor migrationEditor = null;
-        int now = nowSec();
-        for (Map.Entry<String, ?> entry : all.entrySet()) {
-            String key = entry.getKey();
-            if (key == null || !key.startsWith(PREFIX_DOSSIER)) {
-                continue;
-            }
-            Object rawVal = entry.getValue();
-            if (!(rawVal instanceof String)) {
-                continue;
-            }
-            String strVal = (String) rawVal;
-            if (TextUtils.isEmpty(strVal)) {
-                continue;
-            }
-            DossierNote parsed = parseNoteEntry(key, strVal, now);
-            if (parsed == null || !parsed.hasContent()) {
-                continue;
-            }
-            notesById.put(parsed.id, parsed);
-            notesByPrefKey.put(parsed.prefKey, parsed);
-            // Persist migrated legacy plain-string notes so timestamps stay stable across restarts.
-            if (!isJsonSchemaNote(strVal)) {
-                if (migrationEditor == null) {
-                    migrationEditor = prefs.edit();
-                }
-                String json = serializeNote(parsed);
-                if (json != null) {
-                    migrationEditor.putString(parsed.prefKey, json);
-                }
-            }
-        }
-        if (migrationEditor != null) {
-            migrationEditor.apply();
-        }
     }
 
     private static boolean isJsonSchemaNote(String raw) {
@@ -473,7 +1011,8 @@ public final class MirrlyVaultStorage {
         return new DossierNote(id, prefKey, dialogId, msgId, trimmed, fallbackTime, fallbackTime, false, false, "", "", "", secretChat);
     }
 
-    private static String serializeNote(DossierNote note) {
+    @Nullable
+    private static JSONObject serializeNoteToJson(DossierNote note) {
         try {
             JSONObject obj = new JSONObject();
             obj.put("mirrly_note_v", NOTE_SCHEMA_VERSION);
@@ -525,23 +1064,44 @@ public final class MirrlyVaultStorage {
             if (note.groupedId != 0L) {
                 obj.put("grouped_id", note.groupedId);
             }
-            return obj.toString();
+            return obj;
         } catch (Throwable t) {
             FileLog.e(t);
             return null;
         }
     }
 
-    public static File getNotesMediaDir() {
-        File root = ApplicationLoader.getFilesDirFixed();
-        File dir = new File(root, "mirrly_notes_media");
-        if (!dir.exists()) {
-            dir.mkdirs();
+    private static List<EditRevision> parseEditArray(JSONArray arr) {
+        List<EditRevision> parsed = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj != null) {
+                parsed.add(new EditRevision(obj.optInt("t", 0), obj.optString("v", ""), obj.optBoolean("o", false)));
+            }
         }
-        return dir;
+        return parsed;
     }
 
-    public static String copyFileToNotesMedia(
+    private static JSONArray serializeEditArray(List<EditRevision> list) {
+        JSONArray arr = new JSONArray();
+        try {
+            for (int i = 0; i < list.size(); i++) {
+                EditRevision rev = list.get(i);
+                JSONObject obj = new JSONObject();
+                obj.put("t", rev.timestamp);
+                obj.put("v", rev.text);
+                if (rev.isOriginal) {
+                    obj.put("o", true);
+                }
+                arr.put(obj);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        return arr;
+    }
+
+    public String copyFileToNotesMedia(
             @Nullable String srcPath,
             @Nullable Uri srcUri,
             String prefix,
@@ -595,7 +1155,7 @@ public final class MirrlyVaultStorage {
         }
     }
 
-    public static String saveBitmapToNotesThumb(@Nullable Bitmap bitmap, String prefix) {
+    public String saveBitmapToNotesThumb(@Nullable Bitmap bitmap, String prefix) {
         if (bitmap == null || bitmap.isRecycled()) {
             return "";
         }
@@ -695,7 +1255,7 @@ public final class MirrlyVaultStorage {
         return out;
     }
 
-    public static void cleanupOrphanedMediaFiles() {
+    public void cleanupOrphanedMediaFiles() {
         Utilities.globalQueue.postRunnable(() -> {
             try {
                 File dir = getNotesMediaDir();
@@ -728,114 +1288,346 @@ public final class MirrlyVaultStorage {
         });
     }
 
-    private static void persistNote(DossierNote note) {
+    private void deleteNoteMediaIfUnreferencedLocked(DossierNote removed) {
+        if (removed == null) {
+            return;
+        }
+        if (!TextUtils.isEmpty(removed.localMediaPath)) {
+            deleteFileIfUnreferencedLocked(removed.localMediaPath);
+        }
+        if (!TextUtils.isEmpty(removed.localThumbPath)) {
+            deleteFileIfUnreferencedLocked(removed.localThumbPath);
+        }
+    }
+
+    private void deleteFileIfUnreferencedLocked(String path) {
+        for (DossierNote other : notesById.values()) {
+            if (path.equals(other.localMediaPath) || path.equals(other.localThumbPath)) {
+                return;
+            }
+        }
+        try {
+            File f = new File(path);
+            File mediaDir = getNotesMediaDir();
+            if (f.exists() && f.isFile() && f.getParentFile() != null && f.getParentFile().equals(mediaDir)) {
+                f.delete();
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private void persistNoteLocked(DossierNote note) {
         notesById.put(note.id, note);
         notesByPrefKey.put(note.prefKey, note);
-        if (ApplicationLoader.applicationContext != null) {
-            String json = serializeNote(note);
-            if (json != null) {
-                getPrefs().edit().putString(note.prefKey, json).apply();
-                MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_NOTE, json.length() * 2L, 0L);
+        if (persistVaultLocked()) {
+            JSONObject obj = serializeNoteToJson(note);
+            if (obj != null) {
+                MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_NOTE, obj.toString().length() * 2L, 0L);
             }
         }
         notifyNotesUpdated();
     }
 
-    public static void recordEdit(long dialogId, int msgId, String previousText, int timestampSec) {
+    public static boolean isMessageExcludedFromEditHistory(long dialogId, @Nullable TLRPC.Message msg) {
+        if (dialogId == 0 || DialogObject.isEncryptedDialog(dialogId)) {
+            return true;
+        }
+        if (msg == null) {
+            return false;
+        }
+        if (msg.ttl > 0 || msg.ttl_period > 0 || msg.destroyTime > 0 || msg.destroyTimeMillis > 0) {
+            return true;
+        }
+        if (msg instanceof TLRPC.TL_message_secret) {
+            return true;
+        }
+        if (msg.media != null && msg.media.ttl_seconds != 0) {
+            return true;
+        }
+        return MirrlyDeletedStorage.isEphemeralOrOnceMessage(msg) || MessageObject.isEphemeral(msg);
+    }
+
+    public void stagePendingEditIfAbsent(long dialogId, int msgId, @Nullable TLRPC.Message preEditMessage) {
+        if (!MirrlyConfig.saveEditHistory || dialogId == 0 || msgId == 0 || preEditMessage == null) {
+            return;
+        }
+        if (preEditMessage.send_state == MessageObject.MESSAGE_SEND_STATE_EDITING) {
+            return;
+        }
+        boolean excluded = isMessageExcludedFromEditHistory(dialogId, preEditMessage);
+        String text = !excluded && preEditMessage.message != null ? preEditMessage.message : "";
+        int ts = preEditMessage.edit_date != 0 ? preEditMessage.edit_date : preEditMessage.date;
+        boolean isOriginal = preEditMessage.edit_date == 0;
+        pendingEdits.putIfAbsent(msgKey(dialogId, msgId), new PendingEditSnapshot(text, ts, isOriginal, excluded));
+    }
+
+    public void clearPendingEdit(long dialogId, int msgId) {
+        if (dialogId == 0 || msgId == 0) {
+            return;
+        }
+        pendingEdits.remove(msgKey(dialogId, msgId));
+    }
+
+    public void commitEdit(long dialogId, int msgId, @Nullable TLRPC.Message oldMessage, @Nullable TLRPC.Message newMessage, boolean requireEditDate) {
+        PendingEditSnapshot pending = (dialogId != 0 && msgId != 0) ? pendingEdits.remove(msgKey(dialogId, msgId)) : null;
+        if (dialogId == 0 || msgId == 0 || newMessage == null) {
+            return;
+        }
+        if ((pending != null && pending.excluded)
+                || isMessageExcludedFromEditHistory(dialogId, oldMessage)
+                || isMessageExcludedFromEditHistory(dialogId, newMessage)) {
+            removeEditHistory(dialogId, msgId);
+            return;
+        }
+        if (!MirrlyConfig.saveEditHistory) {
+            return;
+        }
+        if (requireEditDate && newMessage.edit_date == 0 && pending == null) {
+            return;
+        }
+        String prevText = null;
+        int prevTime = 0;
+        boolean isOriginal = false;
+        if (pending != null && !TextUtils.isEmpty(pending.text)) {
+            prevText = pending.text;
+            prevTime = pending.timestamp;
+            isOriginal = pending.isOriginal;
+        } else if (oldMessage != null && !TextUtils.isEmpty(oldMessage.message)) {
+            prevText = oldMessage.message;
+            prevTime = oldMessage.edit_date != 0 ? oldMessage.edit_date : oldMessage.date;
+            isOriginal = oldMessage.edit_date == 0;
+        }
+        if (TextUtils.isEmpty(prevText)) {
+            return;
+        }
+        String newText = newMessage.message != null ? newMessage.message : "";
+        if (!TextUtils.equals(prevText, newText)) {
+            recordEdit(dialogId, msgId, prevText, prevTime, isOriginal);
+        }
+    }
+
+    public void recordEdit(long dialogId, int msgId, String previousText, int timestampSec) {
         recordEdit(dialogId, msgId, previousText, timestampSec, false);
     }
 
-    public static synchronized void recordEdit(long dialogId, int msgId, String previousText, int timestampSec, boolean isOriginal) {
-        if (TextUtils.isEmpty(previousText) || dialogId == 0 || msgId == 0) {
+    public void recordEdit(long dialogId, int msgId, String previousText, int timestampSec, boolean isOriginal) {
+        if (TextUtils.isEmpty(previousText) || dialogId == 0 || msgId == 0 || DialogObject.isEncryptedDialog(dialogId)) {
             return;
         }
         ensureInit();
-        String key = msgKey(dialogId, msgId);
-        List<EditRevision> list = getEditHistory(dialogId, msgId);
-        if (!list.isEmpty()) {
-            EditRevision last = list.get(list.size() - 1);
-            if (TextUtils.equals(last.text, previousText)) {
-                return;
+        synchronized (stateLock) {
+            String key = msgKey(dialogId, msgId);
+            List<EditRevision> list = editCache.get(key);
+            if (list == null) {
+                list = Collections.emptyList();
             }
-        }
-        List<EditRevision> updated = new ArrayList<>(list);
-        updated.add(new EditRevision(timestampSec > 0 ? timestampSec : nowSec(), previousText, isOriginal));
-        if (updated.size() > MAX_REVISIONS_PER_MSG) {
-            if (updated.get(0).isOriginal) {
-                List<EditRevision> trimmed = new ArrayList<>(MAX_REVISIONS_PER_MSG);
-                trimmed.add(updated.get(0));
-                trimmed.addAll(updated.subList(updated.size() - (MAX_REVISIONS_PER_MSG - 1), updated.size()));
-                updated = trimmed;
+            if (!list.isEmpty()) {
+                EditRevision last = list.get(list.size() - 1);
+                if (TextUtils.equals(last.text, previousText)) {
+                    return;
+                }
+                if (isOriginal) {
+                    for (int i = 0; i < list.size(); i++) {
+                        if (list.get(i).isOriginal) {
+                            return;
+                        }
+                    }
+                    if (TextUtils.equals(list.get(0).text, previousText)) {
+                        return;
+                    }
+                }
+            }
+            List<EditRevision> updated = new ArrayList<>(list);
+            EditRevision entry = new EditRevision(timestampSec > 0 ? timestampSec : nowSec(), previousText, isOriginal);
+            if (isOriginal && !updated.isEmpty()) {
+                updated.add(0, entry);
             } else {
-                updated = new ArrayList<>(updated.subList(updated.size() - MAX_REVISIONS_PER_MSG, updated.size()));
+                updated.add(entry);
+            }
+            if (updated.size() > MAX_REVISIONS_PER_MSG) {
+                if (updated.get(0).isOriginal) {
+                    List<EditRevision> trimmed = new ArrayList<>(MAX_REVISIONS_PER_MSG);
+                    trimmed.add(updated.get(0));
+                    trimmed.addAll(updated.subList(updated.size() - (MAX_REVISIONS_PER_MSG - 1), updated.size()));
+                    updated = trimmed;
+                } else {
+                    updated = new ArrayList<>(updated.subList(updated.size() - MAX_REVISIONS_PER_MSG, updated.size()));
+                }
+            }
+            editCache.put(key, updated);
+            if (persistVaultLocked()) {
+                JSONArray serialized = serializeEditArray(updated);
+                MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_EDIT_HISTORY, serialized.toString().length() * 2L, 0L);
             }
         }
-        editCache.put(key, updated);
-        saveEditListToPrefs(key, updated);
     }
 
-    public static boolean hasEditHistory(long dialogId, int msgId) {
+    public void removeEditHistory(long dialogId, int msgId) {
+        if (dialogId == 0 || msgId == 0) {
+            return;
+        }
+        ensureInit();
+        synchronized (stateLock) {
+            String key = msgKey(dialogId, msgId);
+            pendingEdits.remove(key);
+            if (editCache.remove(key) != null) {
+                persistVaultLocked();
+            }
+        }
+    }
+
+    public void removeVaultRecordsForMessages(long dialogId, @Nullable Collection<Integer> msgIds) {
+        if (dialogId == 0 || msgIds == null || msgIds.isEmpty()) {
+            return;
+        }
+        ensureInit();
+        boolean vaultChanged = false;
+        boolean notesChanged = false;
+        synchronized (stateLock) {
+            for (Integer msgId : msgIds) {
+                if (msgId == null || msgId == 0) {
+                    continue;
+                }
+                String key = msgKey(dialogId, msgId);
+                pendingEdits.remove(key);
+                if (editCache.remove(key) != null) {
+                    vaultChanged = true;
+                }
+                DossierNote removed = notesByPrefKey.remove(prefKeyForTarget(dialogId, msgId));
+                if (removed != null) {
+                    notesById.remove(removed.id);
+                    deleteNoteMediaIfUnreferencedLocked(removed);
+                    vaultChanged = true;
+                    notesChanged = true;
+                }
+            }
+            if (vaultChanged) {
+                persistVaultLocked();
+            }
+        }
+        if (notesChanged) {
+            notifyNotesUpdated();
+        }
+    }
+
+    public void removeVaultRecordsUpTo(long dialogId, int maxMsgId, @Nullable Set<Integer> keepMids) {
+        if (dialogId == 0) {
+            return;
+        }
+        ensureInit();
+        boolean vaultChanged = false;
+        boolean notesChanged = false;
+        String keyPrefix = dialogId + "_";
+        synchronized (stateLock) {
+            for (String key : new ArrayList<>(pendingEdits.keySet())) {
+                if (shouldRemoveEditCacheKey(key, keyPrefix, true, maxMsgId, keepMids)) {
+                    pendingEdits.remove(key);
+                }
+            }
+            for (String key : new ArrayList<>(editCache.keySet())) {
+                if (shouldRemoveEditCacheKey(key, keyPrefix, true, maxMsgId, keepMids)) {
+                    if (editCache.remove(key) != null) {
+                        vaultChanged = true;
+                    }
+                }
+            }
+            for (DossierNote note : new ArrayList<>(notesByPrefKey.values())) {
+                if (note.dialogId == dialogId && note.msgId != 0 && note.msgId <= maxMsgId
+                        && (keepMids == null || !keepMids.contains(note.msgId))) {
+                    notesByPrefKey.remove(note.prefKey);
+                    notesById.remove(note.id);
+                    deleteNoteMediaIfUnreferencedLocked(note);
+                    vaultChanged = true;
+                    notesChanged = true;
+                }
+            }
+            if (vaultChanged) {
+                persistVaultLocked();
+            }
+        }
+        if (notesChanged) {
+            notifyNotesUpdated();
+        }
+    }
+
+    public void removeVaultRecordsForDialog(long dialogId, @Nullable Set<Integer> keepMids) {
+        if (dialogId == 0) {
+            return;
+        }
+        ensureInit();
+        boolean vaultChanged = false;
+        boolean notesChanged = false;
+        boolean fullDialogDelete = keepMids == null;
+        String keyPrefix = dialogId + "_";
+        synchronized (stateLock) {
+            for (String key : new ArrayList<>(pendingEdits.keySet())) {
+                if (shouldRemoveEditCacheKey(key, keyPrefix, false, 0, keepMids)) {
+                    pendingEdits.remove(key);
+                }
+            }
+            for (String key : new ArrayList<>(editCache.keySet())) {
+                if (shouldRemoveEditCacheKey(key, keyPrefix, false, 0, keepMids)) {
+                    if (editCache.remove(key) != null) {
+                        vaultChanged = true;
+                    }
+                }
+            }
+            for (DossierNote note : new ArrayList<>(notesByPrefKey.values())) {
+                if (note.dialogId != dialogId) {
+                    continue;
+                }
+                boolean removeNote = fullDialogDelete || (note.msgId != 0 && !keepMids.contains(note.msgId));
+                if (removeNote) {
+                    notesByPrefKey.remove(note.prefKey);
+                    notesById.remove(note.id);
+                    deleteNoteMediaIfUnreferencedLocked(note);
+                    vaultChanged = true;
+                    notesChanged = true;
+                }
+            }
+            if (vaultChanged) {
+                persistVaultLocked();
+            }
+        }
+        if (notesChanged) {
+            notifyNotesUpdated();
+        }
+    }
+
+    private static boolean shouldRemoveEditCacheKey(String key, String prefix, boolean checkMaxMid, int maxMsgId, @Nullable Set<Integer> keepMids) {
+        if (!key.startsWith(prefix)) {
+            return false;
+        }
+        try {
+            int msgId = Integer.parseInt(key.substring(prefix.length()));
+            if (keepMids != null && keepMids.contains(msgId)) {
+                return false;
+            }
+            return !checkMaxMid || msgId <= maxMsgId;
+        } catch (NumberFormatException ignore) {
+            return false;
+        }
+    }
+
+    public boolean hasEditHistory(long dialogId, int msgId) {
         return !getEditHistory(dialogId, msgId).isEmpty();
     }
 
-    public static List<EditRevision> getEditHistory(long dialogId, int msgId) {
+    public List<EditRevision> getEditHistory(long dialogId, int msgId) {
+        if (dialogId == 0 || msgId == 0 || DialogObject.isEncryptedDialog(dialogId)) {
+            return Collections.emptyList();
+        }
         ensureInit();
-        String key = msgKey(dialogId, msgId);
-        List<EditRevision> cached = editCache.get(key);
-        if (cached != null) {
-            return cached;
-        }
-        if (ApplicationLoader.applicationContext == null) {
-            return Collections.emptyList();
-        }
-        String raw = getPrefs().getString(PREFIX_EDIT + key, null);
-        if (TextUtils.isEmpty(raw)) {
-            return Collections.emptyList();
-        }
-        List<EditRevision> parsed = new ArrayList<>();
-        try {
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject obj = arr.getJSONObject(i);
-                parsed.add(new EditRevision(obj.optInt("t", 0), obj.optString("v", ""), obj.optBoolean("o", false)));
-            }
-        } catch (Throwable t) {
-            FileLog.e(t);
-        }
-        editCache.put(key, parsed);
-        return parsed;
+        List<EditRevision> cached = editCache.get(msgKey(dialogId, msgId));
+        return cached != null ? new ArrayList<>(cached) : Collections.emptyList();
     }
 
-    private static void saveEditListToPrefs(String key, List<EditRevision> list) {
-        if (ApplicationLoader.applicationContext == null) {
-            return;
-        }
-        try {
-            JSONArray arr = new JSONArray();
-            for (int i = 0; i < list.size(); i++) {
-                EditRevision rev = list.get(i);
-                JSONObject obj = new JSONObject();
-                obj.put("t", rev.timestamp);
-                obj.put("v", rev.text);
-                if (rev.isOriginal) {
-                    obj.put("o", true);
-                }
-                arr.put(obj);
-            }
-            String serialized = arr.toString();
-            getPrefs().edit().putString(PREFIX_EDIT + key, serialized).apply();
-            MirrlyPowerTelemetry.recordVaultIo(MirrlyPowerTelemetry.VAULT_KIND_EDIT_HISTORY, serialized.length() * 2L, 0L);
-        } catch (Throwable t) {
-            FileLog.e(t);
-        }
-    }
-
-    public static DossierNote getDossierNoteRecord(long dialogId, int msgId) {
+    public DossierNote getDossierNoteRecord(long dialogId, int msgId) {
         ensureInit();
         return notesByPrefKey.get(prefKeyForTarget(dialogId, msgId));
     }
 
-    public static DossierNote getDossierNoteById(String id) {
+    public DossierNote getDossierNoteById(String id) {
         if (TextUtils.isEmpty(id)) {
             return null;
         }
@@ -843,12 +1635,12 @@ public final class MirrlyVaultStorage {
         return notesById.get(id);
     }
 
-    public static String getDossierNote(long dialogId, int msgId) {
+    public String getDossierNote(long dialogId, int msgId) {
         DossierNote record = getDossierNoteRecord(dialogId, msgId);
         return record != null ? record.text : "";
     }
 
-    public static void setDossierNote(long dialogId, int msgId, String note) {
+    public void setDossierNote(long dialogId, int msgId, String note) {
         DossierNote existing = getDossierNoteRecord(dialogId, msgId);
         saveMessageOrChatNote(
                 dialogId,
@@ -862,7 +1654,7 @@ public final class MirrlyVaultStorage {
         );
     }
 
-    public static DossierNote saveMessageOrChatNote(
+    public DossierNote saveMessageOrChatNote(
             long dialogId,
             int msgId,
             String noteText,
@@ -873,63 +1665,65 @@ public final class MirrlyVaultStorage {
             boolean secretChat
     ) {
         ensureInit();
-        String prefKey = prefKeyForTarget(dialogId, msgId);
-        String trimmed = noteText != null ? noteText.trim() : "";
-        DossierNote existing = notesByPrefKey.get(prefKey);
-        if (TextUtils.isEmpty(trimmed)) {
-            if (existing != null) {
-                deleteNoteById(existing.id);
+        synchronized (stateLock) {
+            String prefKey = prefKeyForTarget(dialogId, msgId);
+            String trimmed = noteText != null ? noteText.trim() : "";
+            DossierNote existing = notesByPrefKey.get(prefKey);
+            if (TextUtils.isEmpty(trimmed)) {
+                if (existing != null) {
+                    deleteNoteById(existing.id);
+                }
+                return null;
             }
-            return null;
+            int now = nowSec();
+            String resolvedId = existing != null ? existing.id : idForTarget(dialogId, msgId);
+            int createdAt = existing != null ? existing.createdAt : now;
+            boolean pinned = existing != null && existing.pinned;
+            String resolvedPeerTitle = !TextUtils.isEmpty(peerTitle) ? peerTitle : (existing != null ? existing.peerTitle : "");
+            String resolvedAuthorName = !TextUtils.isEmpty(authorName) ? authorName : (existing != null ? existing.authorName : "");
+            String resolvedQuote = secretChat
+                    ? ""
+                    : (!TextUtils.isEmpty(quotePreview) ? sanitizePreview(quotePreview) : (existing != null ? existing.quotePreview : ""));
+            DossierNote updated = new DossierNote(
+                    resolvedId,
+                    prefKey,
+                    dialogId,
+                    msgId,
+                    trimmed,
+                    createdAt,
+                    now,
+                    spoiler,
+                    pinned,
+                    resolvedPeerTitle,
+                    resolvedAuthorName,
+                    resolvedQuote,
+                    secretChat,
+                    existing != null ? existing.mediaKind : MEDIA_NONE,
+                    existing != null ? existing.localMediaPath : "",
+                    existing != null ? existing.localThumbPath : "",
+                    existing != null ? existing.serializedMediaBase64 : "",
+                    existing != null ? existing.serializedEntitiesBase64 : "",
+                    existing != null ? existing.fileName : "",
+                    existing != null ? existing.mimeType : "",
+                    existing != null ? existing.mediaDuration : 0,
+                    existing != null ? existing.mediaSize : 0,
+                    existing != null ? existing.mediaWidth : 0,
+                    existing != null ? existing.mediaHeight : 0,
+                    existing != null ? existing.groupedId : 0L
+            );
+            persistNoteLocked(updated);
+            return updated;
         }
-        int now = nowSec();
-        String resolvedId = existing != null ? existing.id : idForTarget(dialogId, msgId);
-        int createdAt = existing != null ? existing.createdAt : now;
-        boolean pinned = existing != null && existing.pinned;
-        String resolvedPeerTitle = !TextUtils.isEmpty(peerTitle) ? peerTitle : (existing != null ? existing.peerTitle : "");
-        String resolvedAuthorName = !TextUtils.isEmpty(authorName) ? authorName : (existing != null ? existing.authorName : "");
-        String resolvedQuote = secretChat
-                ? ""
-                : (!TextUtils.isEmpty(quotePreview) ? sanitizePreview(quotePreview) : (existing != null ? existing.quotePreview : ""));
-        DossierNote updated = new DossierNote(
-                resolvedId,
-                prefKey,
-                dialogId,
-                msgId,
-                trimmed,
-                createdAt,
-                now,
-                spoiler,
-                pinned,
-                resolvedPeerTitle,
-                resolvedAuthorName,
-                resolvedQuote,
-                secretChat,
-                existing != null ? existing.mediaKind : MEDIA_NONE,
-                existing != null ? existing.localMediaPath : "",
-                existing != null ? existing.localThumbPath : "",
-                existing != null ? existing.serializedMediaBase64 : "",
-                existing != null ? existing.serializedEntitiesBase64 : "",
-                existing != null ? existing.fileName : "",
-                existing != null ? existing.mimeType : "",
-                existing != null ? existing.mediaDuration : 0,
-                existing != null ? existing.mediaSize : 0,
-                existing != null ? existing.mediaWidth : 0,
-                existing != null ? existing.mediaHeight : 0,
-                existing != null ? existing.groupedId : 0L
-        );
-        persistNote(updated);
-        return updated;
     }
 
-    public static DossierNote createStandaloneNote(String noteText, boolean spoiler) {
+    public DossierNote createStandaloneNote(String noteText, boolean spoiler) {
         return createRichStandaloneNote(
                 noteText, "", spoiler,
                 MEDIA_NONE, "", "", "", "", "", 0, 0, 0, 0, 0L
         );
     }
 
-    public static DossierNote createRichStandaloneNote(
+    public DossierNote createRichStandaloneNote(
             @Nullable String noteText,
             @Nullable String serializedEntitiesBase64,
             boolean spoiler,
@@ -946,124 +1740,135 @@ public final class MirrlyVaultStorage {
             long groupedId
     ) {
         ensureInit();
-        String trimmed = noteText != null ? noteText.trim() : "";
-        String resolvedKind = mediaKind != null ? mediaKind : MEDIA_NONE;
-        if (TextUtils.isEmpty(trimmed) && TextUtils.isEmpty(resolvedKind)) {
-            return null;
+        synchronized (stateLock) {
+            String trimmed = noteText != null ? noteText.trim() : "";
+            String resolvedKind = mediaKind != null ? mediaKind : MEDIA_NONE;
+            if (TextUtils.isEmpty(trimmed) && TextUtils.isEmpty(resolvedKind)) {
+                return null;
+            }
+            int now = nowSec();
+            String id = "quick_" + System.currentTimeMillis() + "_" + quickSeq.getAndIncrement();
+            String prefKey = PREFIX_DOSSIER + id;
+            DossierNote note = new DossierNote(
+                    id, prefKey, 0L, 0, trimmed, now, now, spoiler, false, "", "", "", false,
+                    resolvedKind,
+                    localMediaPath != null ? localMediaPath : "",
+                    localThumbPath != null ? localThumbPath : "",
+                    serializedMediaBase64 != null ? serializedMediaBase64 : "",
+                    serializedEntitiesBase64 != null ? serializedEntitiesBase64 : "",
+                    fileName != null ? fileName : "",
+                    mimeType != null ? mimeType : "",
+                    mediaDuration, mediaSize, mediaWidth, mediaHeight, groupedId
+            );
+            persistNoteLocked(note);
+            return note;
         }
-        int now = nowSec();
-        String id = "quick_" + System.currentTimeMillis() + "_" + quickSeq.getAndIncrement();
-        String prefKey = PREFIX_DOSSIER + id;
-        DossierNote note = new DossierNote(
-                id, prefKey, 0L, 0, trimmed, now, now, spoiler, false, "", "", "", false,
-                resolvedKind,
-                localMediaPath != null ? localMediaPath : "",
-                localThumbPath != null ? localThumbPath : "",
-                serializedMediaBase64 != null ? serializedMediaBase64 : "",
-                serializedEntitiesBase64 != null ? serializedEntitiesBase64 : "",
-                fileName != null ? fileName : "",
-                mimeType != null ? mimeType : "",
-                mediaDuration, mediaSize, mediaWidth, mediaHeight, groupedId
-        );
-        persistNote(note);
-        return note;
     }
 
-    public static DossierNote updateNoteById(String id, String newText, boolean spoiler) {
+    public DossierNote updateNoteById(String id, String newText, boolean spoiler) {
         return updateNoteById(id, newText, null, spoiler);
     }
 
-    public static DossierNote updateNoteById(String id, String newText, @Nullable String newEntitiesBase64, boolean spoiler) {
+    public DossierNote updateNoteById(String id, String newText, @Nullable String newEntitiesBase64, boolean spoiler) {
         ensureInit();
         if (TextUtils.isEmpty(id)) {
             return null;
         }
-        DossierNote existing = notesById.get(id);
-        if (existing == null) {
-            return null;
+        synchronized (stateLock) {
+            DossierNote existing = notesById.get(id);
+            if (existing == null) {
+                return null;
+            }
+            String trimmed = newText != null ? newText.trim() : "";
+            if (TextUtils.isEmpty(trimmed) && !existing.hasMedia()) {
+                deleteNoteById(id);
+                return null;
+            }
+            DossierNote updated = existing.withUpdatedContent(trimmed, newEntitiesBase64, spoiler, true);
+            persistNoteLocked(updated);
+            return updated;
         }
-        String trimmed = newText != null ? newText.trim() : "";
-        if (TextUtils.isEmpty(trimmed) && !existing.hasMedia()) {
-            deleteNoteById(id);
-            return null;
-        }
-        DossierNote updated = existing.withUpdatedContent(trimmed, newEntitiesBase64, spoiler, true);
-        persistNote(updated);
-        return updated;
     }
 
-    public static DossierNote toggleNoteSpoiler(String id) {
+    public DossierNote toggleNoteSpoiler(String id) {
         ensureInit();
-        DossierNote existing = TextUtils.isEmpty(id) ? null : notesById.get(id);
-        if (existing == null) {
-            return null;
+        synchronized (stateLock) {
+            DossierNote existing = TextUtils.isEmpty(id) ? null : notesById.get(id);
+            if (existing == null) {
+                return null;
+            }
+            DossierNote updated = existing.withUpdatedContent(existing.text, existing.serializedEntitiesBase64, !existing.spoiler, false);
+            persistNoteLocked(updated);
+            return updated;
         }
-        DossierNote updated = existing.withUpdatedContent(existing.text, existing.serializedEntitiesBase64, !existing.spoiler, false);
-        persistNote(updated);
-        return updated;
     }
 
-    public static DossierNote toggleNotePinned(String id) {
+    public DossierNote toggleNotePinned(String id) {
         ensureInit();
-        DossierNote existing = TextUtils.isEmpty(id) ? null : notesById.get(id);
-        if (existing == null) {
-            return null;
+        synchronized (stateLock) {
+            DossierNote existing = TextUtils.isEmpty(id) ? null : notesById.get(id);
+            if (existing == null) {
+                return null;
+            }
+            DossierNote updated = existing.withPinned(!existing.pinned);
+            persistNoteLocked(updated);
+            return updated;
         }
-        DossierNote updated = existing.withPinned(!existing.pinned);
-        persistNote(updated);
-        return updated;
     }
 
-    public static void deleteNotesByIds(List<String> ids) {
+    public void deleteNotesByIds(List<String> ids) {
         if (ids == null || ids.isEmpty()) {
             return;
         }
         ensureInit();
-        SharedPreferences.Editor editor = ApplicationLoader.applicationContext != null ? getPrefs().edit() : null;
         boolean changed = false;
-        for (int i = 0; i < ids.size(); i++) {
-            DossierNote removed = notesById.remove(ids.get(i));
-            if (removed != null) {
-                notesByPrefKey.remove(removed.prefKey);
-                if (editor != null) {
-                    editor.remove(removed.prefKey);
+        synchronized (stateLock) {
+            for (int i = 0; i < ids.size(); i++) {
+                DossierNote removed = notesById.remove(ids.get(i));
+                if (removed != null) {
+                    notesByPrefKey.remove(removed.prefKey);
+                    changed = true;
                 }
-                changed = true;
             }
-        }
-        if (editor != null && changed) {
-            editor.apply();
+            if (changed) {
+                persistVaultLocked();
+            }
         }
         if (changed) {
             notifyNotesUpdated();
         }
     }
 
-    public static DossierNote deleteNoteById(String id) {
+    public DossierNote deleteNoteById(String id) {
         ensureInit();
         if (TextUtils.isEmpty(id)) {
             return null;
         }
-        DossierNote removed = notesById.remove(id);
-        if (removed != null) {
-            notesByPrefKey.remove(removed.prefKey);
-            if (ApplicationLoader.applicationContext != null) {
-                getPrefs().edit().remove(removed.prefKey).apply();
+        DossierNote removed;
+        synchronized (stateLock) {
+            removed = notesById.remove(id);
+            if (removed != null) {
+                notesByPrefKey.remove(removed.prefKey);
+                persistVaultLocked();
             }
+        }
+        if (removed != null) {
             notifyNotesUpdated();
         }
         return removed;
     }
 
-    public static void restoreNote(DossierNote note) {
+    public void restoreNote(DossierNote note) {
         if (note == null || !note.hasContent()) {
             return;
         }
         ensureInit();
-        persistNote(note);
+        synchronized (stateLock) {
+            persistNoteLocked(note);
+        }
     }
 
-    public static boolean hasDossierNote(long dialogId, int msgId) {
+    public boolean hasDossierNote(long dialogId, int msgId) {
         if (!initialized && Looper.myLooper() == Looper.getMainLooper()) {
             warmupAsync();
             return false;
@@ -1073,7 +1878,7 @@ public final class MirrlyVaultStorage {
     }
 
     @Nullable
-    public static DossierNote getLatestPinnedNote() {
+    public DossierNote getLatestPinnedNote() {
         ensureInit();
         DossierNote best = null;
         for (DossierNote note : notesById.values()) {
@@ -1086,34 +1891,21 @@ public final class MirrlyVaultStorage {
         return best;
     }
 
-    public static int getNotesCount() {
+    public int getNotesCount() {
         ensureInit();
         return notesById.size();
     }
 
-    public static int getEditHistoryMessagesCount() {
+    public int getEditHistoryMessagesCount() {
         ensureInit();
-        if (ApplicationLoader.applicationContext == null) {
-            return editCache.size();
-        }
-        Map<String, ?> all = getPrefs().getAll();
-        if (all == null || all.isEmpty()) {
-            return 0;
-        }
-        int count = 0;
-        for (String key : all.keySet()) {
-            if (key != null && key.startsWith(PREFIX_EDIT)) {
-                count++;
-            }
-        }
-        return count;
+        return editCache.size();
     }
 
-    public static List<DossierNote> getAllNotes() {
+    public List<DossierNote> getAllNotes() {
         return searchNotes(null, FILTER_ALL);
     }
 
-    public static List<DossierNote> searchNotes(String query, int filter) {
+    public List<DossierNote> searchNotes(String query, int filter) {
         ensureInit();
         String normalizedQuery = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
         boolean hasQuery = !TextUtils.isEmpty(normalizedQuery);
@@ -1159,65 +1951,77 @@ public final class MirrlyVaultStorage {
         return result;
     }
 
-    public static void clearEditHistory() {
+    public void clearEditHistory() {
         ensureInit();
-        editCache.clear();
-        if (ApplicationLoader.applicationContext != null) {
-            SharedPreferences prefs = getPrefs();
-            Map<String, ?> all = prefs.getAll();
-            if (all != null && !all.isEmpty()) {
-                SharedPreferences.Editor editor = prefs.edit();
-                for (String key : all.keySet()) {
-                    if (key != null && key.startsWith(PREFIX_EDIT)) {
-                        editor.remove(key);
-                    }
-                }
-                editor.apply();
-            }
+        synchronized (stateLock) {
+            pendingEdits.clear();
+            editCache.clear();
+            persistVaultLocked();
         }
     }
 
-    public static void clearDossierNotes() {
+    public void clearDossierNotes() {
         ensureInit();
-        notesById.clear();
-        notesByPrefKey.clear();
-        if (ApplicationLoader.applicationContext != null) {
-            SharedPreferences prefs = getPrefs();
-            Map<String, ?> all = prefs.getAll();
-            if (all != null && !all.isEmpty()) {
-                SharedPreferences.Editor editor = prefs.edit();
-                for (String key : all.keySet()) {
-                    if (key != null && key.startsWith(PREFIX_DOSSIER)) {
-                        editor.remove(key);
-                    }
-                }
-                editor.apply();
-            }
+        synchronized (stateLock) {
+            notesById.clear();
+            notesByPrefKey.clear();
+            persistVaultLocked();
         }
         cleanupAllMediaFilesNow();
         notifyNotesUpdated();
     }
 
-    private static void cleanupAllMediaFilesNow() {
+    private void cleanupAllMediaFilesNow() {
         Utilities.globalQueue.postRunnable(() -> {
             try {
-                File dir = getNotesMediaDir();
-                File[] files = dir.listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (f != null && f.isFile()) {
-                            f.delete();
-                        }
-                    }
-                }
+                deleteDirectoryFilesQuietly(getNotesMediaDir());
             } catch (Throwable t) {
                 FileLog.e(t);
             }
         });
     }
 
-    public static void clearAllVaultData() {
-        clearEditHistory();
-        clearDossierNotes();
+    public void clearAllVaultData() {
+        ensureInit();
+        synchronized (stateLock) {
+            pendingEdits.clear();
+            editCache.clear();
+            notesById.clear();
+            notesByPrefKey.clear();
+            persistVaultLocked();
+        }
+        cleanupAllMediaFilesNow();
+        notifyNotesUpdated();
+    }
+
+    public void wipeAllAccountData() {
+        synchronized (stateLock) {
+            wipeAccountStateLocked();
+            initialized = false;
+            warmupStarted = false;
+        }
+        notifyNotesUpdated();
+    }
+
+    private void wipeAccountStateLocked() {
+        pendingEdits.clear();
+        editCache.clear();
+        notesById.clear();
+        notesByPrefKey.clear();
+        ownerUserId = 0L;
+        if (ApplicationLoader.applicationContext != null) {
+            synchronized (ioLock) {
+                deleteKeyStoreAliasQuietly();
+                File tmp = getVaultTempFile();
+                if (tmp.exists()) {
+                    tmp.delete();
+                }
+                File vaultFile = getVaultFile();
+                if (vaultFile.exists()) {
+                    vaultFile.delete();
+                }
+                deleteDirectoryFilesQuietly(getNotesMediaDir());
+            }
+        }
     }
 }

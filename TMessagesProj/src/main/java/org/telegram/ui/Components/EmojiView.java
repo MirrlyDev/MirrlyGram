@@ -4682,7 +4682,10 @@ public class EmojiView extends FrameLayout implements
             scrollableViewNoiseSuppressor.setupRenderNodes(glassPositionsArray);
         }
 
-        scrollableViewNoiseSuppressor.invalidateResultRenderNodes(blurCaptureMethod, getWidth(),getHeight());
+        final boolean needFrosted = (glassEngine.getActiveCaptureSourceMask() & org.telegram.utils.glass.source.GlassSource.CAPTURE_MASK_FROSTED) != 0;
+        scrollableViewNoiseSuppressor.setFrostedRequired(needFrosted);
+        scrollableViewNoiseSuppressor.invalidateResultRenderNodes(blurCaptureMethod, getWidth(), getHeight());
+        glassEngine.reportActualCaptureCount(scrollableViewNoiseSuppressor.getLastUpdatedCount());
     }
 
     private final GradientDrawable fadeDrawable = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, null);

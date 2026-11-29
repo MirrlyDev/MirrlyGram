@@ -176,8 +176,8 @@ public class LiquidGlassEffect {
                 shader.setFloatUniform("arrow_axis", arrowAxisX * scale, arrowAxisY * scale, arrowDirX, arrowDirY);
             }
 
-            // and the last one for a node off the grid of the screen, e.g. a view on its way
-            final int poolSize = downsample * downsample + 1;
+            final int ds = Math.max(1, downsample);
+            final int poolSize = ds * ds;
             if (effectPool == null || effectPool.length != poolSize) {
                 effectPool = new RenderEffect[poolSize];
                 effectPoolCenterX = new float[poolSize];
@@ -187,16 +187,14 @@ public class LiquidGlassEffect {
             }
         }
 
-        final float centerX = (bodyX + width / 2 - nodeOffsetX) / downsample;
-        final float centerY = (bodyY + height / 2 - nodeOffsetY) / downsample;
+        final int ds = Math.max(1, downsample);
         final int gridOffsetX = Math.round(nodeOffsetX);
         final int gridOffsetY = Math.round(nodeOffsetY);
-        final boolean onGrid = Math.abs(nodeOffsetX - gridOffsetX) < 0.25f && Math.abs(nodeOffsetY - gridOffsetY) < 0.25f;
-        final int effectIndex = onGrid
-            ? Math.floorMod(-gridOffsetY, downsample) * downsample + Math.floorMod(-gridOffsetX, downsample)
-            : effectPool.length - 1;
+        final float centerX = (bodyX + width * 0.5f - gridOffsetX) / ds;
+        final float centerY = (bodyY + height * 0.5f - gridOffsetY) / ds;
+        final int effectIndex = Math.floorMod(-gridOffsetY, ds) * ds + Math.floorMod(-gridOffsetX, ds);
         RenderEffect phaseEffect = effectPool[effectIndex];
-        final float centerTol = 0.25f / Math.max(1, downsample);
+        final float centerTol = 0.6f / ds;
         if (phaseEffect == null
                 || Math.abs(effectPoolCenterX[effectIndex] - centerX) >= centerTol
                 || Math.abs(effectPoolCenterY[effectIndex] - centerY) >= centerTol) {

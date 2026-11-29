@@ -314,6 +314,11 @@ public class GlassFadeBlurredDrawable extends GlassDrawable {
         return impl == overlayOnlyImpl ? overlayOnlyDirty : shaderDirty;
     }
 
+    @Override
+    public int getRequiredCaptureSourceMask() {
+        return impl == blurredImpl ? source.getCaptureSourceMask() : 0;
+    }
+
 
 
     private abstract static class Impl {

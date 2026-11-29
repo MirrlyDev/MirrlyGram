@@ -41,6 +41,8 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
 
+import org.telegram.messenger.LocaleController;
+
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
@@ -363,6 +365,39 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
         open(context, storyItem, peerIds, 0, storiesList, null, placeProvider, reversed);
     }
 
+    private boolean shouldShowStoryPreOpenWarning(int account, TL_stories.StoryItem storyItem, ArrayList<Long> peerIds, TL_stories.PeerStories userStories) {
+        if (!org.telegram.messenger.mirrly.MirrlyGhostConfig.isStoryOpenWarning(account)) {
+            return false;
+        }
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(account)) {
+            return false;
+        }
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.isStoryBypassOnce(account)) {
+            return false;
+        }
+        long clientUserId = UserConfig.getInstance(account).getClientUserId();
+        if (storyItem != null && storyItem.dialogId == clientUserId) {
+            return false;
+        }
+        if (userStories != null && DialogObject.getPeerDialogId(userStories.peer) == clientUserId) {
+            return false;
+        }
+        if (peerIds != null && !peerIds.isEmpty()) {
+            boolean allOwn = true;
+            for (int i = 0; i < peerIds.size(); i++) {
+                Long pid = peerIds.get(i);
+                if (pid != null && pid != clientUserId) {
+                    allOwn = false;
+                    break;
+                }
+            }
+            if (allOwn) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     @SuppressLint("WrongConstant")
     public void open(Context context, TL_stories.StoryItem storyItem, ArrayList<Long> peerIds, int position, StoriesController.StoriesList storiesList, TL_stories.PeerStories userStories, PlaceProvider placeProvider, boolean reversed) {
         open(UserConfig.selectedAccount, context, storyItem, peerIds, position, storiesList, userStories, placeProvider, reversed);
@@ -370,6 +405,28 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
     public void open(int account, Context context, TL_stories.StoryItem storyItem, ArrayList<Long> peerIds, int position, StoriesController.StoriesList storiesList, TL_stories.PeerStories userStories, PlaceProvider placeProvider, boolean reversed) {
         if (!isContextSafe(context)) {
             doOnAnimationReadyRunnables.clear();
+            return;
+        }
+        if (shouldShowStoryPreOpenWarning(account, storyItem, peerIds, userStories)) {
+            org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(context);
+            builder.setTitle(LocaleController.getString(R.string.MirrlyGhostStoryAlertTitle));
+            builder.setMessage(LocaleController.getString(R.string.MirrlyGhostStoryAlertMessage));
+            builder.setPositiveButton(LocaleController.getString(R.string.MirrlyGhostStoryAlertEnableOnce), (dialog, which) -> {
+                org.telegram.messenger.mirrly.MirrlyGhostController.setTemporaryStoryStealthActive(account, true);
+                open(account, context, storyItem, peerIds, position, storiesList, userStories, placeProvider, reversed);
+            });
+            builder.setNegativeButton(LocaleController.getString(R.string.MirrlyGhostStoryAlertWatchNormally), (dialog, which) -> {
+                org.telegram.messenger.mirrly.MirrlyGhostController.setStoryBypassOnce(account, true);
+                try {
+                    open(account, context, storyItem, peerIds, position, storiesList, userStories, placeProvider, reversed);
+                } finally {
+                    org.telegram.messenger.mirrly.MirrlyGhostController.setStoryBypassOnce(account, false);
+                }
+            });
+            builder.setOnCancelListener(dialog -> {
+                doOnAnimationReadyRunnables.clear();
+            });
+            builder.show();
             return;
         }
         if (openCloseAnimator != null) {
@@ -2667,6 +2724,7 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
         doOnAnimationReadyRunnables.clear();
         selfStoriesViewsOffset = 0;
         lastStoryItem = null;
+        org.telegram.messenger.mirrly.MirrlyGhostController.resetStoryStealthSession(currentAccount);
     }
 
     public void close(boolean backAnimation) {
@@ -2678,6 +2736,15 @@ public class StoryViewer implements NotificationCenter.NotificationCenterDelegat
         if (unreadStateChanged) {
             unreadStateChanged = false;
             //MessagesController.getInstance(currentAccount).getStoriesController().scheduleSort();
+        }
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.isTemporaryStoryStealthActive(currentAccount)) {
+            org.telegram.messenger.mirrly.MirrlyGhostController.resetStoryStealthSession(currentAccount);
+            org.telegram.ui.Components.BulletinFactory.global().createSimpleBulletin(
+                    R.drawable.msg_stories_stealth,
+                    LocaleController.getString(R.string.MirrlyGhostStoryTemporaryStealthEnded)
+            ).show();
+        } else {
+            org.telegram.messenger.mirrly.MirrlyGhostController.resetStoryStealthSession(currentAccount);
         }
     }
 
