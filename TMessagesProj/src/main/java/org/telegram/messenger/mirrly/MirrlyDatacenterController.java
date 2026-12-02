@@ -90,7 +90,9 @@ public final class MirrlyDatacenterController {
         info.checking = true;
         final long expectedGeneration = ++info.generation;
         if (force) {
-            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDatacenterCheckDone, dcId);
+            AndroidUtilities.runOnUIThread(() ->
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDatacenterCheckDone, dcId)
+            );
         }
 
         long pingId = ConnectionsManager.getInstance(account).checkDatacenter(dcId, time -> AndroidUtilities.runOnUIThread(() -> {
@@ -114,7 +116,9 @@ public final class MirrlyDatacenterController {
             info.checking = false;
             info.available = false;
             info.ping = 0;
-            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDatacenterCheckDone, dcId);
+            AndroidUtilities.runOnUIThread(() ->
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDatacenterCheckDone, dcId)
+            );
         } else {
             info.pingId = pingId;
         }
@@ -217,8 +221,33 @@ public final class MirrlyDatacenterController {
             }
         }
 
-        int hash = Math.abs(domain.hashCode());
+        int hash = domain.hashCode() & 0x7fffffff;
         return "Edge Node " + ((hash % 50) + 1);
+    }
+
+    private static volatile long cachedFlowsealJsonAtMs;
+    private static volatile JSONObject cachedFlowsealJson;
+
+    private static JSONObject getCachedFlowsealConfigObj() {
+        long now = SystemClock.elapsedRealtime();
+        JSONObject cached = cachedFlowsealJson;
+        if (cached != null && (now - cachedFlowsealJsonAtMs) < 1500L) {
+            return cached;
+        }
+        try {
+            String jsonStr = MirrlyEngineController.getFlowsealDcConfigJson();
+            if (jsonStr == null || jsonStr.isEmpty() || "{}".equals(jsonStr)) {
+                cachedFlowsealJson = null;
+                cachedFlowsealJsonAtMs = now;
+                return null;
+            }
+            JSONObject obj = new JSONObject(jsonStr);
+            cachedFlowsealJson = obj;
+            cachedFlowsealJsonAtMs = now;
+            return obj;
+        } catch (Throwable ignore) {
+            return null;
+        }
     }
 
     public static String getDcCdnClusterName(int dcId, boolean isMedia) {
@@ -245,11 +274,10 @@ public final class MirrlyDatacenterController {
 
     private static String extractActiveRouteDomain(int targetDcId, boolean targetIsMedia) {
         try {
-            String jsonStr = MirrlyEngineController.getFlowsealDcConfigJson();
-            if (jsonStr == null || jsonStr.isEmpty() || "{}".equals(jsonStr)) {
+            JSONObject obj = getCachedFlowsealConfigObj();
+            if (obj == null) {
                 return null;
             }
-            JSONObject obj = new JSONObject(jsonStr);
             if (obj.has("active_routes")) {
                 JSONArray routes = obj.optJSONArray("active_routes");
                 if (routes != null) {

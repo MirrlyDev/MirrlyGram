@@ -87,10 +87,11 @@ public class MirrlyDeletedChatsListActivity extends BaseFragment implements Noti
     private int activeFilter = MirrlyDeletedChatsStorage.FILTER_ALL;
     private String searchQuery = "";
     private boolean searching = false;
+    private int reloadGeneration = 0;
 
     @Override
     public boolean onFragmentCreate() {
-        MirrlyDeletedChatsStorage.getInstance(currentAccount).hydratePeersIntoMemory();
+        MirrlyDeletedChatsStorage.getInstance(currentAccount).warmupAsync();
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedChatsDidUpdate);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didApplyNewTheme);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.emojiLoaded);
@@ -282,8 +283,9 @@ public class MirrlyDeletedChatsListActivity extends BaseFragment implements Noti
                     LocaleController.formatString(R.string.MirrlyDeletedChatsRemoveSingleConfirm, summary.title),
                     getString(R.string.Delete),
                     () -> {
-                        MirrlyDeletedChatsStorage.getInstance(currentAccount).deleteChat(summary.dialogId);
-                        reloadChats();
+                        org.telegram.messenger.Utilities.globalQueue.postRunnable(() ->
+                                MirrlyDeletedChatsStorage.getInstance(currentAccount).deleteChat(summary.dialogId)
+                        );
                         BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_delete, getString(R.string.MirrlyDeletedChatsRemovedSingleToast)).show();
                     }
             );
@@ -304,25 +306,35 @@ public class MirrlyDeletedChatsListActivity extends BaseFragment implements Noti
                 LocaleController.formatString(R.string.MirrlyVaultClearDeletedChatsConfirmText, count),
                 getString(R.string.Delete),
                 () -> {
-                    MirrlyDeletedChatsStorage.getInstance(currentAccount).clearAll();
-                    reloadChats();
+                    org.telegram.messenger.Utilities.globalQueue.postRunnable(() ->
+                            MirrlyDeletedChatsStorage.getInstance(currentAccount).clearAll()
+                    );
                     BulletinFactory.of(this).createSimpleBulletin(R.raw.ic_delete, getString(R.string.MirrlyVaultClearDeletedChatsDone)).show();
                 }
         );
     }
 
     private void reloadChats() {
-        MirrlyDeletedChatsStorage storage = MirrlyDeletedChatsStorage.getInstance(currentAccount);
-        storage.hydratePeersIntoMemory();
-        List<MirrlyDeletedChatsStorage.DeletedChatSummary> loaded = storage.searchChats(searchQuery, activeFilter);
-        chats.clear();
-        chats.addAll(loaded);
-
-        if (adapter != null) {
-            adapter.notifyDataSetChanged();
-        }
-        updateActionBarSubtitle();
-        updateEmptyState();
+        final String querySnap = searchQuery;
+        final int filterSnap = activeFilter;
+        final int gen = ++reloadGeneration;
+        org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+            MirrlyDeletedChatsStorage storage = MirrlyDeletedChatsStorage.getInstance(currentAccount);
+            storage.hydratePeersIntoMemory();
+            List<MirrlyDeletedChatsStorage.DeletedChatSummary> loaded = storage.searchChats(querySnap, filterSnap);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (finishing || gen != reloadGeneration) {
+                    return;
+                }
+                chats.clear();
+                chats.addAll(loaded);
+                if (adapter != null) {
+                    adapter.notifyDataSetChanged();
+                }
+                updateActionBarSubtitle();
+                updateEmptyState();
+            });
+        });
     }
 
     private void updateActionBarSubtitle() {

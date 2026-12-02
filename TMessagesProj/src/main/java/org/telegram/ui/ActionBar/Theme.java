@@ -4109,17 +4109,41 @@ public class Theme {
             }
         }
         themeConfig.edit().putInt("remote_version", appRemoteThemesVersion).apply();
+        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
         if (!TextUtils.isEmpty(themesString)) {
             try {
                 JSONArray jsonArray = new JSONArray(themesString);
+                JSONArray cleanedThemesJson = null;
                 for (int a = 0; a < jsonArray.length(); a++) {
-                    themeInfo = ThemeInfo.createWithJson(jsonArray.getJSONObject(a));
+                    JSONObject themeJson = jsonArray.getJSONObject(a);
+                    themeInfo = ThemeInfo.createWithJson(themeJson);
                     if (themeInfo != null) {
+                        if (isLegacyMirrlyMonetThemeName(themeInfo.name)) {
+                            if (cleanedThemesJson == null) {
+                                cleanedThemesJson = new JSONArray();
+                                for (int b = 0; b < a; b++) {
+                                    cleanedThemesJson.put(jsonArray.getJSONObject(b));
+                                }
+                            }
+                            if (!TextUtils.isEmpty(themeInfo.pathToFile)) {
+                                try {
+                                    new File(themeInfo.pathToFile).delete();
+                                } catch (Throwable ignore) {
+                                }
+                            }
+                            continue;
+                        }
+                        if (cleanedThemesJson != null) {
+                            cleanedThemesJson.put(themeJson);
+                        }
                         otherThemes.add(themeInfo);
                         themes.add(themeInfo);
                         themesDict.put(themeInfo.getKey(), themeInfo);
                         themeInfo.loadWallpapers(themeConfig);
                     }
+                }
+                if (cleanedThemesJson != null) {
+                    themeConfig.edit().putString("themes2", cleanedThemesJson.toString()).apply();
                 }
             } catch (Exception e) {
                 FileLog.e(e);
@@ -4130,7 +4154,7 @@ public class Theme {
                 String[] themesArr = themesString.split("&");
                 for (int a = 0; a < themesArr.length; a++) {
                     themeInfo = ThemeInfo.createWithString(themesArr[a]);
-                    if (themeInfo != null) {
+                    if (themeInfo != null && !isLegacyMirrlyMonetThemeName(themeInfo.name)) {
                         otherThemes.add(themeInfo);
                         themes.add(themeInfo);
                         themesDict.put(themeInfo.getKey(), themeInfo);
@@ -4142,9 +4166,9 @@ public class Theme {
         }
 
         sortThemes();
+        cleanupLegacyMirrlyMonetPrefs(themeConfig, preferences);
 
         ThemeInfo applyingTheme = null;
-        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
         try {
             final ThemeInfo themeDarkBlue = themesDict.get("Dark Blue");
 
@@ -5698,49 +5722,101 @@ public class Theme {
         return themesDict.get(key);
     }
 
-    /**
-     * Mirrlygram: registers (or refreshes) a locally generated .attheme file as a regular
-     * custom theme without applying it. Used by the Monet theme generator.
-     */
-    public static ThemeInfo mirrlyRegisterLocalThemeFile(File file, String name) {
-        String path = file.getAbsolutePath();
-        ThemeInfo info = themesDict.get(name);
-        boolean isNewOrMoved = false;
-        if (info == null) {
-            info = new ThemeInfo();
-            info.name = name;
-            info.account = UserConfig.selectedAccount;
-            themes.add(info);
-            otherThemes.add(info);
-            isNewOrMoved = true;
-        } else if (!TextUtils.equals(info.pathToFile, path)) {
-            isNewOrMoved = true;
-        }
-        info.pathToFile = path;
-        info.previewParsed = false;
-        info.isDark = ThemeInfo.UNKNOWN;
-        themesDict.put(info.getKey(), info);
-        if (isNewOrMoved) {
-            saveOtherThemes(true);
-            sortThemes();
-        }
-        return info;
+    private static boolean isLegacyMirrlyMonetThemeName(String name) {
+        return "Mirrly Monet Light".equals(name) || "Mirrly Monet Dark".equals(name);
     }
 
-    public static ThemeInfo mirrlyGetDayTheme() {
-        return currentDayTheme != null ? currentDayTheme : defaultTheme;
-    }
+    private static void cleanupLegacyMirrlyMonetPrefs(SharedPreferences themeConfig, SharedPreferences mainPrefs) {
+        try {
+            if (ApplicationLoader.applicationContext == null) {
+                return;
+            }
+            SharedPreferences mirrlyPrefs = ApplicationLoader.applicationContext.getSharedPreferences("mirrly_config", Activity.MODE_PRIVATE);
+            String savedTheme = mainPrefs.getString("theme", null);
+            String savedNightTheme = mainPrefs.getString("nighttheme", null);
+            String lastDayTheme = themeConfig.getString("lastDayTheme", null);
+            String lastDarkTheme = themeConfig.getString("lastDarkTheme", null);
+            boolean hasLegacyThemeKey = isLegacyMirrlyMonetThemeName(savedTheme)
+                    || isLegacyMirrlyMonetThemeName(savedNightTheme)
+                    || isLegacyMirrlyMonetThemeName(lastDayTheme)
+                    || isLegacyMirrlyMonetThemeName(lastDarkTheme);
+            if (mirrlyPrefs.getBoolean("monet_removed_v1", false) && !hasLegacyThemeKey) {
+                return;
+            }
 
-    public static ThemeInfo mirrlyGetDefaultTheme() {
-        return defaultTheme;
-    }
+            try {
+                File filesDir = ApplicationLoader.getFilesDirFixed();
+                if (filesDir != null) {
+                    File lightFile = new File(filesDir, "mirrly_monet_light.attheme");
+                    if (lightFile.exists()) {
+                        lightFile.delete();
+                    }
+                    File darkFile = new File(filesDir, "mirrly_monet_dark.attheme");
+                    if (darkFile.exists()) {
+                        darkFile.delete();
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
 
-    public static void mirrlySetDayNightThemes(ThemeInfo day, ThemeInfo night) {
-        if (day != null) {
-            currentDayTheme = day;
-        }
-        if (night != null) {
-            currentNightTheme = night;
+            String prevDay = mirrlyPrefs.getString("monet_prev_day_theme", null);
+            ThemeInfo prevDayInfo = prevDay != null && !isLegacyMirrlyMonetThemeName(prevDay) ? themesDict.get(prevDay) : null;
+            if (prevDayInfo == null || (prevDayInfo.assetName == null && prevDayInfo.pathToFile == null) || prevDayInfo.isDark()) {
+                prevDay = "Blue";
+            }
+
+            String prevNight = mirrlyPrefs.getString("monet_prev_night_theme", null);
+            ThemeInfo prevNightInfo = prevNight != null && !isLegacyMirrlyMonetThemeName(prevNight) ? themesDict.get(prevNight) : null;
+            if (prevNightInfo == null || (prevNightInfo.assetName == null && prevNightInfo.pathToFile == null) || !prevNightInfo.isDark()) {
+                prevNight = "Dark Blue";
+            }
+
+            SharedPreferences.Editor mainEd = null;
+            if (isLegacyMirrlyMonetThemeName(savedTheme)) {
+                mainEd = mainPrefs.edit();
+                mainEd.putString("theme", "Mirrly Monet Dark".equals(savedTheme) ? prevNight : prevDay);
+            }
+            if (isLegacyMirrlyMonetThemeName(savedNightTheme)) {
+                if (mainEd == null) {
+                    mainEd = mainPrefs.edit();
+                }
+                mainEd.putString("nighttheme", prevNight);
+            }
+            if (mainEd != null) {
+                mainEd.commit();
+            }
+
+            SharedPreferences.Editor themeEd = null;
+            if (isLegacyMirrlyMonetThemeName(lastDayTheme)) {
+                themeEd = themeConfig.edit();
+                themeEd.putString("lastDayTheme", prevDay);
+            }
+            if (isLegacyMirrlyMonetThemeName(lastDarkTheme)) {
+                if (themeEd == null) {
+                    themeEd = themeConfig.edit();
+                }
+                themeEd.putString("lastDarkTheme", prevNight);
+            }
+            if (themeEd != null) {
+                themeEd.commit();
+            }
+
+            mirrlyPrefs.edit()
+                    .remove("monet_mode")
+                    .remove("monet_palette_signature")
+                    .remove("monet_amoled")
+                    .remove("monet_out_gradient")
+                    .remove("monet_themed_wallpaper")
+                    .remove("monet_glass_tint")
+                    .remove("monet_style")
+                    .remove("monet_custom_seed")
+                    .remove("monet_prev_day_theme")
+                    .remove("monet_prev_night_theme")
+                    .remove("monet_prev_auto_night_type")
+                    .putBoolean("monet_removed_v1", true)
+                    .apply();
+        } catch (Throwable e) {
+            FileLog.e(e);
         }
     }
 
@@ -9493,26 +9569,6 @@ public class Theme {
         return isCustomTheme;
     }
 
-    private static Bitmap monetPatternBitmap;
-    private static int monetPatternBitmapW;
-    private static int monetPatternBitmapH;
-
-    public static synchronized Bitmap getOrCreateMonetPatternBitmap(int w, int h) {
-        if (w <= 0 || h <= 0) {
-            return null;
-        }
-        if (monetPatternBitmap != null && !monetPatternBitmap.isRecycled() && monetPatternBitmapW == w && monetPatternBitmapH == h) {
-            return monetPatternBitmap;
-        }
-        Bitmap rendered = SvgHelper.getBitmap(R.raw.default_pattern, w, h, Color.WHITE, 1f, SvgHelper.ScaleMode.ByWidth);
-        if (rendered != null) {
-            monetPatternBitmap = rendered;
-            monetPatternBitmapW = w;
-            monetPatternBitmapH = h;
-        }
-        return monetPatternBitmap;
-    }
-
     public static void reloadWallpaper(boolean async) {
         if (backgroundGradientDisposable != null) {
             backgroundGradientDisposable.dispose();
@@ -9621,13 +9677,7 @@ public class Theme {
         isWallpaperMotion = settings.isWallpaperMotion != null ? settings.isWallpaperMotion : isWallpaperMotion;
         isPatternWallpaper = settings.isPatternWallpaper != null ? settings.isPatternWallpaper : isPatternWallpaper;
         isCustomTheme = settings.isCustomTheme != null ? settings.isCustomTheme : isCustomTheme;
-        if (intensity == 0 && Boolean.TRUE.equals(settings.isPatternWallpaper)
-                && org.telegram.messenger.mirrly.MirrlyMonetThemeHelper.isMonetTheme(currentTheme)) {
-            final boolean amoledMonet = currentTheme.isDark() && org.telegram.messenger.mirrly.MirrlyConfig.isMonetAmoled();
-            patternIntensity = amoledMonet ? -52 : (currentTheme.isDark() ? 32 : 38);
-        } else {
-            patternIntensity = intensity;
-        }
+        patternIntensity = intensity;
         wallpaper = settings.wallpaper != null ? settings.wallpaper : wallpaper;
         Drawable drawable = settings.wallpaper;
         calcBackgroundColor(drawable, 1);
@@ -9752,20 +9802,6 @@ public class Theme {
                                 e.printStackTrace();
                             }
                         }
-                    } else if (currentTheme != null
-                            && org.telegram.messenger.mirrly.MirrlyMonetThemeHelper.isMonetTheme(currentTheme)
-                            && org.telegram.messenger.mirrly.MirrlyConfig.isMonetThemedWallpaper()) {
-                        final int minDim = Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
-                        final int maxDim = Math.max(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y);
-                        final int w = Math.max(360, Math.min(1080, minDim));
-                        final int h = Math.max(640, Math.min(2400, maxDim));
-                        patternBitmap = getOrCreateMonetPatternBitmap(w, h);
-                        if (intensity == 0) {
-                            final boolean amoledMonet = currentTheme.isDark() && org.telegram.messenger.mirrly.MirrlyConfig.isMonetAmoled();
-                            intensity = amoledMonet ? -52 : (currentTheme.isDark() ? 32 : 38);
-                        }
-                        settings.isPatternWallpaper = true;
-                        settings.isWallpaperMotion = true;
                     }
                     motionBackgroundDrawable.setPatternBitmap(intensity, patternBitmap);
                     if (patternBitmap != null) {

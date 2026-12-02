@@ -253,6 +253,9 @@ public final class MirrlyTranslatorEngine {
             return "und";
         }
         String sample = text.length() > 600 ? text.substring(0, 600) : text;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return detectScriptFallback(sample);
+        }
         if (LanguageDetector.hasSupport()) {
             final AtomicReference<String> ref = new AtomicReference<>(null);
             final CountDownLatch latch = new CountDownLatch(1);
@@ -999,7 +1002,7 @@ public final class MirrlyTranslatorEngine {
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
-        conn.setRequestProperty("User-Agent", TranslateAlert2.userAgents[(int) (Math.abs(System.nanoTime()) % TranslateAlert2.userAgents.length)]);
+        conn.setRequestProperty("User-Agent", TranslateAlert2.userAgents[(int) ((System.nanoTime() & 0x7fffffffffffffffL) % TranslateAlert2.userAgents.length)]);
         conn.setRequestProperty("Accept", "application/json");
         if (headers != null) {
             for (String[] h : headers) {

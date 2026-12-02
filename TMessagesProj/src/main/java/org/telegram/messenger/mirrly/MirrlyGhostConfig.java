@@ -778,7 +778,7 @@ public final class MirrlyGhostConfig {
             return true;
         }
         if (mode == SILENT_SEND_IN_GHOST) {
-            return isGhostModeActive(account);
+            return getProfile(account).getActiveCoreCount() > 0;
         }
         return false;
     }
@@ -795,7 +795,7 @@ public final class MirrlyGhostConfig {
         if (!isScheduleMessages(account)) {
             return false;
         }
-        if (!isGhostModeActive(account)) {
+        if (getProfile(account).getActiveCoreCount() <= 0) {
             return false;
         }
         if (org.telegram.messenger.DialogObject.isEncryptedDialog(dialogId)) {

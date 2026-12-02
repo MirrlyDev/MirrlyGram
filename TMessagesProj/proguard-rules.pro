@@ -87,6 +87,10 @@
 -keep class org.telegram.messenger.mirrly.** { *; }
 -keep class org.telegram.ui.Mirrly** { *; }
 -keep class org.telegram.ui.Mirrly**$* { *; }
+-keep class org.telegram.ui.mirrly.** { *; }
+-keep class org.telegram.utils.glass.** { *; }
+-keep class com.exteragram.messenger.adblock.** { *; }
+-keep class com.exteragram.messenger.plugins.** { *; }
 -keep class * extends org.telegram.ui.Components.UItem$UItemFactory { *; }
 
 # JLatexMath: macro/atom classes are loaded reflectively by Class.forName

@@ -99,6 +99,14 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(false);
+        }
+    }
+
+    @Override
     protected CharSequence getScreenTitle() {
         return LocaleController.getString(R.string.MirrlySettingsChatsTitle);
     }

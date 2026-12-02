@@ -2618,13 +2618,20 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
 
     private ArrayList<MessageObject> createVoicePlaylist(MessageObject startMsg) {
         ArrayList<MessageObject> list = new ArrayList<>();
+        java.util.HashSet<String> seenKeys = new java.util.HashSet<>();
         for (int i = items.size() - 1; i >= 0; i--) {
             DeletedItem item = items.get(i);
             if (!item.isDate() && item.messageObject != null && (item.messageObject.isVoice() || item.messageObject.isRoundVideo())) {
+                int id = item.messageObject.getId();
+                String key = id != 0 ? (item.messageObject.getDialogId() + ":" + id) : null;
+                if (key != null && !seenKeys.add(key)) {
+                    continue;
+                }
                 list.add(item.messageObject);
             }
         }
-        if (startMsg != null && !list.contains(startMsg)) {
+        String startKey = startMsg != null && startMsg.getId() != 0 ? (startMsg.getDialogId() + ":" + startMsg.getId()) : null;
+        if (startMsg != null && !list.contains(startMsg) && (startKey == null || !seenKeys.contains(startKey))) {
             list.add(0, startMsg);
         }
         return list;

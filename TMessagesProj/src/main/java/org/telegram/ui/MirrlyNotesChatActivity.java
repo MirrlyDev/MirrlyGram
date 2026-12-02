@@ -3776,11 +3776,22 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
 
     private ArrayList<MessageObject> createVoiceNotesPlaylist(MessageObject startMsg) {
         ArrayList<MessageObject> playlist = new ArrayList<>();
+        android.util.SparseBooleanArray seenIds = new android.util.SparseBooleanArray();
         for (int i = items.size() - 1; i >= 0; i--) {
             NoteItem item = items.get(i);
             if (!item.isDate() && item.messageObject != null && (item.messageObject.isVoice() || item.messageObject.isRoundVideo())) {
+                int id = item.messageObject.getId();
+                if (id != 0 && seenIds.get(id)) {
+                    continue;
+                }
+                if (id != 0) {
+                    seenIds.put(id, true);
+                }
                 playlist.add(item.messageObject);
             }
+        }
+        if (startMsg != null && !playlist.contains(startMsg) && (startMsg.getId() == 0 || !seenIds.get(startMsg.getId()))) {
+            playlist.add(0, startMsg);
         }
         return playlist;
     }

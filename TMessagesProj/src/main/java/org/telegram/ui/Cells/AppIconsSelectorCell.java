@@ -66,13 +66,14 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
         setItemAnimator(null);
         setLayoutAnimation(null);
 
+        final Theme.ResourcesProvider resourcesProvider = fragment != null ? fragment.getResourceProvider() : null;
         setLayoutManager(linearLayoutManager = new LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false));
         setAdapter(new Adapter() {
 
             @NonNull
             @Override
             public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-                return new RecyclerListView.Holder(new IconHolderView(parent.getContext()));
+                return new RecyclerListView.Holder(new IconHolderView(parent.getContext(), resourcesProvider));
             }
 
             @Override
@@ -80,7 +81,7 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
                 IconHolderView holderView = (IconHolderView) holder.itemView;
                 LauncherIconController.LauncherIcon icon = availableIcons.get(position);
                 holderView.bind(icon);
-                ThemeBind.selectorBackground(holderView.iconView, Theme.createSimpleSelectorRoundRectDrawable(AndroidUtilities.dp(ICONS_ROUND_RADIUS), Color.TRANSPARENT, Theme.getColor(Theme.key_listSelector), Color.BLACK), null, ThemeBind.of(Theme.key_listSelector));
+                ThemeBind.selectorBackground(holderView.iconView, Theme.createSimpleSelectorRoundRectDrawable(AndroidUtilities.dp(ICONS_ROUND_RADIUS), Color.TRANSPARENT, Theme.getColor(Theme.key_listSelector, resourcesProvider), Color.BLACK), null, ThemeBind.of(Theme.key_listSelector));
                 holderView.iconView.setForeground(icon.foreground);
             }
 
@@ -109,12 +110,11 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
             }
         });
         setOnItemClickListener((view, position) -> {
-            IconHolderView holderView = (IconHolderView) view;
-            LauncherIconController.LauncherIcon icon = availableIcons.get(position);
-            if (icon.premium && !UserConfig.hasPremiumOnAccounts()) {
-                fragment.showDialog(new PremiumFeatureBottomSheet(fragment, PremiumPreviewFragment.PREMIUM_FEATURE_APPLICATION_ICONS, true));
+            if (position < 0 || position >= availableIcons.size()) {
                 return;
             }
+            IconHolderView holderView = (IconHolderView) view;
+            LauncherIconController.LauncherIcon icon = availableIcons.get(position);
 
             if (LauncherIconController.isEnabled(icon)) {
                 return;
@@ -153,14 +153,6 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
     private void updateIconsVisibility() {
         availableIcons.clear();
         availableIcons.addAll(Arrays.asList(LauncherIconController.LauncherIcon.values()));
-        if (MessagesController.getInstance(currentAccount).premiumFeaturesBlocked()) {
-            for (int i = 0; i < availableIcons.size(); i++) {
-                if (availableIcons.get(i).premium) {
-                    availableIcons.remove(i);
-                    i--;
-                }
-            }
-        }
         getAdapter().notifyDataSetChanged();
         invalidateItemDecorations();
 
@@ -209,14 +201,16 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
     private final static class IconHolderView extends LinearLayout implements Theme.Colorable {
         private Paint outlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Theme.ResourcesProvider resourcesProvider;
 
         private AdaptiveIconImageView iconView;
         private TextView titleView;
 
         private float progress;
 
-        private IconHolderView(@NonNull Context context) {
+        private IconHolderView(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
+            this.resourcesProvider = resourcesProvider;
 
             setOrientation(VERTICAL);
 
@@ -228,7 +222,7 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
             titleView = new TextView(context);
             titleView.setSingleLine();
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             addView(titleView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 4, 0, 0));
 
             outlinePaint.setStyle(Paint.Style.STROKE);
@@ -265,8 +259,8 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
             this.progress = progress;
             progressApplied = true;
 
-            titleView.setTextColor(ColorUtils.blendARGB(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText), Theme.getColor(Theme.key_windowBackgroundWhiteValueText), progress));
-            outlinePaint.setColor(ColorUtils.blendARGB(ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_switchTrack), 0x3F), Theme.getColor(Theme.key_windowBackgroundWhiteValueText), progress));
+            titleView.setTextColor(ColorUtils.blendARGB(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider), Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider), progress));
+            outlinePaint.setColor(ColorUtils.blendARGB(ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_switchTrack, resourcesProvider), 0x3F), Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider), progress));
             outlinePaint.setStrokeWidth(Math.max(2, AndroidUtilities.dp(AndroidUtilities.lerp(0.5f, 2f, progress))));
             invalidate();
         }
@@ -291,19 +285,8 @@ public class AppIconsSelectorCell extends RecyclerListView implements Notificati
             iconView.setImageResource(icon.background);
 
             MarginLayoutParams params = (MarginLayoutParams) titleView.getLayoutParams();
-            if (icon.premium && !UserConfig.hasPremiumOnAccounts()) {
-                SpannableString str = new SpannableString("d " + LocaleController.getString(icon.title));
-                ColoredImageSpan span = new ColoredImageSpan(R.drawable.msg_mini_premiumlock);
-                span.setTopOffset(1);
-                span.setSize(AndroidUtilities.dp(13));
-                str.setSpan(span, 0, 1, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-                params.rightMargin = AndroidUtilities.dp(4);
-                titleView.setText(str);
-            } else {
-                params.rightMargin = 0;
-                titleView.setText(LocaleController.getString(icon.title));
-            }
+            params.rightMargin = 0;
+            titleView.setText(LocaleController.getString(icon.title));
             setSelected(LauncherIconController.isEnabled(icon), false);
         }
     }

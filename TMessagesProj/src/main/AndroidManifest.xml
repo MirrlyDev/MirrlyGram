@@ -83,7 +83,7 @@
     <uses-permission android:name="com.android.vending.BILLING"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="replace" />
 
-    <uses-sdk tools:overrideLibrary="com.google.mlkit.vision.segmentation.subject,com.yandex.maps.mobile,go.libbox.gojni"/>
+    <uses-sdk tools:overrideLibrary="com.google.mlkit.vision.segmentation.subject,com.yandex.maps.mobile"/>
 
     <queries>
         <package android:name="com.google.android.apps.maps"/>
@@ -748,10 +748,6 @@
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="org.telegram.messenger.chromecast.ChromecastOptionsProvider" />
-
-        <receiver
-            android:name=".ApkInstallStatusReceiver"
-            android:exported="false" />
 
     </application>
 

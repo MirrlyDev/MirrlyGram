@@ -163,6 +163,7 @@ public final class MirrlyPowerPolicy {
         }
         if (changed) {
             reschedulePushAlarmIfNeeded();
+            MirrlyEngineController.syncPowerState();
             AndroidUtilities.runOnUIThread(() -> {
                 org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
@@ -187,6 +188,7 @@ public final class MirrlyPowerPolicy {
         }
         if (changed) {
             reschedulePushAlarmIfNeeded();
+            MirrlyEngineController.syncPowerState();
             AndroidUtilities.runOnUIThread(() -> {
                 org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);

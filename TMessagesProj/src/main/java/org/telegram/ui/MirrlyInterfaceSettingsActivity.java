@@ -649,6 +649,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                         hideArchive,
                         showThemeBtn,
                         showProxyBtn,
+                        showGhostBtn,
                         showDonateBtn,
                         showMoreBtn,
                         showSettingsCircle,
@@ -1298,7 +1299,8 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 MirrlyInterfaceConfig.QUICK_NEW_CHAT,
                 MirrlyInterfaceConfig.QUICK_NEW_GROUP,
                 MirrlyInterfaceConfig.QUICK_NEW_CHANNEL,
-                MirrlyInterfaceConfig.QUICK_THEME_TOGGLE
+                MirrlyInterfaceConfig.QUICK_THEME_TOGGLE,
+                MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE
         };
         addQuickActionCategory(items, R.string.MirrlyInterfaceQuickCatActions, instantActions, 50, isCustomMode, currentAction);
     }

@@ -412,6 +412,15 @@ public class MirrlyNotificationsSettingsActivity extends MirrlyBaseSettingsFragm
     }
 
     @Override
+    public void onResume() {
+        super.onResume();
+        refreshHeroSubtitles(buildHeroSubtitles(), false);
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    @Override
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.didSetNewTheme) {
             if (listView != null) {
@@ -425,8 +434,10 @@ public class MirrlyNotificationsSettingsActivity extends MirrlyBaseSettingsFragm
             }
             return;
         }
-        if (id == NotificationCenter.mirrlyPowerPolicyChanged
+        if (id == NotificationCenter.mirrlyNotificationSettingsChanged
+                || id == NotificationCenter.mirrlyPowerPolicyChanged
                 || id == NotificationCenter.proxySettingsChanged) {
+            refreshHeroSubtitles(buildHeroSubtitles(), true);
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }

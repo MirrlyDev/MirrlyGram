@@ -515,7 +515,9 @@ public final class MirrlySttEngine {
         }
 
         File cacheDir = ctx.getCacheDir();
-        File pcmFile = new File(cacheDir, "mirrly_stt_" + Math.abs(job.messageId) + "_" + System.nanoTime() + ".pcm");
+        long safeMsgId = job.messageId & 0x7fffffffL;
+        long safeNonce = System.nanoTime() & 0x7fffffffffffffffL;
+        File pcmFile = new File(cacheDir, "mirrly_stt_" + safeMsgId + "_" + safeNonce + ".pcm");
         try {
             if (!MirrlyAudioDecoder.decodeToMonoPcm16(mediaFile, pcmFile, MirrlyAudioDecoder.TARGET_SAMPLE_RATE)) {
                 return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
@@ -817,7 +819,13 @@ public final class MirrlySttEngine {
     private static void streamPcmIntoPipe(@NonNull File pcmFile, @NonNull ParcelFileDescriptor writeEnd, @NonNull AtomicBoolean stopFlag) {
         try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(pcmFile));
              ParcelFileDescriptor.AutoCloseOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)) {
-            byte[] chunk = new byte[3200]; // 100 ms at 16 kHz mono 16-bit
+            byte[] silence = new byte[3200]; // 100 ms at 16 kHz mono 16-bit
+            for (int i = 0; i < 3 && !stopFlag.get(); i++) {
+                out.write(silence);
+                out.flush();
+                Thread.sleep(95L);
+            }
+            byte[] chunk = new byte[3200];
             int n;
             while (!stopFlag.get() && (n = in.read(chunk)) > 0) {
                 out.write(chunk, 0, n);
@@ -825,9 +833,8 @@ public final class MirrlySttEngine {
                 Thread.sleep(95L);
             }
             if (!stopFlag.get()) {
-                byte[] trailingSilence = new byte[3200];
-                for (int i = 0; i < 6 && !stopFlag.get(); i++) {
-                    out.write(trailingSilence);
+                for (int i = 0; i < 10 && !stopFlag.get(); i++) {
+                    out.write(silence);
                     out.flush();
                     Thread.sleep(95L);
                 }
@@ -1084,8 +1091,10 @@ public final class MirrlySttEngine {
         if (ctx == null) {
             return null;
         }
-        File pcm = new File(ctx.getCacheDir(), "mirrly_tmp_" + Math.abs(job.messageId) + "_" + System.nanoTime() + ".pcm");
-        File wav = new File(ctx.getCacheDir(), "mirrly_tmp_" + Math.abs(job.messageId) + "_" + System.nanoTime() + ".wav");
+        long safeMsgId = job.messageId & 0x7fffffffL;
+        long safeNonce = System.nanoTime() & 0x7fffffffffffffffL;
+        File pcm = new File(ctx.getCacheDir(), "mirrly_tmp_" + safeMsgId + "_" + safeNonce + ".pcm");
+        File wav = new File(ctx.getCacheDir(), "mirrly_tmp_" + safeMsgId + "_" + safeNonce + ".wav");
         try {
             if (!MirrlyAudioDecoder.decodeToMonoPcm16(srcFile, pcm, MirrlyAudioDecoder.TARGET_SAMPLE_RATE)) {
                 return null;

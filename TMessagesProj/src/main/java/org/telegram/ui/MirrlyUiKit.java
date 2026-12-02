@@ -176,7 +176,7 @@ public final class MirrlyUiKit {
     }
 
     /**
-     * Resolves a crisp 0.5dp hairline border color adapting across Light, Dark, AMOLED, and Monet themes.
+     * Resolves a crisp 0.5dp hairline border color adapting across Light, Dark, and AMOLED themes.
      */
     public static int resolveSurfaceHairlineColor(@Nullable Theme.ResourcesProvider resourcesProvider) {
         int dialogBg = Theme.getColor(Theme.key_dialogBackground, resourcesProvider);
@@ -856,7 +856,7 @@ public final class MirrlyUiKit {
         trafficVal.setText(s.getTrafficLine(), animated);
     }
 
-    private static AnimatedTextView addDiagRow(
+    public static AnimatedTextView addDiagRow(
             LinearLayout card,
             Context context,
             @Nullable Theme.ResourcesProvider resourcesProvider,

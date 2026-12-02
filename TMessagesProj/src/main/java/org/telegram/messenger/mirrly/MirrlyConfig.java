@@ -75,14 +75,28 @@ public final class MirrlyConfig {
     public static volatile boolean tlsEnabled = false;
     public static volatile boolean voipProxyEnabled = true;
     public static volatile boolean miniAppsProxyEnabled = true;
-    public static volatile boolean voipAutoFailover = true;
 
-    public static final int NODE_FILTER_ALL = 0;
-    public static final int NODE_FILTER_WHITE_LISTS = 1;
-    public static final int NODE_FILTER_RU_ONLY = 2;
-    public static final int NODE_FILTER_FOREIGN_ONLY = 3;
+    public static final String MASQUE_TRANSPORT_AUTO = "auto";
+    public static final String MASQUE_TRANSPORT_HTTP3 = "http3";
+    public static final String MASQUE_TRANSPORT_HTTP2 = "http2";
 
-    public static volatile int voipNodeFilterMode = NODE_FILTER_ALL;
+    public static final String MASQUE_CC_BBR3 = "bbr3";
+    public static final String MASQUE_CC_BBR = "bbr";
+    public static final String MASQUE_CC_CUBIC = "cubic";
+    public static final String MASQUE_CC_RENO = "reno";
+
+    public static final String MASQUE_IP_AUTO = "auto";
+    public static final String MASQUE_IP_PREFER_IPV4 = "prefer_ipv4";
+    public static final String MASQUE_IP_PREFER_IPV6 = "prefer_ipv6";
+    public static final String MASQUE_IP_IPV4_ONLY = "ipv4_only";
+    public static final String MASQUE_IP_IPV6_ONLY = "ipv6_only";
+
+    public static volatile String masqueTransportPolicy = MASQUE_TRANSPORT_AUTO;
+    public static volatile boolean masqueChromeFingerprint = true;
+    public static volatile String masqueCongestionControl = MASQUE_CC_BBR3;
+    public static volatile String masqueIpPolicy = MASQUE_IP_AUTO;
+    public static volatile boolean masqueKeepWarm = false;
+    public static volatile boolean masqueSetupDismissed = false;
 
     public static final int CALL_AUDIO_QUALITY_ECO = 0;
     public static final int CALL_AUDIO_QUALITY_STANDARD = 1;
@@ -115,14 +129,6 @@ public final class MirrlyConfig {
     public static volatile String workerDomain = "";
     public static volatile String mtprotoSecret = "";
     public static volatile int mapProvider = MAP_PROVIDER_YANDEX;
-    public static volatile boolean monetAmoled = false;
-    public static volatile boolean monetOutGradient = true;
-    public static volatile boolean monetThemedWallpaper = true;
-    public static volatile boolean monetGlassTint = true;
-    public static volatile int monetStyle = 0;
-    public static volatile int monetCustomSeed = 0;
-    private static volatile int monetMode = 0;
-    private static volatile int monetPaletteSignature = 0;
     private static final ConcurrentHashMap<Long, String> CHAT_TRANSLATE_LANG_CACHE = new ConcurrentHashMap<>();
     public static final int GLASS_QUALITY_ECO = 0;
     public static final int GLASS_QUALITY_BALANCED = 1;
@@ -216,7 +222,6 @@ public final class MirrlyConfig {
             prefs.edit()
                     .putBoolean("voip_proxy_enabled", true)
                     .putBoolean("mini_apps_proxy_enabled", true)
-                    .putBoolean("voip_auto_failover", true)
                     .putBoolean("cf_proxy_enabled", true)
                     .putBoolean(KEY_ALL_BYPASS_DEFAULT_ON_V2, true)
                     .commit();
@@ -264,8 +269,12 @@ public final class MirrlyConfig {
         tlsEnabled = prefs.getBoolean("tls_enabled", false);
         voipProxyEnabled = prefs.getBoolean("voip_proxy_enabled", true);
         miniAppsProxyEnabled = prefs.getBoolean("mini_apps_proxy_enabled", true);
-        voipAutoFailover = prefs.getBoolean("voip_auto_failover", true);
-        voipNodeFilterMode = normalizeVoipNodeFilterMode(prefs.getInt("voip_node_filter_mode", NODE_FILTER_ALL));
+        masqueTransportPolicy = normalizeMasqueTransportPolicy(prefs.getString("masque_transport_policy", MASQUE_TRANSPORT_AUTO));
+        masqueChromeFingerprint = prefs.getBoolean("masque_chrome_fingerprint", true);
+        masqueCongestionControl = normalizeMasqueCongestionControl(prefs.getString("masque_congestion_control", MASQUE_CC_BBR3));
+        masqueIpPolicy = normalizeMasqueIpPolicy(prefs.getString("masque_ip_policy", MASQUE_IP_AUTO));
+        masqueKeepWarm = prefs.getBoolean("masque_keep_warm", false);
+        masqueSetupDismissed = prefs.getBoolean("masque_setup_dismissed", false);
         callAudioQuality = normalizeCallAudioQuality(prefs.getInt("call_audio_quality", CALL_AUDIO_QUALITY_STANDARD));
         callVideoQuality = normalizeCallVideoQuality(prefs.getInt("call_video_quality", CALL_VIDEO_QUALITY_STANDARD));
         callNoiseSuppression = prefs.getBoolean("call_noise_suppression", true);
@@ -287,14 +296,6 @@ public final class MirrlyConfig {
         mapProvider = MAP_PROVIDER_YANDEX;
         effectiveSocks5Port = prefs.getInt("effective_socks5_port", DEFAULT_SOCKS5_PORT);
         effectiveMtprotoPort = prefs.getInt("effective_mtproto_port", DEFAULT_MTPROTO_PORT);
-        monetMode = prefs.getInt("monet_mode", MONET_MODE_OFF);
-        monetPaletteSignature = prefs.getInt("monet_palette_signature", 0);
-        monetAmoled = prefs.getBoolean("monet_amoled", false);
-        monetOutGradient = prefs.getBoolean("monet_out_gradient", true);
-        monetThemedWallpaper = prefs.getBoolean("monet_themed_wallpaper", true);
-        monetGlassTint = prefs.getBoolean("monet_glass_tint", true);
-        monetStyle = prefs.getInt("monet_style", MONET_STYLE_TONAL);
-        monetCustomSeed = prefs.getInt("monet_custom_seed", 0);
         glassBlurScale = Utilities.clamp(prefs.getFloat("glass_blur_scale", 1.0f), 2.0f, 0.25f);
         glassOpacityScale = Utilities.clamp(prefs.getFloat("glass_opacity_scale", 1.0f), 1.40f, 0.30f);
         glassSaturationScale = Utilities.clamp(prefs.getFloat("glass_saturation_scale", 1.0f), 1.50f, 0.50f);
@@ -328,60 +329,6 @@ public final class MirrlyConfig {
         MirrlyVaultStorage.warmupAllAccountsAsync();
         org.telegram.messenger.Utilities.globalQueue.postRunnable(MirrlyDeletedStorage::warmupAllAccountsAsync);
         org.telegram.messenger.Utilities.globalQueue.postRunnable(MirrlyBlockedUsersController::warmupAllAccountsAsync);
-    }
-
-    public static boolean isMonetAmoled() {
-        load();
-        return monetAmoled;
-    }
-
-    public static final int MONET_MODE_OFF = 0;
-    public static final int MONET_MODE_LIGHT = 1;
-    public static final int MONET_MODE_DARK = 2;
-    public static final int MONET_MODE_AUTO = 3;
-
-    public static final int MONET_STYLE_TONAL = 0;
-    public static final int MONET_STYLE_VIBRANT = 1;
-    public static final int MONET_STYLE_PASTEL = 2;
-    public static final int MONET_STYLE_MONOCHROME = 3;
-
-    public static int getMonetStyle() {
-        load();
-        return monetStyle;
-    }
-
-    public static void setMonetStyle(int style) {
-        load();
-        monetStyle = Math.max(MONET_STYLE_TONAL, Math.min(MONET_STYLE_MONOCHROME, style));
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("monet_style", monetStyle).apply();
-        }
-    }
-
-    public static int getMonetCustomSeed() {
-        load();
-        return monetCustomSeed;
-    }
-
-    public static void setMonetCustomSeed(int argbOrZero) {
-        load();
-        monetCustomSeed = argbOrZero;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("monet_custom_seed", argbOrZero).apply();
-        }
-    }
-
-    public static boolean isMonetGlassTint() {
-        load();
-        return monetGlassTint;
-    }
-
-    public static void setMonetGlassTint(boolean value) {
-        load();
-        monetGlassTint = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("monet_glass_tint", value).apply();
-        }
     }
 
     public static float getGlassBlurScale() {
@@ -643,66 +590,6 @@ public final class MirrlyConfig {
         GlassEngine.notifyGlassSettingsChanged();
     }
 
-    public static int getMonetMode() {
-        load();
-        return monetMode;
-    }
-
-    public static void setMonetMode(int mode) {
-        load();
-        monetMode = mode;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("monet_mode", mode).apply();
-        }
-    }
-
-    public static int getMonetPaletteSignature() {
-        load();
-        return monetPaletteSignature;
-    }
-
-    public static void setMonetPaletteSignature(int signature) {
-        load();
-        monetPaletteSignature = signature;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("monet_palette_signature", signature).apply();
-        }
-    }
-
-    public static void setMonetAmoled(boolean value) {
-        load();
-        monetAmoled = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("monet_amoled", value).apply();
-        }
-    }
-
-    public static boolean isMonetOutGradient() {
-        load();
-        return monetOutGradient;
-    }
-
-    public static void setMonetOutGradient(boolean value) {
-        load();
-        monetOutGradient = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("monet_out_gradient", value).apply();
-        }
-    }
-
-    public static boolean isMonetThemedWallpaper() {
-        load();
-        return monetThemedWallpaper;
-    }
-
-    public static void setMonetThemedWallpaper(boolean value) {
-        load();
-        monetThemedWallpaper = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("monet_themed_wallpaper", value).apply();
-        }
-    }
-
     public static void setMapProvider(int provider) {
         mapProvider = MAP_PROVIDER_YANDEX;
         if (ApplicationLoader.applicationContext != null) {
@@ -806,8 +693,10 @@ public final class MirrlyConfig {
     }
 
     private static void notifyTranslatorSettingsChanged() {
-        org.telegram.messenger.NotificationCenter.getGlobalInstance().postNotificationName(
-                org.telegram.messenger.NotificationCenter.mirrlyTranslatorSettingsChanged
+        AndroidUtilities.runOnUIThread(() ->
+                org.telegram.messenger.NotificationCenter.getGlobalInstance().postNotificationName(
+                        org.telegram.messenger.NotificationCenter.mirrlyTranslatorSettingsChanged
+                )
         );
     }
 
@@ -1296,7 +1185,9 @@ public final class MirrlyConfig {
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("show_own_chat_tag", value).apply();
         }
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatTagSettingsChanged);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatTagSettingsChanged)
+        );
     }
 
     public static int getOwnChatTagStyle() {
@@ -1314,7 +1205,9 @@ public final class MirrlyConfig {
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putInt("own_chat_tag_style", normalized).apply();
         }
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatTagSettingsChanged);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatTagSettingsChanged)
+        );
     }
 
     public static boolean isHideBlockedUsers() {
@@ -1397,9 +1290,9 @@ public final class MirrlyConfig {
             getPrefs().edit().putBoolean("voip_proxy_enabled", value).apply();
         }
         if (value) {
-            org.telegram.messenger.mirrly.voip.VoipProxyController.prewarmAsync(ApplicationLoader.applicationContext);
+            org.telegram.messenger.mirrly.masque.MasqueProxyController.prewarmAsync(ApplicationLoader.applicationContext);
         } else {
-            org.telegram.messenger.mirrly.voip.VoipProxyController.reconcileAsync(ApplicationLoader.applicationContext);
+            org.telegram.messenger.mirrly.masque.MasqueProxyController.reconcileAsync(ApplicationLoader.applicationContext);
         }
         postCallSettingsChanged();
     }
@@ -1439,44 +1332,137 @@ public final class MirrlyConfig {
         return value;
     }
 
-    public static boolean isVoipAutoFailoverEnabled() {
-        load();
-        return voipAutoFailover;
-    }
-
-    public static int normalizeVoipNodeFilterMode(int mode) {
-        if (mode < NODE_FILTER_ALL || mode > NODE_FILTER_FOREIGN_ONLY) {
-            return NODE_FILTER_ALL;
+    public static String normalizeMasqueTransportPolicy(String value) {
+        if (MASQUE_TRANSPORT_HTTP3.equals(value) || MASQUE_TRANSPORT_HTTP2.equals(value)) {
+            return value;
         }
-        return mode;
+        return MASQUE_TRANSPORT_AUTO;
     }
 
-    public static int getVoipNodeFilterMode() {
+    public static String getMasqueTransportPolicy() {
         load();
-        return voipNodeFilterMode;
+        return masqueTransportPolicy;
     }
 
-    public static void setVoipNodeFilterMode(int mode) {
+    public static void setMasqueTransportPolicy(String policy) {
         load();
-        int normalized = normalizeVoipNodeFilterMode(mode);
-        if (voipNodeFilterMode == normalized) {
+        String normalized = normalizeMasqueTransportPolicy(policy);
+        if (normalized.equals(masqueTransportPolicy)) {
             return;
         }
-        voipNodeFilterMode = normalized;
+        masqueTransportPolicy = normalized;
         if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putInt("voip_node_filter_mode", normalized).apply();
+            getPrefs().edit().putString("masque_transport_policy", normalized).apply();
         }
-        org.telegram.messenger.mirrly.voip.VoipSubscriptionManager.onFilterModeChanged();
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.applyConfigAndRestartIfRunningAsync(ApplicationLoader.applicationContext);
         postCallSettingsChanged();
     }
 
-    public static void setVoipAutoFailoverEnabled(boolean value) {
+    public static boolean isMasqueChromeFingerprint() {
         load();
-        voipAutoFailover = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("voip_auto_failover", value).apply();
+        return masqueChromeFingerprint;
+    }
+
+    public static void setMasqueChromeFingerprint(boolean enabled) {
+        load();
+        if (masqueChromeFingerprint == enabled) {
+            return;
         }
+        masqueChromeFingerprint = enabled;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("masque_chrome_fingerprint", enabled).apply();
+        }
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.applyConfigAndRestartIfRunningAsync(ApplicationLoader.applicationContext);
         postCallSettingsChanged();
+    }
+
+    public static String normalizeMasqueCongestionControl(String value) {
+        if (MASQUE_CC_BBR.equals(value) || MASQUE_CC_CUBIC.equals(value) || MASQUE_CC_RENO.equals(value)) {
+            return value;
+        }
+        return MASQUE_CC_BBR3;
+    }
+
+    public static String getMasqueCongestionControl() {
+        load();
+        return masqueCongestionControl;
+    }
+
+    public static void setMasqueCongestionControl(String cc) {
+        load();
+        String normalized = normalizeMasqueCongestionControl(cc);
+        if (normalized.equals(masqueCongestionControl)) {
+            return;
+        }
+        masqueCongestionControl = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putString("masque_congestion_control", normalized).apply();
+        }
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.applyConfigAndRestartIfRunningAsync(ApplicationLoader.applicationContext);
+        postCallSettingsChanged();
+    }
+
+    public static String normalizeMasqueIpPolicy(String value) {
+        if (MASQUE_IP_PREFER_IPV4.equals(value)
+                || MASQUE_IP_PREFER_IPV6.equals(value)
+                || MASQUE_IP_IPV4_ONLY.equals(value)
+                || MASQUE_IP_IPV6_ONLY.equals(value)) {
+            return value;
+        }
+        return MASQUE_IP_AUTO;
+    }
+
+    public static String getMasqueIpPolicy() {
+        load();
+        return masqueIpPolicy;
+    }
+
+    public static void setMasqueIpPolicy(String ipPolicy) {
+        load();
+        String normalized = normalizeMasqueIpPolicy(ipPolicy);
+        if (normalized.equals(masqueIpPolicy)) {
+            return;
+        }
+        masqueIpPolicy = normalized;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putString("masque_ip_policy", normalized).apply();
+        }
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.applyConfigAndRestartIfRunningAsync(ApplicationLoader.applicationContext);
+        postCallSettingsChanged();
+    }
+
+    public static boolean isMasqueKeepWarm() {
+        load();
+        return masqueKeepWarm;
+    }
+
+    public static void setMasqueKeepWarm(boolean enabled) {
+        load();
+        if (masqueKeepWarm == enabled) {
+            return;
+        }
+        masqueKeepWarm = enabled;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("masque_keep_warm", enabled).apply();
+        }
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.reconcileAsync(ApplicationLoader.applicationContext);
+        postCallSettingsChanged();
+    }
+
+    public static boolean isMasqueSetupDismissed() {
+        load();
+        return masqueSetupDismissed;
+    }
+
+    public static void setMasqueSetupDismissed(boolean dismissed) {
+        load();
+        if (masqueSetupDismissed == dismissed) {
+            return;
+        }
+        masqueSetupDismissed = dismissed;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("masque_setup_dismissed", dismissed).apply();
+        }
     }
 
     public static int getCallAudioQuality() {
@@ -2010,7 +1996,9 @@ public final class MirrlyConfig {
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("save_deleted_chats", value).apply();
         }
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedChatsDidUpdate);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyDeletedChatsDidUpdate)
+        );
     }
 
     public static boolean isDialogExcludedFromDeletedMessages(long dialogId) {

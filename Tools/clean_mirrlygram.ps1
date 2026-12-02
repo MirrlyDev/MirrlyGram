@@ -112,6 +112,7 @@ if (-not $AfterBuild) {
 }
 
 $targetDir = Join-Path $repoRoot 'mirrlyengine\target'
+$masqueTargetDir = Join-Path $repoRoot 'mirrlymasque\target'
 $appModules = @('TMessagesProj_App', 'TMessagesProj_AppStandalone', 'TMessagesProj_AppHockeyApp', 'TMessagesProj_AppHuawei', 'TMessagesProj_AppTests')
 
 Get-ChildItem -LiteralPath $repoRoot -File -Filter 'hs_err_pid*.log' -ErrorAction SilentlyContinue |
@@ -119,6 +120,7 @@ Get-ChildItem -LiteralPath $repoRoot -File -Filter 'hs_err_pid*.log' -ErrorActio
 
 if ($Full) {
     Remove-DirSafely -Path $targetDir -FreedBytes ([ref]$freed)
+    Remove-DirSafely -Path $masqueTargetDir -FreedBytes ([ref]$freed)
     Remove-DirSafely -Path (Join-Path $repoRoot 'TMessagesProj\.cxx') -FreedBytes ([ref]$freed)
     Remove-DirSafely -Path (Join-Path $repoRoot 'TMessagesProj\build') -FreedBytes ([ref]$freed)
     foreach ($m in $appModules) {

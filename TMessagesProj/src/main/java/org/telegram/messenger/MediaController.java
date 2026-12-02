@@ -63,6 +63,7 @@ import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Pair;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.view.HapticFeedbackConstants;
 import android.view.TextureView;
 import android.view.View;
@@ -1084,6 +1085,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     private boolean voiceMessagesPlaylistUnread;
     private ArrayList<MessageObject> voiceMessagesPlaylist;
     private SparseArray<MessageObject> voiceMessagesPlaylistMap;
+    private SparseBooleanArray voiceMessagesPlayedIds;
 
     private static Runnable refreshGalleryRunnable;
     public static AlbumEntry allMediaAlbumEntry;
@@ -1774,6 +1776,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         savedMusicPlaylistState = null;
         voiceMessagesPlaylist = null;
         voiceMessagesPlaylistMap = null;
+        voiceMessagesPlayedIds = null;
         clearPlaylist();
         cancelVideoConvert(null);
     }
@@ -1952,12 +1955,14 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 }
             }
             if (voiceMessagesPlaylist != null && !voiceMessagesPlaylist.isEmpty()) {
-                MessageObject messageObject = voiceMessagesPlaylist.get(0);
-                if (channelId == messageObject.messageOwner.peer_id.channel_id) {
+                MessageObject firstMessage = voiceMessagesPlaylist.get(0);
+                if (firstMessage != null && firstMessage.currentAccount == account && channelId == firstMessage.messageOwner.peer_id.channel_id) {
                     for (int a = 0; a < markAsDeletedMessages.size(); a++) {
                         Integer key = markAsDeletedMessages.get(a);
-                        messageObject = voiceMessagesPlaylistMap.get(key);
-                        voiceMessagesPlaylistMap.remove(key);
+                        MessageObject messageObject = voiceMessagesPlaylistMap != null ? voiceMessagesPlaylistMap.get(key) : null;
+                        if (voiceMessagesPlaylistMap != null) {
+                            voiceMessagesPlaylistMap.remove(key);
+                        }
                         if (messageObject != null) {
                             voiceMessagesPlaylist.remove(messageObject);
                         }
@@ -2035,16 +2040,49 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             if (scheduled) {
                 return;
             }
+            if (args.length > 3 && args[3] instanceof Integer && ((Integer) args[3]) != ChatActivity.MODE_DEFAULT) {
+                return;
+            }
             if (voiceMessagesPlaylist != null && !voiceMessagesPlaylist.isEmpty()) {
-                MessageObject messageObject = voiceMessagesPlaylist.get(0);
+                MessageObject firstMessage = voiceMessagesPlaylist.get(0);
+                if (firstMessage == null || firstMessage.currentAccount != account) {
+                    return;
+                }
                 long did = (Long) args[0];
-                if (did == messageObject.getDialogId()) {
+                if (did == firstMessage.getDialogId()) {
+                    TLRPC.Chat chat = did < 0 ? MessagesController.getInstance(account).getChat(-did) : null;
+                    boolean checkTopic = ChatObject.isForum(chat) || ChatObject.isMonoForum(chat);
+                    long expectedTopicId = checkTopic ? firstMessage.getTopicId() : 0;
                     ArrayList<MessageObject> arr = (ArrayList<MessageObject>) args[1];
                     for (int a = 0; a < arr.size(); a++) {
-                        messageObject = arr.get(a);
+                        MessageObject messageObject = arr.get(a);
+                        if (messageObject == null) {
+                            continue;
+                        }
+                        if (checkTopic && expectedTopicId != messageObject.getTopicId()) {
+                            continue;
+                        }
                         if ((messageObject.isVoice() || messageObject.isRoundVideo()) && !messageObject.isVoiceOnce() && !messageObject.isRoundOnce() && (!voiceMessagesPlaylistUnread || messageObject.isContentUnread() && !messageObject.isOut())) {
+                            int msgId = messageObject.getId();
+                            if (isSameVoiceMessage(messageObject, playingMessageObject)) {
+                                continue;
+                            }
+                            if (msgId != 0 && voiceMessagesPlayedIds != null && voiceMessagesPlayedIds.get(msgId)) {
+                                continue;
+                            }
+                            if (msgId != 0 && voiceMessagesPlaylistMap != null && voiceMessagesPlaylistMap.get(msgId) != null) {
+                                continue;
+                            }
+                            if (indexOfVoiceMessage(voiceMessagesPlaylist, messageObject) >= 0) {
+                                continue;
+                            }
                             voiceMessagesPlaylist.add(messageObject);
-                            voiceMessagesPlaylistMap.put(messageObject.getId(), messageObject);
+                            if (voiceMessagesPlaylistMap == null) {
+                                voiceMessagesPlaylistMap = new SparseArray<>();
+                            }
+                            if (msgId != 0) {
+                                voiceMessagesPlaylistMap.put(msgId, messageObject);
+                            }
                         }
                     }
                 }
@@ -2557,6 +2595,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         }
 
         if (audioPlayer != null) {
+            playerNum++;
             if (reporter != null) {
                 reporter.destroy();
                 reporter = null;
@@ -2600,6 +2639,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             audioPlayer = null;
             Theme.unrefAudioVisualizeDrawable(playingMessageObject);
         } else if (videoPlayer != null) {
+            playerNum++;
             currentAspectRatioFrameLayout = null;
             currentTextureViewContainer = null;
             currentAspectRatioFrameLayoutReady = false;
@@ -2649,27 +2689,52 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                 hasAudioFocus = 0;
                 int index = -1;
                 if (voiceMessagesPlaylist != null) {
-                    if (byVoiceEnd && (index = voiceMessagesPlaylist.indexOf(lastFile)) >= 0) {
+                    if (byVoiceEnd && (index = indexOfVoiceMessage(voiceMessagesPlaylist, lastFile)) >= 0) {
+                        if (lastFile.getId() != 0) {
+                            if (voiceMessagesPlayedIds == null) {
+                                voiceMessagesPlayedIds = new SparseBooleanArray();
+                            }
+                            voiceMessagesPlayedIds.put(lastFile.getId(), true);
+                        }
                         voiceMessagesPlaylist.remove(index);
-                        voiceMessagesPlaylistMap.remove(lastFile.getId());
+                        for (int i = voiceMessagesPlaylist.size() - 1; i >= 0; i--) {
+                            if (isSameVoiceMessage(voiceMessagesPlaylist.get(i), lastFile)) {
+                                voiceMessagesPlaylist.remove(i);
+                                if (i < index) {
+                                    index--;
+                                }
+                            }
+                        }
+                        if (voiceMessagesPlaylistMap != null) {
+                            voiceMessagesPlaylistMap.remove(lastFile.getId());
+                        }
                         if (voiceMessagesPlaylist.isEmpty()) {
                             voiceMessagesPlaylist = null;
                             voiceMessagesPlaylistMap = null;
+                            voiceMessagesPlayedIds = null;
                         }
                     } else {
                         voiceMessagesPlaylist = null;
                         voiceMessagesPlaylistMap = null;
+                        voiceMessagesPlayedIds = null;
                     }
                 }
-                if (voiceMessagesPlaylist != null && index < voiceMessagesPlaylist.size()) {
+                if (voiceMessagesPlaylist != null && index >= 0 && index < voiceMessagesPlaylist.size()) {
                     MessageObject nextVoiceMessage = voiceMessagesPlaylist.get(index);
-                    playMessage(nextVoiceMessage);
-                    playingNext = true;
-                    if (!nextVoiceMessage.isRoundVideo() && pipRoundVideoView != null) {
-                        pipRoundVideoView.close(true);
-                        pipRoundVideoView = null;
+                    if (nextVoiceMessage != null && !isSameVoiceMessage(nextVoiceMessage, lastFile)) {
+                        playMessage(nextVoiceMessage);
+                        playingNext = true;
+                        if (!nextVoiceMessage.isRoundVideo() && pipRoundVideoView != null) {
+                            pipRoundVideoView.close(true);
+                            pipRoundVideoView = null;
+                        }
+                    } else {
+                        voiceMessagesPlaylist = null;
+                        voiceMessagesPlaylistMap = null;
+                        voiceMessagesPlayedIds = null;
                     }
-                } else {
+                }
+                if (!playingNext) {
                     if ((lastFile.isVoice() || lastFile.isRoundVideo()) && lastFile.getId() != 0) {
                         startRecordingIfFromSpeaker();
                     }
@@ -3018,8 +3083,51 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         });
     }
 
+    private boolean isSameVoiceMessage(MessageObject a, MessageObject b) {
+        if (a == b) {
+            return a != null;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        return a.currentAccount == b.currentAccount
+                && a.getDialogId() == b.getDialogId()
+                && a.getId() != 0
+                && a.getId() == b.getId()
+                && ((a.eventId == 0) == (b.eventId == 0));
+    }
+
+    private int indexOfVoiceMessage(ArrayList<MessageObject> list, MessageObject target) {
+        if (list == null || target == null) {
+            return -1;
+        }
+        int idx = list.indexOf(target);
+        if (idx >= 0) {
+            return idx;
+        }
+        for (int i = 0, n = list.size(); i < n; i++) {
+            if (isSameVoiceMessage(list.get(i), target)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public boolean hasNoNextVoiceOrRoundVideoMessage() {
-        return playingMessageObject == null || (!playingMessageObject.isVoice() && !playingMessageObject.isRoundVideo()) || voiceMessagesPlaylist == null || voiceMessagesPlaylist.size() <= 1 || !voiceMessagesPlaylist.contains(playingMessageObject) || voiceMessagesPlaylist.indexOf(playingMessageObject) >= (voiceMessagesPlaylist.size() - 1);
+        if (playingMessageObject == null || (!playingMessageObject.isVoice() && !playingMessageObject.isRoundVideo()) || voiceMessagesPlaylist == null || voiceMessagesPlaylist.size() <= 1) {
+            return true;
+        }
+        int idx = indexOfVoiceMessage(voiceMessagesPlaylist, playingMessageObject);
+        if (idx < 0 || idx >= voiceMessagesPlaylist.size() - 1) {
+            return true;
+        }
+        for (int i = idx + 1, n = voiceMessagesPlaylist.size(); i < n; i++) {
+            MessageObject candidate = voiceMessagesPlaylist.get(i);
+            if (candidate != null && !isSameVoiceMessage(candidate, playingMessageObject)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public void playNextMessage() {
@@ -3238,15 +3346,35 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
     }
 
     public void setVoiceMessagesPlaylist(ArrayList<MessageObject> playlist, boolean unread) {
-        voiceMessagesPlaylist = playlist != null ? new ArrayList<>(playlist) : null;
-        if (voiceMessagesPlaylist != null) {
-            voiceMessagesPlaylistUnread = unread;
-            voiceMessagesPlaylistMap = new SparseArray<>();
-            for (int a = 0; a < voiceMessagesPlaylist.size(); a++) {
-                MessageObject messageObject = voiceMessagesPlaylist.get(a);
-                voiceMessagesPlaylistMap.put(messageObject.getId(), messageObject);
+        if (playlist == null || playlist.isEmpty()) {
+            voiceMessagesPlaylist = null;
+            voiceMessagesPlaylistMap = null;
+            voiceMessagesPlayedIds = null;
+            return;
+        }
+        ArrayList<MessageObject> deduped = new ArrayList<>(playlist.size());
+        SparseArray<MessageObject> map = new SparseArray<>();
+        for (int a = 0; a < playlist.size(); a++) {
+            MessageObject messageObject = playlist.get(a);
+            if (messageObject == null) {
+                continue;
+            }
+            int msgId = messageObject.getId();
+            if (msgId != 0 && isSameVoiceMessage(map.get(msgId), messageObject)) {
+                continue;
+            }
+            if (indexOfVoiceMessage(deduped, messageObject) >= 0) {
+                continue;
+            }
+            deduped.add(messageObject);
+            if (msgId != 0) {
+                map.put(msgId, messageObject);
             }
         }
+        voiceMessagesPlaylist = deduped.isEmpty() ? null : deduped;
+        voiceMessagesPlaylistMap = voiceMessagesPlaylist != null ? map : null;
+        voiceMessagesPlaylistUnread = unread;
+        voiceMessagesPlayedIds = voiceMessagesPlaylist != null ? new SparseBooleanArray() : null;
     }
 
     private void checkAudioFocus(MessageObject messageObject) {
@@ -3459,6 +3587,7 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                     playCount[0]++;
                 }
             } else {
+                playerNum++;
                 final boolean restored = restoreMusicPlaylistState();
                 if (!restored) {
                     cleanupPlayer(true, hasNoNextVoiceOrRoundVideoMessage(), true, false);
@@ -3978,11 +4107,12 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
                             return;
                         }
                         if (playbackState == ExoPlayer.STATE_ENDED || (playbackState == ExoPlayer.STATE_IDLE || playbackState == ExoPlayer.STATE_BUFFERING) && playWhenReady && messageObject.audioProgress >= 0.999f) {
+                            playerNum++;
                             messageObject.audioProgress = 1f;
                             NotificationCenter.getInstance(messageObject.currentAccount).postNotificationName(NotificationCenter.messagePlayingProgressDidChanged, messageObject.getId(), 0);
                             final boolean restored = restoreMusicPlaylistState();
                             if (!restored) {
-                                if (!playlist.isEmpty() && (playlist.size() > 1 || !messageObject.isVoice())) {
+                                if (!messageObject.isVoice() && !playlist.isEmpty()) {
                                     playNextMessageWithoutOrder(true);
                                 } else {
                                     cleanupPlayer(true, hasNoNextVoiceOrRoundVideoMessage(), messageObject.isVoice(), false);

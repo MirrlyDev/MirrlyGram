@@ -164,11 +164,13 @@ public class MirrlyRegDateController {
         Utilities.globalQueue.postRunnable(() -> {
             RegDateResult cachedBg = cache.get(userId);
             RegDateResult baseResult = cachedBg != null ? cachedBg : LocalRegDates.estimate(userId);
-            RegDateResult finalResult = limitByProfilePhotos(userId, baseResult);
-            if (finalResult != null && cachedBg == null) {
-                cache.put(userId, finalResult);
-            }
-            AndroidUtilities.runOnUIThread(() -> callback.onResult(finalResult));
+            AndroidUtilities.runOnUIThread(() -> {
+                RegDateResult finalResult = limitByProfilePhotos(userId, baseResult);
+                if (finalResult != null && cachedBg == null) {
+                    cache.put(userId, finalResult);
+                }
+                callback.onResult(finalResult);
+            });
         });
     }
 
@@ -271,15 +273,14 @@ public class MirrlyRegDateController {
                 if (ids != null) {
                     return;
                 }
-                try (InputStream is = ApplicationLoader.applicationContext.getAssets().open("mirrly/registration_dates.bin")) {
-                    byte[] raw = new byte[is.available()];
-                    int read = 0;
-                    while (read < raw.length) {
-                        int r = is.read(raw, read, raw.length - read);
-                        if (r < 0) break;
-                        read += r;
+                try (InputStream is = ApplicationLoader.applicationContext.getAssets().open("mirrly/registration_dates.bin");
+                     java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream()) {
+                    byte[] buf = new byte[8192];
+                    int r;
+                    while ((r = is.read(buf)) != -1) {
+                        baos.write(buf, 0, r);
                     }
-                    String json = decode(raw);
+                    String json = decode(baos.toByteArray());
                     if (json != null) {
                         JsonObject obj = new Gson().fromJson(json, JsonObject.class);
                         List<Map.Entry<String, JsonElement>> entries = new ArrayList<>(obj.entrySet());
@@ -290,13 +291,16 @@ public class MirrlyRegDateController {
                             parsedIds[i] = Long.parseLong(entries.get(i).getKey());
                             parsedDates[i] = entries.get(i).getValue().getAsLong();
                         }
-                        ids = parsedIds;
                         dates = parsedDates;
+                        ids = parsedIds;
+                    } else {
+                        dates = new long[0];
+                        ids = new long[0];
                     }
                 } catch (Exception e) {
                     FileLog.e(e);
-                    ids = new long[0];
                     dates = new long[0];
+                    ids = new long[0];
                 }
             }
         }

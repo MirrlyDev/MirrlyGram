@@ -1,3 +1,6 @@
+# Preserve all class/method/field identifiers for Python Xposed plugins (Chaquopy + LSPlant)
+-dontobfuscate
+
 # Plugins
 -keep class com.exteragram.messenger.ExteraConfig { *; }
 -keep class com.exteragram.messenger.ExteraConfigKt { *; }
@@ -5,7 +8,9 @@
 -keep class com.exteragram.messenger.utils.AppUtils { *; }
 -keep class com.exteragram.messenger.utils.IntentsController { *; }
 -keep class com.exteragram.messenger.api.** { *; }
+-keep class com.exteragram.messenger.adblock.** { *; }
 -keep class com.exteragram.messenger.plugins.** { *; }
+-keep class com.exteragram.messenger.preferences.** { *; }
 -keep class !org.telegram.messenger.R,!org.telegram.messenger.R$*,org.telegram.messenger.* { *; }
 -keep class org.telegram.messenger.R
 -keep class org.telegram.messenger.R$* { public static <fields>; }
@@ -14,6 +19,17 @@
 -keep class androidx.core.content.ContextCompat { *; }
 -keep class androidx.core.content.FileProvider { *; }
 -keep class org.telegram.ui.LaunchActivity { *; }
+-keep class org.telegram.ui.ChatActivity { *; }
+-keep class org.telegram.ui.ChatActivity$* { *; }
+-keep class org.telegram.ui.DialogsActivity { *; }
+-keep class org.telegram.ui.DialogsActivity$* { *; }
+-keep class org.telegram.ui.ProfileActivity { *; }
+-keep class org.telegram.ui.ProfileActivity$* { *; }
+-keep class org.telegram.ui.ActionBar.ActionBar { *; }
+-keep class org.telegram.ui.ActionBar.ActionBar$* { *; }
+-keep class org.telegram.ui.ActionBar.ActionBarMenu { *; }
+-keep class org.telegram.ui.ActionBar.ActionBarMenuItem { *; }
+-keep class org.telegram.ui.ActionBar.ActionBarMenuItem$* { *; }
 -keep class org.telegram.ui.ActionBar.AlertDialog { *; }
 -keep class org.telegram.ui.ActionBar.AlertDialog$* { *; }
 -keep class org.telegram.ui.ActionBar.BaseFragment { *; }
@@ -22,6 +38,14 @@
 -keep class org.telegram.ui.ActionBar.Theme { *; }
 -keep class org.telegram.ui.ActionBar.Theme$* { *; }
 -keep class org.telegram.ui.Cells.ChatMessageCell { *; }
+-keep class org.telegram.ui.Cells.ChatMessageCell$* { *; }
+-keep class org.telegram.ui.Cells.DialogCell { *; }
+-keep class org.telegram.ui.Cells.DialogCell$* { *; }
+-keep class org.telegram.ui.Cells.ProfileSearchCell { *; }
+-keep class org.telegram.ui.Components.ChatActivityEnterView { *; }
+-keep class org.telegram.ui.Components.ChatActivityEnterView$* { *; }
+-keep class org.telegram.ui.Components.RecyclerListView { *; }
+-keep class org.telegram.ui.Components.RecyclerListView$* { *; }
 -keep class org.telegram.ui.Components.Bulletin { *; }
 -keep class org.telegram.ui.Components.Bulletin$* { *; }
 -keep class org.telegram.ui.Components.BulletinFactory { *; }

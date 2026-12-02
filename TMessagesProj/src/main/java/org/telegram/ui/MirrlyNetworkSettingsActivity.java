@@ -7,7 +7,6 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyEngineController;
-import org.telegram.messenger.mirrly.voip.MirrlyCallNodesController;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Components.BulletinFactory;
@@ -172,7 +171,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 ID_OPEN_CALLS_SETTINGS,
                 R.drawable.msg_calls,
                 LocaleController.getString(R.string.MirrlyCallsTitle),
-                MirrlyCallsSettingsActivity.formatCompactClusterSummary()
+                MirrlyCallsSettingsActivity.formatCompactMasqueSummary()
         ));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_MINI_APPS_ENABLED,
@@ -183,7 +182,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
         boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
         items.add(UItem.asShadow(
                 ID_VOIP_SHADOW,
-                LocaleController.getString(anyBypass ? R.string.MirrlyCallsRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
+                LocaleController.getString(anyBypass ? R.string.MirrlyMasqueRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
         ));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkControlHeader)));
@@ -279,9 +278,6 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 MirrlyConfig.setMiniAppsProxyEnabled(nextMini);
                 if (view instanceof TextCell) {
                     ((TextCell) view).setChecked(nextMini);
-                }
-                if (nextMini) {
-                    MirrlyCallNodesController.checkAll(false);
                 }
                 refreshAll(true);
                 BulletinFactory.of(this).createSimpleBulletin(

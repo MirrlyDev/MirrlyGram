@@ -707,6 +707,8 @@ public final class MirrlyInterfaceConfig {
             showTopGhostBtn = true;
             showTopDonateBtn = true;
             showTopMoreBtn = true;
+            showRegistrationDate = true;
+            predictiveBackIntensity = 1.0f;
             topSettingsCircleMode = TOP_SETTINGS_AUTO;
             hideFabStories = false;
             hideFabNewChat = false;

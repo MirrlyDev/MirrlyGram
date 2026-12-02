@@ -66,7 +66,6 @@ import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
-import org.telegram.messenger.mirrly.MirrlyMonetThemeHelper;
 import org.telegram.messenger.mirrly.MirrlyPowerPolicy;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry.CollectionStatus;
@@ -123,7 +122,7 @@ import me.vkryl.core.reference.ReferenceList;
 
 /**
  * Native Telegram-styled Power Saving & Energy Analytics screen for MirrlyGram's own subsystems:
- * MirrlyEngine, background notification keep-alive service, Glass/Monet rendering, Vault/Deleted
+ * MirrlyEngine, background notification keep-alive service, Glass rendering, Vault/Deleted
  * interceptors, Translator/STT workers, and Interface/Haptics settings.
  */
 public class MirrlyPowerActivity extends BaseFragment implements NotificationCenter.NotificationCenterDelegate {
@@ -1097,20 +1096,6 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                         LocaleController.getString(R.string.MirrlyPowerRecAppliedFlowseal),
                         () -> {
                             MirrlyConfig.setFlowsealPerDcEnabled(true);
-                            reloadReportAsync(true);
-                        },
-                        null
-                ).show();
-                break;
-            }
-            case MirrlyPowerTelemetry.REC_MONET_AMOLED: {
-                MirrlyConfig.setMonetAmoled(true);
-                MirrlyMonetThemeHelper.applyMonetMode(getParentActivity(), MirrlyConfig.getMonetMode(), true, null);
-                BulletinFactory.of(this).createUndoBulletin(
-                        LocaleController.getString(R.string.MirrlyPowerRecAppliedAmoled),
-                        () -> {
-                            MirrlyConfig.setMonetAmoled(false);
-                            MirrlyMonetThemeHelper.applyMonetMode(getParentActivity(), MirrlyConfig.getMonetMode(), true, null);
                             reloadReportAsync(true);
                         },
                         null

@@ -132,7 +132,8 @@ abstract class BasePreferencesActivity : BaseFragment() {
     override fun onResume() {
         super.onResume()
         if (::listView.isInitialized) {
-            listView.adapter?.update(false)
+            val adapter = listView.adapter
+            adapter?.update((adapter.itemCount) > 0)
         }
         Bulletin.addDelegate(this, object : Bulletin.Delegate {
             override fun getTopOffset(tag: Int): Int =

@@ -347,7 +347,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         this,
                         getResourceProvider(),
                         LocaleController.getString(R.string.MirrlyVaultClearDeletedConfirmTitle),
-                        String.format(Locale.US, LocaleController.getString(R.string.MirrlyVaultClearDeletedConfirmText), deleted),
+                        LocaleController.formatString(R.string.MirrlyVaultClearDeletedConfirmText, deleted),
                         LocaleController.getString(R.string.Delete),
                         () -> {
                             Utilities.globalQueue.postRunnable(() ->
@@ -402,8 +402,9 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         LocaleController.formatString(R.string.MirrlyVaultClearDeletedChatsConfirmText, deletedChats),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyDeletedChatsStorage.getInstance(currentAccount).clearAll();
-                            updateList(true);
+                            Utilities.globalQueue.postRunnable(() ->
+                                    MirrlyDeletedChatsStorage.getInstance(currentAccount).clearAll()
+                            );
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.ic_delete,
                                     LocaleController.getString(R.string.MirrlyVaultClearDeletedChatsDone)
@@ -432,8 +433,9 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         LocaleController.getString(R.string.MirrlyVaultClearNotesConfirmText),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyVaultStorage.getInstance(currentAccount).clearDossierNotes();
-                            updateList(true);
+                            Utilities.globalQueue.postRunnable(() ->
+                                    MirrlyVaultStorage.getInstance(currentAccount).clearDossierNotes()
+                            );
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.ic_delete,
                                     LocaleController.getString(R.string.MirrlyVaultClearNotesDone)
@@ -466,12 +468,16 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                         this,
                         getResourceProvider(),
                         LocaleController.getString(R.string.MirrlyVaultClearHistoryConfirmTitle),
-                        String.format(Locale.US, LocaleController.getString(R.string.MirrlyVaultClearHistoryConfirmText), edits),
+                        LocaleController.formatString(R.string.MirrlyVaultClearHistoryConfirmText, edits),
                         LocaleController.getString(R.string.Delete),
                         () -> {
-                            MirrlyVaultStorage.getInstance(currentAccount).clearEditHistory();
-                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotesDidUpdate);
-                            updateList(true);
+                            Utilities.globalQueue.postRunnable(() -> {
+                                MirrlyVaultStorage.getInstance(currentAccount).clearEditHistory();
+                                AndroidUtilities.runOnUIThread(() -> {
+                                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotesDidUpdate);
+                                    updateList(true);
+                                });
+                            });
                             BulletinFactory.of(this).createSimpleBulletin(
                                     R.raw.ic_delete,
                                     LocaleController.getString(R.string.MirrlyVaultClearHistoryDone)
@@ -632,6 +638,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         }
         container.addView(presetsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
+        final long[] lastPersistMs = {0L};
         ColorPicker colorPicker = new ColorPicker(context, false, new ColorPicker.ColorPickerDelegate() {
             @Override
             public void setColor(int color, int num, boolean applyNow) {
@@ -640,7 +647,11 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 for (PresetSwatchView sw : swatchViews) {
                     sw.setChecked(sw.swatchColor == workingColor[0]);
                 }
-                MirrlyConfig.setDeletedTrashIconColor(workingCustom[0] ? workingColor[0] : 0);
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (applyNow || now - lastPersistMs[0] >= 80L) {
+                    lastPersistMs[0] = now;
+                    MirrlyConfig.setDeletedTrashIconColor(workingCustom[0] ? workingColor[0] : 0);
+                }
             }
 
             @Override

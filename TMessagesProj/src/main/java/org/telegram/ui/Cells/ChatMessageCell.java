@@ -10826,6 +10826,17 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
 
     @Override
     protected boolean onLongPress() {
+        if (mirrlyTranslateBtnPressed) {
+            mirrlyTranslateBtnPressed = false;
+            if (mirrlyTranslateBtnBounce != null) {
+                mirrlyTranslateBtnBounce.setPressed(false);
+            }
+            invalidate();
+            if (delegate != null) {
+                delegate.didPressMirrlyTranslateButton(this, true);
+            }
+            return true;
+        }
         if (currentMessageObject != null && currentMessageObject.richLayout != null && currentMessageObject.richLayout.isHorizontallyDragging()) {
             // The widget claimed holds (touch-action: none) or has a drag of this press: no message menu (sdk-v1 §5.5).
             return false;

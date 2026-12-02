@@ -255,7 +255,7 @@ public class ApplicationLoader extends Application {
         LiteMode.registerBatteryReceiver();
         org.telegram.messenger.mirrly.MirrlyPowerTelemetry.init(applicationContext);
         org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.init(applicationContext);
-        org.telegram.messenger.mirrly.voip.VoipProxyController.prewarmAsync(applicationContext);
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.init(applicationContext);
         org.telegram.messenger.mirrly.voip.MiniAppsProxyController.init(applicationContext);
 
         try {
@@ -545,6 +545,7 @@ public class ApplicationLoader extends Application {
                             @Override
                             public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
                                 lastKnownNetworkType = -1;
+                                scheduleNetworkStateRefresh();
                             }
                         };
                         connectivityManager.registerDefaultNetworkCallback(networkCallback);

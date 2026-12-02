@@ -19,6 +19,7 @@ import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyVaultStorage;
 import org.telegram.ui.ActionBar.ActionBarMenuItem;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
@@ -136,7 +137,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyPowerStatsUpdated);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyPowerPolicyChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyMasqueStateChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyGhostModeChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.pluginsUpdated);
@@ -156,7 +157,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyPowerStatsUpdated);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyPowerPolicyChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyMasqueStateChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyGhostModeChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.pluginsUpdated);
@@ -197,8 +198,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 12, SearchTarget.ACTION_SUPPORT, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.mirrly_settings_support, R.string.MirrlySettingsSupportTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwSupport, "donate cloudtips yandex dalink"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 13, SearchTarget.ACTION_ABOUT, 0xFF8A68F7, 0xFF5B4CE6, R.drawable.settings_mirrly, R.string.MirrlySettingsAboutTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwAbout, "about github gpl license"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 14, SearchTarget.ACTION_PROFILE, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.mirrly_settings_phone, R.string.MirrlySettingsProfileTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwProfile, "phone hide spoof spoiler number"));
-        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 17, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlySettingsCustomizationTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwCustomization, "customization monet material you theme palette"));
-        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 18, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyMonetModeHeader, R.string.MirrlySettingsCustomizationTitle, R.string.MirrlySettingsSearchKwCustomization, "monet amoled gradient wallpaper"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 17, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlySettingsCustomizationTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwCustomization, "customization glass liquid blur refraction bubble corner icon"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 19, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassHeader, R.string.MirrlySettingsCustomizationTitle, R.string.MirrlySettingsSearchKwCustomization, "glass liquid blur opacity refraction rim saturation"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 20, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassDialogsHeader, R.string.MirrlyGlassHeader, R.string.MirrlySettingsSearchKwCustomization, "dialogs header proxy donate floating glass pill circle"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 21, SearchTarget.ACTION_CUSTOMIZATION, IconBackgroundColors.BLUE_DEEP.top, IconBackgroundColors.BLUE_DEEP.bottom, R.drawable.mirrly_settings_customization, R.string.MirrlyGlassEverywhereToggle, R.string.MirrlyGlassHeader, R.string.MirrlySettingsSearchKwCustomization, "liquid glass everywhere adapt blur interface"));
@@ -224,7 +224,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 48, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifBannerRow, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "hide banner foreground notification channel silent"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 49, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifKeepDeleted, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "deleted messages notification shade keep"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 50, SearchTarget.ACTION_NOTIFICATIONS, IconBackgroundColors.RED.top, IconBackgroundColors.RED.bottom, R.drawable.settings_sounds, R.string.MirrlyNotifActionsHeader, R.string.MirrlySettingsNotificationsTitle, R.string.MirrlySettingsSearchKwNotifications, "buttons reply mark read mute 1h"));
-        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 51, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwCalls, "calls without vpn voip edge cluster ping"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 51, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsTitle, R.string.MirrlySettingsTitle, R.string.MirrlySettingsSearchKwCalls, "calls without vpn masque warp http3 quic tls fingerprint bbr"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 52, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsAudioQualityHeader, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "opus voice bitrate hd 64 128 quality"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 53, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsDspHeader, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "noise suppression echo cancellation agc microphone tcp"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 54, SearchTarget.ACTION_CALLS, IconBackgroundColors.GREEN.top, IconBackgroundColors.GREEN.bottom, R.drawable.settings_calls, R.string.MirrlyCallsConfirmOutgoingToggle, R.string.MirrlyCallsTitle, R.string.MirrlySettingsSearchKwCalls, "confirm outgoing call muted videochat"));
@@ -716,8 +716,15 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
             );
             options.add(
                     R.drawable.msg_retry,
-                    LocaleController.getString(R.string.MirrlyCallsMenuCheckPing),
-                    () -> org.telegram.messenger.mirrly.voip.MirrlyCallNodesController.checkAll(true)
+                    LocaleController.getString(R.string.MirrlyMasqueRefreshAction),
+                    () -> {
+                        if (org.telegram.messenger.mirrly.masque.MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                            org.telegram.messenger.mirrly.masque.MasqueProxyController.reconnectAsync(getParentActivity(), this::refreshAllState);
+                            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyMasqueReconnectedToast)).show();
+                        } else {
+                            MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
+                        }
+                    }
             );
             options.show();
             return true;
@@ -788,17 +795,38 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         return active > 0 ? String.valueOf(active) : null;
     }
 
+    private long lastPowerStatsRefreshMs = 0L;
+
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
+        if (id == NotificationCenter.didSetNewTheme) {
+            if (listView != null) {
+                for (int i = 0; i < listView.getChildCount(); i++) {
+                    android.view.View c = listView.getChildAt(i);
+                    if (c instanceof org.telegram.ui.ActionBar.Theme.Colorable) {
+                        ((org.telegram.ui.ActionBar.Theme.Colorable) c).updateColors();
+                    }
+                    c.invalidate();
+                }
+            }
+            return;
+        }
+        if (id == NotificationCenter.mirrlyPowerStatsUpdated) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastPowerStatsRefreshMs < 3500L) {
+                return;
+            }
+            lastPowerStatsRefreshMs = now;
+            refreshAllState();
+            return;
+        }
         if (id == NotificationCenter.proxySettingsChanged
-                || id == NotificationCenter.didSetNewTheme
                 || id == NotificationCenter.mirrlyNotesDidUpdate
                 || id == NotificationCenter.mirrlyDeletedDidUpdate
                 || id == NotificationCenter.mirrlyTranslatorSettingsChanged
-                || id == NotificationCenter.mirrlyPowerStatsUpdated
                 || id == NotificationCenter.mirrlyPowerPolicyChanged
                 || id == NotificationCenter.mirrlyNotificationSettingsChanged
-                || id == NotificationCenter.mirrlyVoipNodesCheckDone
+                || id == NotificationCenter.mirrlyMasqueStateChanged
                 || id == NotificationCenter.mirrlyCallSettingsChanged
                 || id == NotificationCenter.mirrlyGhostModeChanged
                 || id == NotificationCenter.pluginsUpdated

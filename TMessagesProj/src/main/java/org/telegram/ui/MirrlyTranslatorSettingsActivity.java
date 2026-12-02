@@ -218,11 +218,13 @@ public class MirrlyTranslatorSettingsActivity extends MirrlyBaseSettingsFragment
                 break;
             }
             case ID_DEFAULT_TARGET_LANG: {
+                String currentTarget = MirrlyConfig.getTranslatorTargetLang();
                 MirrlyTranslateSendSheet.showLanguagePickerSheet(
                         getParentActivity(),
                         getResourceProvider(),
-                        MirrlyConfig.getTranslatorTargetLang(),
+                        TextUtils.isEmpty(currentTarget) ? "auto" : currentTarget,
                         true,
+                        R.string.MirrlyTranslatorLangAppDefault,
                         code -> {
                             MirrlyConfig.setTranslatorTargetLang("auto".equals(code) ? "" : code);
                             refreshList(true);
@@ -298,7 +300,9 @@ public class MirrlyTranslatorSettingsActivity extends MirrlyBaseSettingsFragment
 
     private void testActiveTranslator() {
         final String target = MirrlyTranslatorEngine.getEffectiveDefaultTargetLanguage();
-        final String sample = "en".equals(target) ? "Проверка связи переводчика" : "Hello, translation works";
+        final String sample = "en".equals(target)
+                ? LocaleController.getString(R.string.MirrlyTranslatorTestSampleAlt)
+                : LocaleController.getString(R.string.MirrlyTranslatorTestSampleEn);
         BulletinFactory.of(this)
                 .createSimpleBulletin(R.raw.msg_translate, LocaleController.getString(R.string.MirrlyTranslatorStatusWorking))
                 .show();

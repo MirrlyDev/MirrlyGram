@@ -134,7 +134,6 @@ import org.telegram.messenger.XiaomiUtilities;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
-import org.telegram.messenger.mirrly.MirrlyMonetThemeHelper;
 import org.telegram.messenger.utils.FBool;
 import org.telegram.messenger.utils.GradientProtectionDrawable;
 import org.telegram.messenger.utils.SearchTextWatcher;
@@ -3497,54 +3496,41 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                     themeToggleDrawable.recycle(false);
                     themeToggleDrawable = null;
                 }
-                if (MirrlyInterfaceConfig.isShowTopThemeToggle()) {
-                    final boolean initialDark = isDialogsThemeDark();
-                    lastThemeToggleDark = initialDark;
-                    themeToggleDrawable = new RLottieDrawable(R.raw.sun_outline, dp(28), dp(28), false, null);
-                    themeToggleDrawable.setPlayInDirectionOfCustomEndFrame(true);
-                    themeToggleDrawable.setAllowDecodeSingleFrame(true);
-                    final int initialFrame = initialDark ? Math.max(0, themeToggleDrawable.getFramesCount() - 1) : 0;
-                    themeToggleDrawable.setCustomEndFrame(initialFrame);
-                    themeToggleDrawable.setCurrentFrame(initialFrame, false);
-                    themeToggleItem = menu.addItemWithWidth(100, themeToggleDrawable, headerCircleWidth,
-                            LocaleController.getString(R.string.MirrlyInterfaceTopThemeAcc));
-                    themeToggleItem.setOnClickListener(v -> performQuickThemeToggle(themeToggleItem));
-                }
+                final boolean initialDark = isDialogsThemeDark();
+                lastThemeToggleDark = initialDark;
+                themeToggleDrawable = new RLottieDrawable(R.raw.sun_outline, dp(28), dp(28), false, null);
+                themeToggleDrawable.setPlayInDirectionOfCustomEndFrame(true);
+                themeToggleDrawable.setAllowDecodeSingleFrame(true);
+                final int initialFrame = initialDark ? Math.max(0, themeToggleDrawable.getFramesCount() - 1) : 0;
+                themeToggleDrawable.setCustomEndFrame(initialFrame);
+                themeToggleDrawable.setCurrentFrame(initialFrame, false);
+                themeToggleItem = menu.addItemWithWidth(100, themeToggleDrawable, headerCircleWidth,
+                        LocaleController.getString(R.string.MirrlyInterfaceTopThemeAcc));
+                themeToggleItem.setOnClickListener(v -> performQuickThemeToggle(themeToggleItem));
 
-                if (MirrlyInterfaceConfig.isShowTopProxyBtn()) {
-                    proxyItem = menu.addItemWithWidth(101, R.drawable.mirrly_about_proxy, headerCircleWidth,
-                            LocaleController.getString(R.string.MirrlySettingsNetworkTitle));
-                    proxyItem.setOnClickListener(v -> presentFragment(new MirrlyNetworkSettingsActivity()));
-                }
+                proxyItem = menu.addItemWithWidth(101, R.drawable.mirrly_about_proxy, headerCircleWidth,
+                        LocaleController.getString(R.string.MirrlySettingsNetworkTitle));
+                proxyItem.setOnClickListener(v -> presentFragment(new MirrlyNetworkSettingsActivity()));
 
-                if (MirrlyInterfaceConfig.isShowTopGhostBtn()) {
-                    ghostItem = menu.addItemWithWidth(104, R.drawable.mirrly_settings_ghost, headerCircleWidth,
-                            LocaleController.getString(R.string.MirrlySettingsGhostTitle));
+                ghostItem = menu.addItemWithWidth(104, R.drawable.mirrly_settings_ghost, headerCircleWidth,
+                        LocaleController.getString(R.string.MirrlySettingsGhostTitle));
+                updateGhostItemState();
+                ghostItem.setOnClickListener(v -> {
+                    int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(currentAccount);
                     updateGhostItemState();
-                    ghostItem.setOnClickListener(v -> {
-                        int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(currentAccount);
-                        updateGhostItemState();
-                        BulletinFactory.of(this).createSimpleBulletin(
-                                res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
-                                getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
-                        ).show();
-                    });
-                    ghostItem.setOnLongClickListener(v -> {
-                        presentFragment(new MirrlyGhostSettingsActivity());
-                        return true;
-                    });
-                }
+                    showMasterGhostToggleBulletin(res);
+                });
+                ghostItem.setOnLongClickListener(v -> {
+                    presentFragment(new MirrlyGhostSettingsActivity());
+                    return true;
+                });
 
-                if (MirrlyInterfaceConfig.isShowTopDonateBtn()) {
-                    donateItem = menu.addItemWithWidth(102, R.drawable.mirrly_about_support, headerCircleWidth,
-                            LocaleController.getString(R.string.MirrlySettingsSupportTitle));
-                    donateItem.setOnClickListener(v -> presentFragment(new MirrlyAboutActivity(MirrlyAboutActivity.TAB_SUPPORT)));
-                }
+                donateItem = menu.addItemWithWidth(102, R.drawable.mirrly_about_support, headerCircleWidth,
+                        LocaleController.getString(R.string.MirrlySettingsSupportTitle));
+                donateItem.setOnClickListener(v -> presentFragment(new MirrlyAboutActivity(MirrlyAboutActivity.TAB_SUPPORT)));
 
-                if (MirrlyInterfaceConfig.isShowTopMoreBtn()) {
-                    optionsItem = menu.addItemWithWidth(4, R.drawable.ic_ab_other, headerCircleWidth,
-                            LocaleController.getString(R.string.AccDescrMoreOptions));
-                }
+                optionsItem = menu.addItemWithWidth(4, R.drawable.ic_ab_other, headerCircleWidth,
+                        LocaleController.getString(R.string.AccDescrMoreOptions));
             } else {
                 optionsItem = menu.addItem(4, R.drawable.ic_ab_other);
                 optionsItem.setContentDescription(LocaleController.getString(R.string.AccDescrMoreOptions));
@@ -5879,6 +5865,22 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         return fragmentView;
     }
 
+    private void showMasterGhostToggleBulletin(int res) {
+        final int iconRaw;
+        final int textRes;
+        if (res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ALL_LOCKED) {
+            iconRaw = R.raw.error;
+            textRes = R.string.MirrlyGhostToastAllLocked;
+        } else if (res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED) {
+            iconRaw = R.raw.done;
+            textRes = R.string.MirrlyGhostToastEnabled;
+        } else {
+            iconRaw = R.raw.info;
+            textRes = R.string.MirrlyGhostToastDisabled;
+        }
+        BulletinFactory.of(this).createSimpleBulletin(iconRaw, getString(textRes)).show();
+    }
+
     private void updateGhostItemState() {
         if (ghostItem == null) {
             return;
@@ -5886,11 +5888,15 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         boolean isGhost = org.telegram.messenger.mirrly.MirrlyGhostController.isGhostModeActive(currentAccount);
         if (isGhost) {
             int activeColor = Theme.getColor(Theme.key_featuredStickers_addButton, getResourceProvider());
-            ghostItem.setIconColor(activeColor);
+            ghostItem.setForcedIconColor(activeColor);
             ghostItem.setContentDescription(LocaleController.getString(R.string.MirrlyGhostHeaderHintActive));
         } else {
+            ghostItem.setForcedIconColor(null);
             ghostItem.setIconColor(getThemedColor(Theme.key_actionBarDefaultIcon));
             ghostItem.setContentDescription(LocaleController.getString(R.string.MirrlyGhostHeaderHintInactive));
+            if (isDialogsGlassHeaderActive()) {
+                updateDialogsAdaptiveGlassContrast(true);
+            }
         }
     }
 
@@ -7278,6 +7284,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         super.onResume();
         applyDialogsHeaderStyle();
         syncThemeToggleIcon(false);
+        updateGhostItemState();
         updateMainTabsBottomInset(false);
         checkUi_menuItems();
         updateFloatingButtonVisibility(false);
@@ -11109,6 +11116,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             updateStoriesVisibility(false);
             updateFloatingButtonVisibility(false);
             updateFloatingButtonOffset();
+            syncThemeToggleIcon(false);
+            updateGhostItemState();
             checkUi_menuItems();
             if (viewPages != null) {
                 for (int a = 0; a < viewPages.length; a++) {
@@ -14069,10 +14078,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                             () -> {
                                 int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(currentAccount);
                                 updateGhostItemState();
-                                BulletinFactory.of(this).createSimpleBulletin(
-                                        res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
-                                        getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
-                                ).show();
+                                showMasterGhostToggleBulletin(res);
                             });
                     addedCount++;
                     break;
@@ -14737,6 +14743,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         checkUi_itemBackButtonVisibility();
         checkUi_itemThemeToggleVisibility();
         checkUi_itemProxyVisibility();
+        checkUi_itemGhostVisibility();
         checkUi_itemDonateVisibility();
         checkUi_itemOptionsVisibility();
         checkUi_itemSettingsVisibility();
@@ -14930,22 +14937,36 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void checkUi_itemProxyVisibility() {
-        checkUi_glassHeaderActionVisibility(proxyItem);
-    }
-
-    private void checkUi_itemDonateVisibility() {
-        checkUi_glassHeaderActionVisibility(donateItem);
-    }
-
-    private void checkUi_glassHeaderActionVisibility(ActionBarMenuItem item) {
-        if (item == null) {
+        if (proxyItem == null) {
             return;
         }
-        final float factor0 = isDialogsGlassHeaderActive() ? 1 : 0;
+        final float factor0 = (isRootMainDialogsHeader() && MirrlyInterfaceConfig.isShowTopProxyBtn()) ? 1f : 0f;
         final float factor1 = 1f - animatorSearchVisible.getFloatValue();
         final float factor2 = 1f - getRightSlidingProgress();
         final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
-        FragmentFloatingButton.setAnimatedVisibility(item, factor0 * factor1 * factor2 * factor3);
+        FragmentFloatingButton.setAnimatedVisibility(proxyItem, factor0 * factor1 * factor2 * factor3);
+    }
+
+    private void checkUi_itemGhostVisibility() {
+        if (ghostItem == null) {
+            return;
+        }
+        final float factor0 = (isRootMainDialogsHeader() && MirrlyInterfaceConfig.isShowTopGhostBtn()) ? 1f : 0f;
+        final float factor1 = 1f - animatorSearchVisible.getFloatValue();
+        final float factor2 = 1f - getRightSlidingProgress();
+        final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
+        FragmentFloatingButton.setAnimatedVisibility(ghostItem, factor0 * factor1 * factor2 * factor3);
+    }
+
+    private void checkUi_itemDonateVisibility() {
+        if (donateItem == null) {
+            return;
+        }
+        final float factor0 = (isRootMainDialogsHeader() && MirrlyInterfaceConfig.isShowTopDonateBtn()) ? 1f : 0f;
+        final float factor1 = 1f - animatorSearchVisible.getFloatValue();
+        final float factor2 = 1f - getRightSlidingProgress();
+        final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
+        FragmentFloatingButton.setAnimatedVisibility(donateItem, factor0 * factor1 * factor2 * factor3);
     }
 
     private void checkUi_itemBackButtonVisibility() {
@@ -14961,10 +14982,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     private void checkUi_itemOptionsVisibility() {
+        if (optionsItem == null) {
+            return;
+        }
+        final float factor0 = (!isRootMainDialogsHeader() || MirrlyInterfaceConfig.isShowTopMoreBtn()) ? 1f : 0f;
         final float factor1 = 1f - animatorSearchVisible.getFloatValue();
         final float factor2 = 1f - getRightSlidingProgress();
         final float factor3 = 1f - animatorDoneButtonVisible.getFloatValue();
-        final float factor = factor1 * factor2 * factor3;
+        final float factor = factor0 * factor1 * factor2 * factor3;
         FragmentFloatingButton.setAnimatedVisibility(optionsItem, factor);
     }
 
@@ -15226,32 +15251,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         } else {
             revealAnchor = themeToggleItem != null ? themeToggleItem.getIconView() : (optionsItem != null ? optionsItem.getIconView() : null);
         }
-        if (MirrlyConfig.getMonetMode() != MirrlyConfig.MONET_MODE_OFF) {
-            Context context = getContext();
-            if (context == null) {
-                context = getParentActivity();
-            }
-            if (context == null) {
-                return;
-            }
-            final boolean toDark = !isDialogsThemeDark();
-            final int nextMode = toDark ? MirrlyConfig.MONET_MODE_DARK : MirrlyConfig.MONET_MODE_LIGHT;
-            final String targetKey = toDark ? MirrlyMonetThemeHelper.DARK_THEME_NAME : MirrlyMonetThemeHelper.LIGHT_THEME_NAME;
-            final Theme.ThemeInfo currentTheme = Theme.getCurrentTheme();
-            final boolean willReveal = currentTheme == null || !targetKey.equals(currentTheme.getKey());
-            if (willReveal) {
-                switchingTheme = true;
-            }
-            MirrlyMonetThemeHelper.applyMonetMode(context, nextMode, true, revealAnchor);
-            if (!willReveal) {
-                switchingTheme = false;
-                syncThemeToggleIcon(true);
-            }
-            Theme.turnOffAutoNight(BulletinFactory.of(this), () -> {
-                presentFragment(new ThemeActivity(ThemeActivity.THEME_TYPE_NIGHT));
-            });
-            return;
-        }
 
         switchingTheme = true;
         SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
@@ -15506,6 +15505,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             cellDelegateThemeColors();
             updateExtraThemeColors();
             syncThemeToggleIcon(true);
+            updateGhostItemState();
         } catch (Exception e) {
             FileLog.e(e);
         }

@@ -411,7 +411,7 @@ public final class MirrlyVaultStorage {
         Utilities.globalQueue.postRunnable(() -> {
             boolean wasInitialized = initialized;
             initInternal();
-            if (!wasInitialized && initialized && !notesByPrefKey.isEmpty()) {
+            if (!wasInitialized && initialized && (!notesByPrefKey.isEmpty() || !editCache.isEmpty())) {
                 notifyNotesUpdated();
             }
         });
@@ -1892,11 +1892,19 @@ public final class MirrlyVaultStorage {
     }
 
     public int getNotesCount() {
+        if (!initialized && Looper.myLooper() == Looper.getMainLooper()) {
+            warmupAsync();
+            return 0;
+        }
         ensureInit();
         return notesById.size();
     }
 
     public int getEditHistoryMessagesCount() {
+        if (!initialized && Looper.myLooper() == Looper.getMainLooper()) {
+            warmupAsync();
+            return 0;
+        }
         ensureInit();
         return editCache.size();
     }

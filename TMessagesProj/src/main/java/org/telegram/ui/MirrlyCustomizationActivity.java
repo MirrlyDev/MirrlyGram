@@ -5,20 +5,16 @@ import static org.telegram.messenger.AndroidUtilities.dpf2;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -47,7 +43,6 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
-import org.telegram.messenger.mirrly.MirrlyMonetThemeHelper;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
@@ -60,7 +55,6 @@ import org.telegram.ui.Components.AnimatedTextView;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.MotionBackgroundDrawable;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.SeekBarView;
@@ -69,7 +63,6 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
-import org.telegram.ui.Components.blur3.capture.IBlur3Capture;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.utils.glass.GlassCaptureSourceCanvas;
@@ -84,21 +77,11 @@ import java.util.HashSet;
 
 /**
  * Mirrlygram Customization settings fragment built 1:1 on native Telegram UI components:
- * live ThemePreviewMessagesCell, Monet theme card selector, palette styles/seeds, bubble corner radius, and app icons.
+ * live ThemePreviewMessagesCell, Liquid Glass effects &amp; quality controls, bubble corner radius, and app icons.
  */
 public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment implements NotificationCenter.NotificationCenterDelegate {
 
     private static final int ID_CHAT_PREVIEW = 1;
-    private static final int ID_MONET_CARDS = 2;
-    private static final int ID_TOGGLE_FOLLOW_SYSTEM = 3;
-
-    private static final int ID_MONET_WALLPAPER_PREVIEW = 9;
-    private static final int ID_PALETTE_STYLE_SLIDER = 10;
-    private static final int ID_SEED_COLOR_BAR = 11;
-    private static final int ID_TOGGLE_OUT_GRADIENT = 12;
-    private static final int ID_TOGGLE_THEMED_WALLPAPER = 13;
-    private static final int ID_TOGGLE_GLASS_TINT = 14;
-    private static final int ID_ACTION_REFRESH_PALETTE = 15;
 
     private static final int ID_BUBBLE_RADIUS_SLIDER = 20;
     private static final int ID_APP_ICONS_SELECTOR = 21;
@@ -117,7 +100,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_TOGGLE_LIQUID_GLASS_EVERYWHERE = 41;
     private static final int ID_GLASS_QUALITY_SELECTOR = 42;
 
-    private boolean isApplyingLocally = false;
     private int initialBubbleRadius = 17;
 
     @Override
@@ -181,49 +163,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         items.add(ChatPreviewFactory.of(ID_CHAT_PREVIEW, this));
-        items.add(UItem.asShadow(null));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMonetModeHeader)));
-        items.add(MonetThemeCardsCell.Factory.of(ID_MONET_CARDS, this));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_TOGGLE_FOLLOW_SYSTEM,
-                R.drawable.msg_theme,
-                LocaleController.getString(R.string.MirrlyMonetFollowSystem),
-                MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_AUTO
-        ));
-        items.add(UItem.asShadow(LocaleController.getString(
-                MirrlyMonetThemeHelper.isDeviceMonetSupported()
-                        ? R.string.MirrlyMonetHint
-                        : R.string.MirrlyMonetFallbackHint
-        )));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMonetOptionsHeader)));
-        items.add(PaletteStyleCell.Factory.of(ID_PALETTE_STYLE_SLIDER, this));
-        items.add(SeedColorBarCell.Factory.of(ID_SEED_COLOR_BAR, this));
-        items.add(MonetWallpaperPreviewCell.Factory.of(ID_MONET_WALLPAPER_PREVIEW, this));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_TOGGLE_OUT_GRADIENT,
-                R.drawable.msg_palette,
-                LocaleController.getString(R.string.MirrlyMonetOutGradient),
-                MirrlyConfig.isMonetOutGradient()
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_TOGGLE_THEMED_WALLPAPER,
-                R.drawable.msg_gallery,
-                LocaleController.getString(R.string.MirrlyMonetThemedWallpaper),
-                MirrlyConfig.isMonetThemedWallpaper()
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_TOGGLE_GLASS_TINT,
-                R.drawable.msg_blur_radial,
-                LocaleController.getString(R.string.MirrlyMonetGlassTint),
-                MirrlyConfig.isMonetGlassTint()
-        ));
-        items.add(UItem.asButton(
-                ID_ACTION_REFRESH_PALETTE,
-                R.drawable.msg_retry,
-                LocaleController.getString(R.string.MirrlyMonetRefresh)
-        ).accent());
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyGlassHeader)));
@@ -293,85 +232,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
             return;
         }
         switch (item.id) {
-            case ID_TOGGLE_FOLLOW_SYSTEM: {
-                boolean next = MirrlyConfig.getMonetMode() != MirrlyConfig.MONET_MODE_AUTO;
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(next);
-                }
-                performTactileTap(view);
-                if (next) {
-                    applyMonetChange(MirrlyConfig.MONET_MODE_AUTO, true, view);
-                } else {
-                    int fixedMode = MirrlyMonetThemeHelper.resolveEffectiveDark(getContext(), MirrlyConfig.MONET_MODE_AUTO)
-                            ? MirrlyConfig.MONET_MODE_DARK
-                            : MirrlyConfig.MONET_MODE_LIGHT;
-                    applyMonetChange(fixedMode, false, null);
-                }
-                syncItemsWithoutNotify();
-                refreshVisibleMonetControls();
-                break;
-            }
-
-            case ID_TOGGLE_OUT_GRADIENT: {
-                boolean next = !MirrlyConfig.isMonetOutGradient();
-                MirrlyConfig.setMonetOutGradient(next);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(next);
-                }
-                performTactileTap(view);
-                syncItemsWithoutNotify();
-                regenerateActiveMonetSafely();
-                refreshVisibleMonetControls();
-                break;
-            }
-
-            case ID_TOGGLE_THEMED_WALLPAPER: {
-                boolean next = !MirrlyConfig.isMonetThemedWallpaper();
-                MirrlyConfig.setMonetThemedWallpaper(next);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(next);
-                }
-                performTactileTap(view);
-                syncItemsWithoutNotify();
-                regenerateActiveMonetSafely();
-                refreshVisibleMonetControls();
-                break;
-            }
-
-            case ID_TOGGLE_GLASS_TINT: {
-                boolean next = !MirrlyConfig.isMonetGlassTint();
-                MirrlyConfig.setMonetGlassTint(next);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(next);
-                }
-                performTactileTap(view);
-                syncItemsWithoutNotify();
-                regenerateActiveMonetSafely();
-                refreshVisibleMonetControls();
-                break;
-            }
-
-            case ID_ACTION_REFRESH_PALETTE: {
-                performTactileTap(view);
-                if (MirrlyConfig.getMonetCustomSeed() != 0) {
-                    MirrlyConfig.setMonetCustomSeed(0);
-                }
-                if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_OFF) {
-                    int mode = Theme.isCurrentThemeNight()
-                            ? MirrlyConfig.MONET_MODE_DARK
-                            : MirrlyConfig.MONET_MODE_LIGHT;
-                    applyMonetChange(mode, true, view);
-                } else {
-                    regenerateActiveMonetSafely();
-                }
-                syncItemsWithoutNotify();
-                refreshVisibleMonetControls();
-                BulletinFactory.of(this)
-                        .createSuccessBulletin(LocaleController.getString(R.string.MirrlyMonetRefreshed))
-                        .show();
-                break;
-            }
-
             case ID_TOGGLE_GLASS_BLUR: {
                 boolean next = !MirrlyConfig.isGlassBlurEnabled();
                 MirrlyConfig.setGlassBlurEnabled(next);
@@ -435,55 +295,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
         }
     }
 
-    private void onCardSelected(int cardIndex, View anchorView) {
-        if (cardIndex == 0) {
-            if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_OFF) {
-                return;
-            }
-            applyMonetChange(MirrlyConfig.MONET_MODE_OFF, true, anchorView);
-        } else if (cardIndex == 1) {
-            if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_LIGHT) {
-                return;
-            }
-            applyMonetChange(MirrlyConfig.MONET_MODE_LIGHT, true, anchorView);
-        } else if (cardIndex == 2) {
-            if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_DARK && !MirrlyConfig.isMonetAmoled()) {
-                return;
-            }
-            MirrlyConfig.setMonetAmoled(false);
-            applyMonetChange(MirrlyConfig.MONET_MODE_DARK, true, anchorView);
-        } else if (cardIndex == 3) {
-            if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_DARK && MirrlyConfig.isMonetAmoled()) {
-                return;
-            }
-            MirrlyConfig.setMonetAmoled(true);
-            applyMonetChange(MirrlyConfig.MONET_MODE_DARK, true, anchorView);
-        }
-        syncItemsWithoutNotify();
-        syncFollowSystemRowDirectly();
-        refreshVisibleMonetControls();
-    }
-
-    private void onPaletteStyleChanged(int styleIndex) {
-        if (MirrlyConfig.getMonetStyle() == styleIndex) {
-            return;
-        }
-        MirrlyConfig.setMonetStyle(styleIndex);
-        syncItemsWithoutNotify();
-        regenerateActiveMonetSafely();
-        refreshVisibleMonetControls();
-    }
-
-    private void onSeedColorSelected(int seedColor) {
-        if (MirrlyConfig.getMonetCustomSeed() == seedColor) {
-            return;
-        }
-        MirrlyConfig.setMonetCustomSeed(seedColor);
-        syncItemsWithoutNotify();
-        regenerateActiveMonetSafely();
-        refreshVisibleMonetControls();
-    }
-
     private void onBubbleRadiusChanged(int newRadius, boolean commitSync) {
         int oldRadius = SharedConfig.bubbleRadius;
         int clamped = Math.max(0, Math.min(17, newRadius));
@@ -491,7 +302,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
         if (oldRadius != clamped) {
             SharedConfig.bubbleRadius = clamped;
             relayoutChatPreviewBubbles(crossedThreshold);
-            refreshWallpaperPreviewOnly();
         }
         if (commitSync) {
             SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
@@ -529,79 +339,9 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
         }
     }
 
-    private void applyMonetChange(int mode, boolean animate, @Nullable View revealAnchor) {
-        isApplyingLocally = true;
-        try {
-            MirrlyMonetThemeHelper.applyMonetMode(getContext(), mode, animate, revealAnchor);
-        } finally {
-            isApplyingLocally = false;
-        }
-    }
-
-    private void regenerateActiveMonetSafely() {
-        if (MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_OFF) {
-            return;
-        }
-        isApplyingLocally = true;
-        try {
-            MirrlyMonetThemeHelper.regenerateActiveMonet(getContext());
-        } finally {
-            isApplyingLocally = false;
-        }
-    }
-
     private void syncItemsWithoutNotify() {
         if (listView != null && listView.adapter != null) {
             listView.adapter.updateWithoutNotify();
-        }
-    }
-
-    private void syncFollowSystemRowDirectly() {
-        if (listView == null) {
-            return;
-        }
-        boolean autoChecked = MirrlyConfig.getMonetMode() == MirrlyConfig.MONET_MODE_AUTO;
-        for (int i = 0; i < listView.getChildCount(); i++) {
-            View child = listView.getChildAt(i);
-            if (child instanceof MirrlyUiKit.IconSwitchCell) {
-                MirrlyUiKit.IconSwitchCell cell = (MirrlyUiKit.IconSwitchCell) child;
-                if (cell.boundItemId == ID_TOGGLE_FOLLOW_SYSTEM) {
-                    cell.setChecked(autoChecked);
-                    break;
-                }
-            }
-        }
-    }
-
-    private void refreshVisibleMonetControls() {
-        if (listView == null) {
-            return;
-        }
-        for (int i = 0; i < listView.getChildCount(); i++) {
-            View child = listView.getChildAt(i);
-            if (child instanceof MonetThemeCardsCell) {
-                ((MonetThemeCardsCell) child).refreshCardsState();
-            } else if (child instanceof SeedColorBarCell) {
-                ((SeedColorBarCell) child).refreshSelection();
-            } else if (child instanceof PaletteStyleCell) {
-                ((PaletteStyleCell) child).syncFromConfig();
-            } else if (child instanceof MonetWallpaperPreviewCell) {
-                ((MonetWallpaperPreviewCell) child).refreshFromConfig();
-            } else if (child instanceof GlassPreviewCell) {
-                ((GlassPreviewCell) child).onGlassOrThemeChanged();
-            }
-        }
-    }
-
-    private void refreshWallpaperPreviewOnly() {
-        if (listView == null) {
-            return;
-        }
-        for (int i = 0; i < listView.getChildCount(); i++) {
-            View child = listView.getChildAt(i);
-            if (child instanceof MonetWallpaperPreviewCell) {
-                ((MonetWallpaperPreviewCell) child).refreshFromConfig();
-            }
         }
     }
 
@@ -652,8 +392,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                 View child = listView.getChildAt(i);
                 if (child instanceof GlassPreviewCell) {
                     ((GlassPreviewCell) child).onGlassOrThemeChanged();
-                } else if (child instanceof MonetThemeCardsCell) {
-                    ((MonetThemeCardsCell) child).updateColors();
                 } else if (child instanceof GlassQualityCell) {
                     GlassQualityCell qualityCell = (GlassQualityCell) child;
                     if (updateEnabled) {
@@ -729,9 +467,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                     }
                 }
             }
-        }
-        if (!isApplyingLocally) {
-            syncFollowSystemRowDirectly();
         }
         listView.invalidate();
     }
@@ -828,433 +563,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
             item.id = id;
             item.object = new WeakReference<>(host);
             return item;
-        }
-    }
-
-    /**
-     * Horizontal 4-card Monet theme switcher matching Telegram's ThemeSmallPreviewView proportions
-     * and reveal-from-card transitions.
-     */
-    private static class MonetThemeCardsCell extends LinearLayout implements Theme.Colorable {
-
-        private static final int CARD_COUNT = 4;
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final MiniThemeCardView[] cardViews = new MiniThemeCardView[CARD_COUNT];
-        private WeakReference<MirrlyCustomizationActivity> hostRef;
-
-        public MonetThemeCardsCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER_VERTICAL);
-            setPadding(dp(12), dp(12), dp(12), dp(8));
-
-            int[] labelRes = new int[]{
-                    R.string.MirrlyMonetCardOff,
-                    R.string.MirrlyMonetCardLight,
-                    R.string.MirrlyMonetCardDark,
-                    R.string.MirrlyMonetCardAmoled
-            };
-
-            for (int i = 0; i < CARD_COUNT; i++) {
-                final int index = i;
-                MiniThemeCardView card = new MiniThemeCardView(context, index, LocaleController.getString(labelRes[i]), resourcesProvider);
-                ScaleStateListAnimator.apply(card, 0.04f, 1.4f);
-                MirrlyUiKit.attachDisallowInterceptTouch(card);
-                card.setOnClickListener(v -> {
-                    AndroidUtilities.vibrateCursor(v);
-                    MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
-                    if (host != null) {
-                        host.onCardSelected(index, v);
-                    }
-                });
-                cardViews[i] = card;
-                LayoutParams lp = new LayoutParams(0, dp(104), 1f);
-                if (i > 0) {
-                    if (LocaleController.isRTL) {
-                        lp.rightMargin = dp(8);
-                    } else {
-                        lp.leftMargin = dp(8);
-                    }
-                }
-                addView(card, lp);
-            }
-            refreshCardsState();
-        }
-
-        public void setHost(MirrlyCustomizationActivity host) {
-            this.hostRef = new WeakReference<>(host);
-        }
-
-        public void refreshCardsState() {
-            int mode = MirrlyConfig.getMonetMode();
-            boolean amoled = MirrlyConfig.isMonetAmoled();
-            int activeCard;
-            if (mode == MirrlyConfig.MONET_MODE_OFF) {
-                activeCard = 0;
-            } else if (mode == MirrlyConfig.MONET_MODE_LIGHT) {
-                activeCard = 1;
-            } else if (mode == MirrlyConfig.MONET_MODE_DARK) {
-                activeCard = amoled ? 3 : 2;
-            } else {
-                boolean darkNow = MirrlyMonetThemeHelper.resolveEffectiveDark(getContext(), mode);
-                activeCard = darkNow ? (amoled ? 3 : 2) : 1;
-            }
-
-            Context ctx = getContext();
-            boolean outGradient = MirrlyConfig.isMonetOutGradient();
-            boolean themedWallpaper = MirrlyConfig.isMonetThemedWallpaper();
-            boolean glassTint = MirrlyConfig.isMonetGlassTint();
-            int style = MirrlyConfig.getMonetStyle();
-            int seed = MirrlyConfig.getMonetCustomSeed();
-
-            MirrlyMonetThemeHelper.PreviewColors lightPreview = MirrlyMonetThemeHelper.getPreviewColors(
-                    ctx, style, seed, false, false, outGradient, themedWallpaper, glassTint);
-            MirrlyMonetThemeHelper.PreviewColors darkPreview = MirrlyMonetThemeHelper.getPreviewColors(
-                    ctx, style, seed, true, false, outGradient, themedWallpaper, glassTint);
-            MirrlyMonetThemeHelper.PreviewColors amoledPreview = MirrlyMonetThemeHelper.getPreviewColors(
-                    ctx, style, seed, true, true, outGradient, themedWallpaper, glassTint);
-
-            MirrlyMonetThemeHelper.PreviewColors offPreview = createDefaultCardPreview();
-
-            cardViews[0].updateCard(offPreview, activeCard == 0, true);
-            cardViews[1].updateCard(lightPreview, activeCard == 1, true);
-            cardViews[2].updateCard(darkPreview, activeCard == 2, true);
-            cardViews[3].updateCard(amoledPreview, activeCard == 3, true);
-        }
-
-        private MirrlyMonetThemeHelper.PreviewColors createDefaultCardPreview() {
-            boolean night = Theme.isCurrentThemeNight();
-            if (night) {
-                return new MirrlyMonetThemeHelper.PreviewColors(
-                        0xFF5A9DF8, 0xFF3E6BA3, 0xFF4C8CD9,
-                        0xFF1D2733, 0xFF151E27,
-                        0xFF222E3C, 0xFF2B5278, 0xFF2B5278,
-                        0xFF151E27, 0xFF1D2C3D, 0xFF192431, 0xFF24374C, 0,
-                        0xFFFFFFFF, 0xFF8D9BAE, 0xFFFFFFFF,
-                        0xFF1D2733
-                );
-            }
-            return new MirrlyMonetThemeHelper.PreviewColors(
-                    0xFF3390EC, 0xFF5CAEFF, 0xFF4CA0F5,
-                    0xFFFFFFFF, 0xFFF1F3F5,
-                    0xFFFFFFFF, 0xFFD9F3C9, 0xFFEFFFDE,
-                    0xFFDBDDAA, 0xFF9AC58E, 0xFFB8CE9D, 0xFF85B890, 0,
-                    0xFF111418, 0xFF707579, 0xFF111418,
-                    0xFFFFFFFF
-            );
-        }
-
-        @Override
-        public void updateColors() {
-            if (cardViews[0] == null) {
-                return;
-            }
-            refreshCardsState();
-            for (MiniThemeCardView card : cardViews) {
-                if (card != null) {
-                    card.updateColors();
-                }
-            }
-        }
-
-        public static class Factory extends UItem.UItemFactory<MonetThemeCardsCell> {
-            static {
-                setup(new Factory());
-            }
-
-            @Override
-            public MonetThemeCardsCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new MonetThemeCardsCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                MonetThemeCardsCell cell = (MonetThemeCardsCell) view;
-                if (item.object instanceof WeakReference) {
-                    Object ref = ((WeakReference<?>) item.object).get();
-                    if (ref instanceof MirrlyCustomizationActivity) {
-                        cell.setHost((MirrlyCustomizationActivity) ref);
-                    }
-                }
-                cell.refreshCardsState();
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return true;
-            }
-
-            public static UItem of(int id, MirrlyCustomizationActivity host) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new WeakReference<>(host);
-                return item;
-            }
-        }
-    }
-
-    private static class MiniThemeCardView extends View implements Theme.Colorable {
-
-        private final int cardIndex;
-        private final String title;
-        private final Theme.ResourcesProvider resourcesProvider;
-
-        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint barPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint barRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint outlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint checkFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint checkTickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint textPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-
-        private final RectF cardRect = new RectF();
-        private final RectF bubbleRect = new RectF();
-        private final Path clipPath = new Path();
-        private final AnimatedFloat selectionAnim = new AnimatedFloat(this, 0, 220, CubicBezierInterpolator.EASE_OUT_QUINT);
-
-        private MirrlyMonetThemeHelper.PreviewColors colors;
-        private boolean selected;
-
-        public MiniThemeCardView(Context context, int cardIndex, String title, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.cardIndex = cardIndex;
-            this.title = title;
-            this.resourcesProvider = resourcesProvider;
-            barRimPaint.setStyle(Paint.Style.STROKE);
-            barRimPaint.setStrokeWidth(dpf2(0.5f));
-            outlinePaint.setStyle(Paint.Style.STROKE);
-            checkTickPaint.setStyle(Paint.Style.STROKE);
-            checkTickPaint.setStrokeCap(Paint.Cap.ROUND);
-            checkTickPaint.setStrokeJoin(Paint.Join.ROUND);
-            checkTickPaint.setStrokeWidth(dp(1.7f));
-            textPaint.setTextSize(dp(12));
-            textPaint.setTextAlign(Paint.Align.CENTER);
-        }
-
-        public void updateCard(MirrlyMonetThemeHelper.PreviewColors colors, boolean selected, boolean animated) {
-            this.colors = colors;
-            this.selected = selected;
-            selectionAnim.set(selected ? 1f : 0f, !animated);
-            invalidate();
-        }
-
-        @Override
-        public void updateColors() {
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(@NonNull Canvas canvas) {
-            super.onDraw(canvas);
-            if (colors == null || getWidth() <= 0 || getHeight() <= 0) {
-                return;
-            }
-
-            float t = selectionAnim.set(selected ? 1f : 0f);
-            float w = getWidth();
-            float previewBottom = getHeight() - dp(24);
-            float pad = dp(2);
-            cardRect.set(pad, pad, w - pad, previewBottom);
-
-            float corner = dp(10);
-            clipPath.rewind();
-            clipPath.addRoundRect(cardRect, corner, corner, Path.Direction.CW);
-
-            canvas.save();
-            canvas.clipPath(clipPath);
-            if (colors.wallpaperTop != colors.wallpaperBottom) {
-                bgPaint.setShader(new LinearGradient(
-                        cardRect.left, cardRect.top,
-                        cardRect.right, cardRect.bottom,
-                        colors.wallpaperTop, colors.wallpaperBottom,
-                        Shader.TileMode.CLAMP
-                ));
-            } else {
-                bgPaint.setShader(null);
-                bgPaint.setColor(colors.wallpaperTop);
-            }
-            canvas.drawRect(cardRect, bgPaint);
-            bgPaint.setShader(null);
-
-            boolean glassBars = MirrlyConfig.isGlassBlurEnabled();
-            int barColor = colors.tabBarTint;
-            int barRimColor = 0;
-            if (glassBars) {
-                float barAlpha = Utilities.clamp(MirrlyConfig.getEffectiveGlassAlpha(0.80f), 0.92f, 0.35f);
-                barColor = ColorUtils.setAlphaComponent(colors.tabBarTint, Math.round(barAlpha * 255f));
-                boolean darkBar = AndroidUtilities.computePerceivedBrightness(colors.tabBarTint) < 0.5f;
-                float rimScale = Utilities.clamp(MirrlyConfig.getGlassRimScale(), 1.5f, 0.4f);
-                barRimColor = ColorUtils.setAlphaComponent(
-                        darkBar ? Color.WHITE : Color.BLACK,
-                        Math.min(255, Math.round((darkBar ? 0x2C : 0x18) * rimScale))
-                );
-                barRimPaint.setColor(barRimColor);
-            }
-
-            // Top mini app bar
-            barPaint.setColor(barColor);
-            float topBarBottom = cardRect.top + dp(12);
-            canvas.drawRect(cardRect.left, cardRect.top, cardRect.right, topBarBottom, barPaint);
-            if (glassBars && Color.alpha(barRimColor) > 0) {
-                float rimY = topBarBottom - dpf2(0.25f);
-                canvas.drawLine(cardRect.left, rimY, cardRect.right, rimY, barRimPaint);
-            }
-
-            // Incoming mini bubble
-            float inW = Math.min(dp(38), cardRect.width() * 0.56f);
-            float bH = dp(13);
-            bubbleRect.set(cardRect.left + dp(6), cardRect.top + dp(19), cardRect.left + dp(6) + inW, cardRect.top + dp(19) + bH);
-            bubblePaint.setShader(null);
-            bubblePaint.setColor(colors.incomingBubble);
-            canvas.drawRoundRect(bubbleRect, dp(5.5f), dp(5.5f), bubblePaint);
-
-            // Outgoing mini bubble
-            float outW = Math.min(dp(42), cardRect.width() * 0.62f);
-            float outTop = bubbleRect.bottom + dp(5);
-            bubbleRect.set(cardRect.right - dp(6) - outW, outTop, cardRect.right - dp(6), outTop + bH);
-            if (colors.outgoingBubbleTop != colors.outgoingBubbleBottom) {
-                bubblePaint.setShader(new LinearGradient(
-                        bubbleRect.left, bubbleRect.top,
-                        bubbleRect.left, bubbleRect.bottom,
-                        colors.outgoingBubbleTop, colors.outgoingBubbleBottom,
-                        Shader.TileMode.CLAMP
-                ));
-            } else {
-                bubblePaint.setShader(null);
-                bubblePaint.setColor(colors.outgoingBubbleBottom);
-            }
-            canvas.drawRoundRect(bubbleRect, dp(5.5f), dp(5.5f), bubblePaint);
-            bubblePaint.setShader(null);
-
-            // Bottom mini input bar
-            barPaint.setColor(barColor);
-            float bottomBarTop = cardRect.bottom - dp(10);
-            canvas.drawRect(cardRect.left, bottomBarTop, cardRect.right, cardRect.bottom, barPaint);
-            if (glassBars && Color.alpha(barRimColor) > 0) {
-                float rimY = bottomBarTop + dpf2(0.25f);
-                canvas.drawLine(cardRect.left, rimY, cardRect.right, rimY, barRimPaint);
-            }
-            canvas.restore();
-
-            int unselectedStroke = ColorUtils.setAlphaComponent(
-                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider), 0x38);
-            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider);
-            outlinePaint.setColor(ColorUtils.blendARGB(unselectedStroke, accent, t));
-            outlinePaint.setStrokeWidth(AndroidUtilities.lerp(dp(1), dp(2.2f), t));
-            canvas.drawRoundRect(cardRect, corner, corner, outlinePaint);
-
-            // Animated checkmark badge in bottom-right corner
-            if (t > 0.01f) {
-                float cx = cardRect.right - dp(12);
-                float cy = cardRect.bottom - dp(14);
-                float cr = dp(8) * t;
-                checkFillPaint.setColor(accent);
-                canvas.drawCircle(cx, cy, cr, checkFillPaint);
-
-                int checkFg = ColorUtils.calculateLuminance(accent) > 0.45 ? 0xFF101318 : Color.WHITE;
-                checkTickPaint.setColor(ColorUtils.setAlphaComponent(checkFg, (int) (255 * t)));
-                canvas.drawLine(cx - dp(3) * t, cy, cx - dp(0.6f) * t, cy + dp(2.4f) * t, checkTickPaint);
-                canvas.drawLine(cx - dp(0.6f) * t, cy + dp(2.4f) * t, cx + dp(3.4f) * t, cy - dp(2.2f) * t, checkTickPaint);
-            }
-
-            int unselectedText = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
-            textPaint.setColor(ColorUtils.blendARGB(unselectedText, accent, t));
-            textPaint.setTypeface(t > 0.5f ? AndroidUtilities.bold() : Typeface.DEFAULT);
-            CharSequence label = TextUtils.ellipsize(title, textPaint, w - dp(4), TextUtils.TruncateAt.END);
-            canvas.drawText(label, 0, label.length(), w / 2f, getHeight() - dp(5), textPaint);
-        }
-    }
-
-    /**
-     * 4-step Monet palette style selector wrapped in a stable UItemFactory so scrolling never resets it.
-     */
-    private static class PaletteStyleCell extends FrameLayout implements Theme.Colorable {
-
-        private final SlideChooseView slideView;
-        private WeakReference<MirrlyCustomizationActivity> hostRef;
-
-        public PaletteStyleCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            slideView = new SlideChooseView(context, resourcesProvider);
-            slideView.setCallback(new SlideChooseView.Callback() {
-                @Override
-                public void onOptionSelected(int index) {
-                    MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
-                    if (host != null) {
-                        host.onPaletteStyleChanged(index);
-                    }
-                }
-            });
-            addView(slideView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            syncFromConfig();
-        }
-
-        public void setHost(MirrlyCustomizationActivity host) {
-            this.hostRef = new WeakReference<>(host);
-        }
-
-        public void syncFromConfig() {
-            String[] labels = new String[]{
-                    LocaleController.getString(R.string.MirrlyMonetStyleTonal),
-                    LocaleController.getString(R.string.MirrlyMonetStyleVibrant),
-                    LocaleController.getString(R.string.MirrlyMonetStylePastel),
-                    LocaleController.getString(R.string.MirrlyMonetStyleMono)
-            };
-            slideView.setOptions(MirrlyConfig.getMonetStyle(), labels);
-        }
-
-        @Override
-        public void updateColors() {
-            if (slideView != null) {
-                slideView.invalidate();
-            }
-        }
-
-        public static class Factory extends UItem.UItemFactory<PaletteStyleCell> {
-            static {
-                setup(new Factory());
-            }
-
-            @Override
-            public PaletteStyleCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new PaletteStyleCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                PaletteStyleCell cell = (PaletteStyleCell) view;
-                if (item.object instanceof WeakReference) {
-                    Object ref = ((WeakReference<?>) item.object).get();
-                    if (ref instanceof MirrlyCustomizationActivity) {
-                        cell.setHost((MirrlyCustomizationActivity) ref);
-                    }
-                }
-                cell.syncFromConfig();
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return true;
-            }
-
-            public static UItem of(int id, MirrlyCustomizationActivity host) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new WeakReference<>(host);
-                return item;
-            }
         }
     }
 
@@ -1382,180 +690,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                 item.id = id;
                 item.object = new WeakReference<>(host);
                 return item;
-            }
-        }
-    }
-
-    /**
-     * Compact row of circular Monet seed swatches (first circle = live wallpaper colors; others = overrides).
-     */
-    private static class SeedColorBarCell extends LinearLayout implements Theme.Colorable {
-
-        private final SeedSwatchView[] swatchViews = new SeedSwatchView[MirrlyMonetThemeHelper.SEED_PRESETS.length];
-        private final Theme.ResourcesProvider resourcesProvider;
-        private WeakReference<MirrlyCustomizationActivity> hostRef;
-
-        public SeedColorBarCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            setOrientation(HORIZONTAL);
-            setGravity(Gravity.CENTER);
-            setPadding(dp(14), dp(4), dp(14), dp(10));
-
-            for (int i = 0; i < MirrlyMonetThemeHelper.SEED_PRESETS.length; i++) {
-                final int seed = MirrlyMonetThemeHelper.SEED_PRESETS[i];
-                SeedSwatchView swatch = new SeedSwatchView(context, seed, i == 0, resourcesProvider);
-                ScaleStateListAnimator.apply(swatch, 0.1f, 1.5f);
-                MirrlyUiKit.attachDisallowInterceptTouch(swatch);
-                swatch.setOnClickListener(v -> {
-                    AndroidUtilities.vibrateCursor(v);
-                    MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
-                    if (host != null) {
-                        host.onSeedColorSelected(seed);
-                    }
-                });
-                swatchViews[i] = swatch;
-                LayoutParams lp = new LayoutParams(0, dp(42), 1f);
-                addView(swatch, lp);
-            }
-            refreshSelection();
-        }
-
-        public void setHost(MirrlyCustomizationActivity host) {
-            this.hostRef = new WeakReference<>(host);
-        }
-
-        public void refreshSelection() {
-            int currentSeed = MirrlyConfig.getMonetCustomSeed();
-            MirrlyMonetThemeHelper.Palette sysPalette = MirrlyMonetThemeHelper.extractPalette(
-                    getContext(), MirrlyConfig.getMonetStyle(), 0);
-            for (int i = 0; i < swatchViews.length; i++) {
-                if (swatchViews[i] != null) {
-                    if (i == 0) {
-                        swatchViews[i].setSystemColors(sysPalette.accent1_500, sysPalette.accent2_200, sysPalette.accent3_500);
-                    }
-                    swatchViews[i].setSelected(MirrlyMonetThemeHelper.SEED_PRESETS[i] == currentSeed, true);
-                }
-            }
-        }
-
-        @Override
-        public void updateColors() {
-            if (swatchViews[0] == null) {
-                return;
-            }
-            refreshSelection();
-            for (SeedSwatchView swatch : swatchViews) {
-                if (swatch != null) {
-                    swatch.invalidate();
-                }
-            }
-        }
-
-        public static class Factory extends UItem.UItemFactory<SeedColorBarCell> {
-            static {
-                setup(new Factory());
-            }
-
-            @Override
-            public SeedColorBarCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new SeedColorBarCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                SeedColorBarCell cell = (SeedColorBarCell) view;
-                if (item.object instanceof WeakReference) {
-                    Object ref = ((WeakReference<?>) item.object).get();
-                    if (ref instanceof MirrlyCustomizationActivity) {
-                        cell.setHost((MirrlyCustomizationActivity) ref);
-                    }
-                }
-                cell.refreshSelection();
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return true;
-            }
-
-            public static UItem of(int id, MirrlyCustomizationActivity host) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new WeakReference<>(host);
-                return item;
-            }
-        }
-    }
-
-    private static class SeedSwatchView extends View {
-
-        private final int seedColor;
-        private final boolean isAutoWallpaper;
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF arcRect = new RectF();
-        private final AnimatedFloat selectAnim = new AnimatedFloat(this, 0, 220, CubicBezierInterpolator.EASE_OUT_QUINT);
-
-        private int sys1 = 0xFF4277E8;
-        private int sys2 = 0xFFBDC7DC;
-        private int sys3 = 0xFF7D5FA0;
-        private boolean selected;
-
-        public SeedSwatchView(Context context, int seedColor, boolean isAutoWallpaper, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.seedColor = seedColor;
-            this.isAutoWallpaper = isAutoWallpaper;
-            this.resourcesProvider = resourcesProvider;
-            ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setStrokeWidth(dp(2));
-        }
-
-        public void setSystemColors(int c1, int c2, int c3) {
-            this.sys1 = c1;
-            this.sys2 = c2;
-            this.sys3 = c3;
-            invalidate();
-        }
-
-        public void setSelected(boolean selected, boolean animated) {
-            this.selected = selected;
-            selectAnim.set(selected ? 1f : 0f, !animated);
-            invalidate();
-        }
-
-        @Override
-        protected void onDraw(@NonNull Canvas canvas) {
-            super.onDraw(canvas);
-            float t = selectAnim.set(selected ? 1f : 0f);
-            float cx = getWidth() / 2f;
-            float cy = getHeight() / 2f;
-            float outerR = dp(15);
-            float innerR = AndroidUtilities.lerp(outerR, dp(11), t);
-
-            if (isAutoWallpaper) {
-                arcRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR);
-                fillPaint.setColor(sys1);
-                canvas.drawArc(arcRect, -90f, 120f, true, fillPaint);
-                fillPaint.setColor(sys2);
-                canvas.drawArc(arcRect, 30f, 120f, true, fillPaint);
-                fillPaint.setColor(sys3);
-                canvas.drawArc(arcRect, 150f, 120f, true, fillPaint);
-            } else {
-                fillPaint.setColor(seedColor);
-                canvas.drawCircle(cx, cy, innerR, fillPaint);
-            }
-
-            if (t > 0.01f) {
-                int ringColor = isAutoWallpaper ? Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider) : seedColor;
-                ringPaint.setColor(ColorUtils.setAlphaComponent(ringColor, (int) (255 * t)));
-                canvas.drawCircle(cx, cy, outerR - dp(1), ringPaint);
             }
         }
     }
@@ -1726,367 +860,6 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
                 item.object = new WeakReference<>(host);
                 return item;
             }
-        }
-    }
-
-    /**
-     * Dual live Monet chat wallpaper preview (Light vs Dark/AMOLED) rendered via MotionBackgroundDrawable
-     * + Telegram's vector doodle pattern + bubble corner & gradient reflection.
-     */
-    private static class MonetWallpaperPreviewCell extends LinearLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final TextView captionView;
-        private final WallpaperMiniCardView lightCard;
-        private final WallpaperMiniCardView darkCard;
-        private WeakReference<MirrlyCustomizationActivity> hostRef;
-
-        public MonetWallpaperPreviewCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            setOrientation(VERTICAL);
-            setPadding(dp(12), dp(8), dp(12), dp(10));
-
-            captionView = new TextView(context);
-            captionView.setText(LocaleController.getString(R.string.MirrlyMonetWallpaperPreview));
-            captionView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            captionView.setTypeface(AndroidUtilities.bold());
-            captionView.setSingleLine(true);
-            captionView.setEllipsize(TextUtils.TruncateAt.END);
-            captionView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            captionView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            LayoutParams capLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            capLp.leftMargin = dp(4);
-            capLp.rightMargin = dp(4);
-            capLp.bottomMargin = dp(8);
-            addView(captionView, capLp);
-
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-
-            lightCard = new WallpaperMiniCardView(context, false, resourcesProvider);
-            darkCard = new WallpaperMiniCardView(context, true, resourcesProvider);
-
-            ScaleStateListAnimator.apply(lightCard, 0.03f, 1.3f);
-            ScaleStateListAnimator.apply(darkCard, 0.03f, 1.3f);
-            MirrlyUiKit.attachDisallowInterceptTouch(lightCard);
-            MirrlyUiKit.attachDisallowInterceptTouch(darkCard);
-
-            lightCard.setOnClickListener(v -> {
-                AndroidUtilities.vibrateCursor(v);
-                MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
-                if (host != null) {
-                    host.onCardSelected(1, v);
-                }
-            });
-            darkCard.setOnClickListener(v -> {
-                AndroidUtilities.vibrateCursor(v);
-                MirrlyCustomizationActivity host = hostRef != null ? hostRef.get() : null;
-                if (host != null) {
-                    host.onCardSelected(MirrlyConfig.isMonetAmoled() ? 3 : 2, v);
-                }
-            });
-
-            LayoutParams leftLp = new LayoutParams(0, dp(138), 1f);
-            LayoutParams rightLp = new LayoutParams(0, dp(138), 1f);
-            if (LocaleController.isRTL) {
-                rightLp.rightMargin = dp(10);
-                row.addView(darkCard, rightLp);
-                row.addView(lightCard, leftLp);
-            } else {
-                leftLp.rightMargin = dp(10);
-                row.addView(lightCard, leftLp);
-                row.addView(darkCard, rightLp);
-            }
-            addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 138));
-            refreshFromConfig();
-        }
-
-        public void setHost(MirrlyCustomizationActivity host) {
-            this.hostRef = new WeakReference<>(host);
-        }
-
-        public void refreshFromConfig() {
-            Context ctx = getContext();
-            int mode = MirrlyConfig.getMonetMode();
-            boolean amoled = MirrlyConfig.isMonetAmoled();
-            boolean outGradient = MirrlyConfig.isMonetOutGradient();
-            boolean themedWallpaper = MirrlyConfig.isMonetThemedWallpaper();
-            boolean glassTint = MirrlyConfig.isMonetGlassTint();
-            int style = MirrlyConfig.getMonetStyle();
-            int seed = MirrlyConfig.getMonetCustomSeed();
-
-            boolean darkActive;
-            boolean anyMonetActive = mode != MirrlyConfig.MONET_MODE_OFF;
-            if (mode == MirrlyConfig.MONET_MODE_DARK) {
-                darkActive = true;
-            } else if (mode == MirrlyConfig.MONET_MODE_LIGHT) {
-                darkActive = false;
-            } else {
-                darkActive = MirrlyMonetThemeHelper.resolveEffectiveDark(ctx, mode);
-            }
-
-            MirrlyMonetThemeHelper.PreviewColors lightPreview = MirrlyMonetThemeHelper.getPreviewColors(
-                    ctx, style, seed, false, false, outGradient, themedWallpaper, glassTint);
-            MirrlyMonetThemeHelper.PreviewColors darkPreview = MirrlyMonetThemeHelper.getPreviewColors(
-                    ctx, style, seed, true, amoled, outGradient, themedWallpaper, glassTint);
-
-            String lightLabel = LocaleController.getString(R.string.MirrlyMonetCardLight);
-            String darkLabel = LocaleController.getString(
-                    amoled ? R.string.MirrlyMonetCardAmoled : R.string.MirrlyMonetCardDark);
-
-            lightCard.updateState(lightPreview, lightLabel, themedWallpaper, outGradient, anyMonetActive && !darkActive);
-            darkCard.updateState(darkPreview, darkLabel, themedWallpaper, outGradient, anyMonetActive && darkActive);
-        }
-
-        @Override
-        public void updateColors() {
-            captionView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            refreshFromConfig();
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteValueText);
-        }
-
-        public static class Factory extends UItem.UItemFactory<MonetWallpaperPreviewCell> {
-            static {
-                setup(new Factory());
-            }
-
-            @Override
-            public MonetWallpaperPreviewCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new MonetWallpaperPreviewCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                MonetWallpaperPreviewCell cell = (MonetWallpaperPreviewCell) view;
-                if (item.object instanceof WeakReference) {
-                    Object ref = ((WeakReference<?>) item.object).get();
-                    if (ref instanceof MirrlyCustomizationActivity) {
-                        cell.setHost((MirrlyCustomizationActivity) ref);
-                    }
-                }
-                cell.refreshFromConfig();
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return true;
-            }
-
-            public static UItem of(int id, MirrlyCustomizationActivity host) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = new WeakReference<>(host);
-                return item;
-            }
-        }
-    }
-
-    /**
-     * Single mini chat wallpaper card inside {@link MonetWallpaperPreviewCell}.
-     */
-    private static class WallpaperMiniCardView extends View {
-
-        private static Bitmap cachedPreviewPattern;
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final boolean darkCard;
-        private final Paint flatBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint bubblePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final TextPaint labelPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF cardRect = new RectF();
-        private final RectF bubbleRect = new RectF();
-        private final RectF pillRect = new RectF();
-
-        private MotionBackgroundDrawable motionDrawable;
-        private MirrlyMonetThemeHelper.PreviewColors colors;
-        private String title = "";
-        private boolean themedWallpaper;
-        private boolean outGradient;
-        private boolean selected;
-        private final AnimatedFloat selectedProgress = new AnimatedFloat(this, 0, 220, CubicBezierInterpolator.EASE_OUT_QUINT);
-
-        private int gradW, gradH, gradTop, gradBottom;
-        private LinearGradient outGradientShader;
-
-        public WallpaperMiniCardView(@NonNull Context context, boolean darkCard, Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.darkCard = darkCard;
-            this.resourcesProvider = resourcesProvider;
-            strokePaint.setStyle(Paint.Style.STROKE);
-            labelPaint.setTextSize(dp(11.5f));
-            labelPaint.setTypeface(AndroidUtilities.bold());
-            ensurePatternLoadedAsync();
-        }
-
-        private void ensurePatternLoadedAsync() {
-            if (cachedPreviewPattern != null && !cachedPreviewPattern.isRecycled()) {
-                return;
-            }
-            Utilities.themeQueue.postRunnable(() -> {
-                Bitmap bmp = Theme.getOrCreateMonetPatternBitmap(420, 560);
-                if (bmp != null) {
-                    AndroidUtilities.runOnUIThread(() -> {
-                        cachedPreviewPattern = bmp;
-                        if (motionDrawable != null && themedWallpaper && colors != null) {
-                            motionDrawable.setPatternBitmap(colors.wallpaperPatternIntensity, bmp, true);
-                            motionDrawable.setPatternColorFilter(motionDrawable.getPatternColor());
-                            invalidate();
-                        }
-                    });
-                }
-            });
-        }
-
-        public void updateState(
-                MirrlyMonetThemeHelper.PreviewColors nextColors,
-                String nextTitle,
-                boolean nextThemedWallpaper,
-                boolean nextOutGradient,
-                boolean isSelected
-        ) {
-            this.colors = nextColors;
-            this.title = nextTitle != null ? nextTitle : "";
-            this.themedWallpaper = nextThemedWallpaper;
-            this.outGradient = nextOutGradient;
-            this.selected = isSelected;
-            this.selectedProgress.set(isSelected ? 1f : 0f, true);
-            this.outGradientShader = null;
-
-            if (nextThemedWallpaper && nextColors != null) {
-                if (motionDrawable == null) {
-                    motionDrawable = new MotionBackgroundDrawable(
-                            nextColors.wallpaperTop,
-                            nextColors.wallpaperBottom,
-                            nextColors.wallpaper3,
-                            nextColors.wallpaper4,
-                            true
-                    );
-                    motionDrawable.setRoundRadius(dp(14));
-                } else {
-                    motionDrawable.setColors(
-                            nextColors.wallpaperTop,
-                            nextColors.wallpaperBottom,
-                            nextColors.wallpaper3,
-                            nextColors.wallpaper4
-                    );
-                }
-                if (cachedPreviewPattern != null && !cachedPreviewPattern.isRecycled()) {
-                    motionDrawable.setPatternBitmap(nextColors.wallpaperPatternIntensity, cachedPreviewPattern, true);
-                    motionDrawable.setPatternColorFilter(motionDrawable.getPatternColor());
-                } else {
-                    ensurePatternLoadedAsync();
-                }
-                if (getWidth() > 0 && getHeight() > 0) {
-                    motionDrawable.setBounds(0, 0, getWidth(), getHeight());
-                }
-            }
-            invalidate();
-        }
-
-        @Override
-        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-            super.onSizeChanged(w, h, oldw, oldh);
-            if (motionDrawable != null && w > 0 && h > 0) {
-                motionDrawable.setBounds(0, 0, w, h);
-            }
-            outGradientShader = null;
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            if (colors == null) {
-                return;
-            }
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 0 || h <= 0) {
-                return;
-            }
-            float radius = dp(14);
-            cardRect.set(dp(1), dp(1), w - dp(1), h - dp(1));
-
-            if (themedWallpaper && motionDrawable != null) {
-                motionDrawable.setBounds(0, 0, (int) w, (int) h);
-                motionDrawable.draw(canvas);
-            } else {
-                flatBgPaint.setColor(colors.wallpaperTop);
-                canvas.drawRoundRect(cardRect, radius, radius, flatBgPaint);
-            }
-
-            // Scaled bubble corners matching SharedConfig.bubbleRadius live
-            float bubbleCorner = Utilities.clamp(dp(Math.max(2f, SharedConfig.bubbleRadius * 0.65f)), dp(12), dp(2));
-
-            // Incoming bubble
-            float inTop = h - dp(66);
-            float inRight = w * 0.66f;
-            bubbleRect.set(dp(12), inTop, inRight, inTop + dp(24));
-            bubblePaint.setShader(null);
-            bubblePaint.setColor(colors.incomingBubble);
-            canvas.drawRoundRect(bubbleRect, bubbleCorner, bubbleCorner, bubblePaint);
-            linePaint.setColor(ColorUtils.setAlphaComponent(colors.textPrimary, darkCard ? 0x45 : 0x35));
-            canvas.drawRoundRect(bubbleRect.left + dp(8), bubbleRect.top + dp(9), bubbleRect.right - dp(12), bubbleRect.top + dp(14), dp(2.5f), dp(2.5f), linePaint);
-
-            // Outgoing bubble
-            float outTop = h - dp(36);
-            float outLeft = w * 0.30f;
-            bubbleRect.set(outLeft, outTop, w - dp(12), outTop + dp(24));
-            if (outGradient && colors.outgoingBubbleTop != colors.outgoingBubbleBottom) {
-                if (outGradientShader == null || gradW != (int) w || gradH != (int) h
-                        || gradTop != colors.outgoingBubbleTop || gradBottom != colors.outgoingBubbleBottom) {
-                    gradW = (int) w;
-                    gradH = (int) h;
-                    gradTop = colors.outgoingBubbleTop;
-                    gradBottom = colors.outgoingBubbleBottom;
-                    outGradientShader = new LinearGradient(0, bubbleRect.top, 0, bubbleRect.bottom,
-                            gradTop, gradBottom, Shader.TileMode.CLAMP);
-                }
-                bubblePaint.setShader(outGradientShader);
-            } else {
-                bubblePaint.setShader(null);
-                bubblePaint.setColor(colors.outgoingBubbleBottom);
-            }
-            canvas.drawRoundRect(bubbleRect, bubbleCorner, bubbleCorner, bubblePaint);
-            bubblePaint.setShader(null);
-            linePaint.setColor(ColorUtils.setAlphaComponent(colors.textOnOutgoing, 0x55));
-            canvas.drawRoundRect(bubbleRect.left + dp(10), bubbleRect.top + dp(9), bubbleRect.right - dp(10), bubbleRect.top + dp(14), dp(2.5f), dp(2.5f), linePaint);
-
-            // Top label pill
-            float maxTextW = Math.max(0f, w - dp(38));
-            CharSequence pillLabel = TextUtils.ellipsize(title, labelPaint, maxTextW, TextUtils.TruncateAt.END);
-            float pillTextW = labelPaint.measureText(pillLabel, 0, pillLabel.length());
-            float pillW = Math.min(w - dp(20), pillTextW + dp(18));
-            float pillLeft = LocaleController.isRTL ? (w - dp(10) - pillW) : dp(10);
-            pillRect.set(pillLeft, dp(10), pillLeft + pillW, dp(31));
-            int pillBg = darkCard ? 0x8814181F : 0xCCFFFFFF;
-            int pillFg = darkCard ? 0xFFF2F5FA : 0xFF151922;
-            pillPaint.setColor(pillBg);
-            canvas.drawRoundRect(pillRect, dp(10.5f), dp(10.5f), pillPaint);
-            labelPaint.setColor(pillFg);
-            canvas.drawText(pillLabel, 0, pillLabel.length(), pillRect.left + (pillW - pillTextW) / 2f, pillRect.top + dp(14.5f), labelPaint);
-
-            // Selection ring
-            float t = selectedProgress.set(selected ? 1f : 0f);
-            int unselectedStroke = ColorUtils.setAlphaComponent(
-                    Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider), 0x35);
-            int accent = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider);
-            strokePaint.setColor(ColorUtils.blendARGB(unselectedStroke, accent, t));
-            strokePaint.setStrokeWidth(AndroidUtilities.lerp(dp(1), dp(2.3f), t));
-            canvas.drawRoundRect(cardRect, radius, radius, strokePaint);
         }
     }
 
@@ -2458,15 +1231,30 @@ public class MirrlyCustomizationActivity extends MirrlyBaseSettingsFragment impl
         }
 
         public void refreshThemeColors() {
-            boolean night = Theme.isCurrentThemeNight();
-            MirrlyMonetThemeHelper.PreviewColors monet = MirrlyMonetThemeHelper.getPreviewColors(
-                    getContext(), night, MirrlyConfig.isMonetAmoled(), true, true);
-            colorA = monet.wallpaperTop;
-            colorB = monet.wallpaperBottom;
-            accent1 = monet.accentPrimary;
-            accent2 = monet.accentSecondary;
-            accent3 = monet.accentTertiary;
-            surfaceBg = monet.surfaceBackground;
+            boolean night = resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark();
+            int wp = Theme.getColor(Theme.key_chat_wallpaper, resourcesProvider);
+            int wp1 = Theme.getColor(Theme.key_chat_wallpaper_gradient_to1, resourcesProvider);
+            int wp2 = Theme.getColor(Theme.key_chat_wallpaper_gradient_to2, resourcesProvider);
+            int linkAccent = Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider);
+            int outBubble = Theme.getColor(Theme.key_chat_outBubble, resourcesProvider);
+            int inBubble = Theme.getColor(Theme.key_chat_inBubble, resourcesProvider);
+
+            if (Color.alpha(wp) == 0) {
+                colorA = night ? 0xFF151E27 : 0xFFD9E6F2;
+                colorB = night ? 0xFF1D2C3D : 0xFF9AC58E;
+            } else {
+                colorA = wp;
+                colorB = Color.alpha(wp1) != 0 ? wp1
+                        : (Color.alpha(wp2) != 0 ? wp2 : ColorUtils.blendARGB(wp, night ? 0xFF0D141C : 0xFFB8D4EC, 0.45f));
+            }
+            accent1 = Color.alpha(linkAccent) != 0 ? linkAccent : (night ? 0xFF64A9FF : 0xFF3390EC);
+            accent2 = Color.alpha(wp2) != 0 ? wp2 : ColorUtils.blendARGB(accent1, night ? 0xFF8EC5FF : 0xFF6BB5FF, 0.35f);
+            accent3 = Color.alpha(outBubble) != 0 && outBubble != colorA
+                    ? outBubble
+                    : ColorUtils.blendARGB(accent1, night ? 0xFF9C7BF5 : 0xFF5C6BC0, 0.45f);
+            surfaceBg = Color.alpha(inBubble) != 0
+                    ? inBubble
+                    : Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
             bgGradient = null;
             invalidate();
         }

@@ -1091,6 +1091,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         d("attached");
+        org.telegram.messenger.mirrly.voip.MiniAppsProxyController.onContainerAttached();
 
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.didSetNewTheme);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.onActivityResultReceived);
@@ -1112,6 +1113,7 @@ public abstract class BotWebViewContainer extends FrameLayout implements Notific
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         d("detached");
+        org.telegram.messenger.mirrly.voip.MiniAppsProxyController.onContainerDetached(getContext());
 
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.onActivityResultReceived);

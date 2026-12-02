@@ -125,8 +125,8 @@ public final class MirrlyMediaSanitizer {
             }
         } catch (Throwable e) {
             FileLog.e(e);
-            destinationFile.delete();
         }
+        destinationFile.delete();
         return false;
     }
 

@@ -1479,7 +1479,6 @@ class PluginsController private constructor() : PluginsHooks {
                 pinned.add(pluginId)
             }
             pinnedPlugins = pinned
-            editor.putStringSet("pinnedPlugins", pinned).apply()
             getInstance().notifyPluginsChanged()
         }
 

@@ -35,7 +35,6 @@ import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
-import org.telegram.messenger.mirrly.MirrlyMonetThemeHelper;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedFloat;
@@ -109,6 +108,8 @@ public final class MirrlyInterfacePreviews {
                 return R.drawable.mirrly_about_proxy;
             case MirrlyInterfaceConfig.QUICK_THEME_TOGGLE:
                 return R.drawable.msg_theme;
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return R.drawable.mirrly_settings_ghost;
             case MirrlyInterfaceConfig.QUICK_DEVICES:
                 return R.drawable.msg2_devices;
             case MirrlyInterfaceConfig.QUICK_APPEARANCE:
@@ -166,6 +167,8 @@ public final class MirrlyInterfacePreviews {
                 return LocaleController.getString(R.string.MirrlyQuickNameProxyList);
             case MirrlyInterfaceConfig.QUICK_THEME_TOGGLE:
                 return LocaleController.getString(R.string.MirrlyQuickNameThemeToggle);
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return LocaleController.getString(R.string.MirrlyQuickNameGhostToggle);
             case MirrlyInterfaceConfig.QUICK_DEVICES:
                 return LocaleController.getString(R.string.MirrlyQuickNameDevices);
             case MirrlyInterfaceConfig.QUICK_APPEARANCE:
@@ -235,6 +238,8 @@ public final class MirrlyInterfacePreviews {
                 return LocaleController.getString(R.string.MirrlyQuickShortProxyList);
             case MirrlyInterfaceConfig.QUICK_THEME_TOGGLE:
                 return LocaleController.getString(R.string.MirrlyQuickShortThemeToggle);
+            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
+                return LocaleController.getString(R.string.MirrlyQuickShortGhostToggle);
             case MirrlyInterfaceConfig.QUICK_DEVICES:
                 return LocaleController.getString(R.string.MirrlyQuickShortDevices);
             case MirrlyInterfaceConfig.QUICK_APPEARANCE:
@@ -534,11 +539,36 @@ public final class MirrlyInterfacePreviews {
         public final boolean hideArchive;
         public final boolean showThemeBtn;
         public final boolean showProxyBtn;
+        public final boolean showGhostBtn;
         public final boolean showDonateBtn;
         public final boolean showMoreBtn;
         public final boolean showSettingsCircle;
         public final boolean hideFabStories;
         public final boolean hideFabNewChat;
+
+        public HomeSpec(
+                boolean hideStories,
+                boolean hideArchive,
+                boolean showThemeBtn,
+                boolean showProxyBtn,
+                boolean showGhostBtn,
+                boolean showDonateBtn,
+                boolean showMoreBtn,
+                boolean showSettingsCircle,
+                boolean hideFabStories,
+                boolean hideFabNewChat
+        ) {
+            this.hideStories = hideStories;
+            this.hideArchive = hideArchive;
+            this.showThemeBtn = showThemeBtn;
+            this.showProxyBtn = showProxyBtn;
+            this.showGhostBtn = showGhostBtn;
+            this.showDonateBtn = showDonateBtn;
+            this.showMoreBtn = showMoreBtn;
+            this.showSettingsCircle = showSettingsCircle;
+            this.hideFabStories = hideFabStories;
+            this.hideFabNewChat = hideFabNewChat;
+        }
 
         public HomeSpec(
                 boolean hideStories,
@@ -551,15 +581,7 @@ public final class MirrlyInterfacePreviews {
                 boolean hideFabStories,
                 boolean hideFabNewChat
         ) {
-            this.hideStories = hideStories;
-            this.hideArchive = hideArchive;
-            this.showThemeBtn = showThemeBtn;
-            this.showProxyBtn = showProxyBtn;
-            this.showDonateBtn = showDonateBtn;
-            this.showMoreBtn = showMoreBtn;
-            this.showSettingsCircle = showSettingsCircle;
-            this.hideFabStories = hideFabStories;
-            this.hideFabNewChat = hideFabNewChat;
+            this(hideStories, hideArchive, showThemeBtn, showProxyBtn, true, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat);
         }
 
         public HomeSpec(
@@ -570,7 +592,7 @@ public final class MirrlyInterfacePreviews {
                 boolean hideFabStories,
                 boolean hideFabNewChat
         ) {
-            this(hideStories, hideArchive, showThemeBtn, true, true, true, showSettingsCircle, hideFabStories, hideFabNewChat);
+            this(hideStories, hideArchive, showThemeBtn, true, true, true, true, showSettingsCircle, hideFabStories, hideFabNewChat);
         }
 
         @Override
@@ -582,6 +604,7 @@ public final class MirrlyInterfacePreviews {
                     && hideArchive == that.hideArchive
                     && showThemeBtn == that.showThemeBtn
                     && showProxyBtn == that.showProxyBtn
+                    && showGhostBtn == that.showGhostBtn
                     && showDonateBtn == that.showDonateBtn
                     && showMoreBtn == that.showMoreBtn
                     && showSettingsCircle == that.showSettingsCircle
@@ -591,7 +614,7 @@ public final class MirrlyInterfacePreviews {
 
         @Override
         public int hashCode() {
-            return Objects.hash(hideStories, hideArchive, showThemeBtn, showProxyBtn, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat);
+            return Objects.hash(hideStories, hideArchive, showThemeBtn, showProxyBtn, showGhostBtn, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat);
         }
     }
 
@@ -627,6 +650,7 @@ public final class MirrlyInterfacePreviews {
         private final AnimatedFloat archiveVisibleAnim = new AnimatedFloat(this, 0, 280, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat themeBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat proxyBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
+        private final AnimatedFloat ghostBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat donateBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat moreBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat settingsCircleVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
@@ -635,13 +659,14 @@ public final class MirrlyInterfacePreviews {
         private final AnimatedFloat previewInvertAnim = new AnimatedFloat(this, 0, 340, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat themeSpinAnim = new AnimatedFloat(this, 0, 420, CubicBezierInterpolator.EASE_OUT_QUINT);
 
-        private HomeSpec spec = new HomeSpec(false, false, true, true, true, true, false, false, false);
+        private HomeSpec spec = new HomeSpec(false, false, true, true, true, true, true, false, false, false);
         private boolean previewMoodInverted = false;
         private int spinCount = 0;
 
         private Drawable sunDrawable;
         private Drawable moonDrawable;
         private Drawable proxyDrawable;
+        private Drawable ghostDrawable;
         private Drawable donateDrawable;
         private Drawable moreDrawable;
         private Drawable settingsDrawable;
@@ -694,6 +719,10 @@ public final class MirrlyInterfacePreviews {
             storyVisibleAnim.set(nextSpec.hideStories ? 0f : 1f, !anim);
             archiveVisibleAnim.set(nextSpec.hideArchive ? 0f : 1f, !anim);
             themeBtnVisibleAnim.set(nextSpec.showThemeBtn ? 1f : 0f, !anim);
+            proxyBtnVisibleAnim.set(nextSpec.showProxyBtn ? 1f : 0f, !anim);
+            ghostBtnVisibleAnim.set(nextSpec.showGhostBtn ? 1f : 0f, !anim);
+            donateBtnVisibleAnim.set(nextSpec.showDonateBtn ? 1f : 0f, !anim);
+            moreBtnVisibleAnim.set(nextSpec.showMoreBtn ? 1f : 0f, !anim);
             settingsCircleVisibleAnim.set(nextSpec.showSettingsCircle ? 1f : 0f, !anim);
             storyFabVisibleAnim.set(nextSpec.hideFabStories ? 0f : 1f, !anim);
             newChatFabVisibleAnim.set(nextSpec.hideFabNewChat ? 0f : 1f, !anim);
@@ -704,6 +733,10 @@ public final class MirrlyInterfacePreviews {
             return storyVisibleAnim.isInProgress()
                     || archiveVisibleAnim.isInProgress()
                     || themeBtnVisibleAnim.isInProgress()
+                    || proxyBtnVisibleAnim.isInProgress()
+                    || ghostBtnVisibleAnim.isInProgress()
+                    || donateBtnVisibleAnim.isInProgress()
+                    || moreBtnVisibleAnim.isInProgress()
                     || settingsCircleVisibleAnim.isInProgress()
                     || storyFabVisibleAnim.isInProgress()
                     || newChatFabVisibleAnim.isInProgress()
@@ -720,6 +753,7 @@ public final class MirrlyInterfacePreviews {
             sunDrawable = loadTintedDrawable(ctx, R.drawable.msg_brightness_high, iconColor);
             moonDrawable = loadTintedDrawable(ctx, R.drawable.msg_brightness_low, iconColor);
             proxyDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_about_proxy, iconColor);
+            ghostDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_settings_ghost, iconColor);
             donateDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_about_support, iconColor);
             moreDrawable = loadTintedDrawable(ctx, R.drawable.ic_ab_other, iconColor);
             settingsDrawable = loadTintedDrawable(ctx, R.drawable.msg_settings, iconColor);
@@ -787,6 +821,7 @@ public final class MirrlyInterfacePreviews {
             float archiveF = archiveVisibleAnim.set(spec.hideArchive ? 0f : 1f);
             float themeF = themeBtnVisibleAnim.set(spec.showThemeBtn ? 1f : 0f);
             float proxyF = proxyBtnVisibleAnim.set(spec.showProxyBtn ? 1f : 0f);
+            float ghostF = ghostBtnVisibleAnim.set(spec.showGhostBtn ? 1f : 0f);
             float donateF = donateBtnVisibleAnim.set(spec.showDonateBtn ? 1f : 0f);
             float moreF = moreBtnVisibleAnim.set(spec.showMoreBtn ? 1f : 0f);
             float settingsF = settingsCircleVisibleAnim.set(spec.showSettingsCircle ? 1f : 0f);
@@ -845,15 +880,21 @@ public final class MirrlyInterfacePreviews {
             float logoTextW = titlePaint.measureText(clippedLogo, 0, clippedLogo.length());
             canvas.drawText(clippedLogo, 0, clippedLogo.length(), pillRect.centerX() - logoTextW * 0.5f, pillRect.centerY() + dp(4.5f), titlePaint);
 
-            // Action circles in order: [Theme] [Proxy] [Donate] [More ⋮] [Settings]
-            float[] circleWeights = new float[]{themeF, proxyF, donateF, moreF, settingsF};
+            // Action circles in order: [Theme] [Proxy] [Ghost] [Donate] [More] [Settings]
+            float[] circleWeights = new float[]{themeF, proxyF, ghostF, donateF, moreF, settingsF};
             Drawable[] circleIcons = new Drawable[]{
                     (effectiveDark ^ previewMoodInverted) ? sunDrawable : moonDrawable,
                     proxyDrawable,
+                    ghostDrawable,
                     donateDrawable,
                     moreDrawable,
                     settingsDrawable
             };
+            float totalActiveCircles = themeF + proxyF + ghostF + donateF + moreF + settingsF;
+            if (totalActiveCircles > 4.5f) {
+                circleSize = dp(25.5f);
+                circleGap = dp(3.5f);
+            }
 
             float cy = barTop + barH * 0.5f;
             float cursor = rtl ? (frameRect.left + dp(10)) : (frameRect.right - dp(10));
@@ -2092,17 +2133,22 @@ public final class MirrlyInterfacePreviews {
 
         private void refreshWallpaperColors() {
             boolean isDark = resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark();
-            MirrlyMonetThemeHelper.PreviewColors monet = MirrlyMonetThemeHelper.getPreviewColors(
-                    getContext(), isDark, MirrlyConfig.isMonetAmoled(), true, true);
             int c1 = Theme.getColor(Theme.key_chat_wallpaper, resourcesProvider);
             int c2 = Theme.getColor(Theme.key_chat_wallpaper_gradient_to1, resourcesProvider);
             int c3 = Theme.getColor(Theme.key_chat_wallpaper_gradient_to2, resourcesProvider);
             int c4 = Theme.getColor(Theme.key_chat_wallpaper_gradient_to3, resourcesProvider);
             if (Color.alpha(c1) == 0) {
-                c1 = monet.wallpaperTop;
-                c2 = monet.wallpaperBottom;
-                c3 = monet.wallpaper3;
-                c4 = monet.wallpaper4;
+                if (isDark) {
+                    c1 = 0xFF151E27;
+                    c2 = 0xFF1D2C3D;
+                    c3 = 0xFF192431;
+                    c4 = 0xFF24374C;
+                } else {
+                    c1 = 0xFFDBDDAA;
+                    c2 = 0xFF9AC58E;
+                    c3 = 0xFFB8CE9D;
+                    c4 = 0xFF85B890;
+                }
             } else {
                 if (Color.alpha(c2) == 0) {
                     c2 = c1;

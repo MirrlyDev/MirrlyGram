@@ -273,7 +273,13 @@ public final class MirrlyDeletedChatsStorage {
             return;
         }
         warmupQueued = true;
-        Utilities.globalQueue.postRunnable(this::ensureLoaded);
+        Utilities.globalQueue.postRunnable(() -> {
+            boolean wasWarmed = warmedUp;
+            ensureLoaded();
+            if (!wasWarmed && warmedUp && totalChatsCount.get() > 0) {
+                notifyChatsUpdated();
+            }
+        });
     }
 
     private void ensureLoaded() {
@@ -302,6 +308,10 @@ public final class MirrlyDeletedChatsStorage {
     }
 
     public int getChatCount() {
+        if (!warmedUp && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            warmupAsync();
+            return 0;
+        }
         ensureLoaded();
         return Math.max(0, totalChatsCount.get());
     }

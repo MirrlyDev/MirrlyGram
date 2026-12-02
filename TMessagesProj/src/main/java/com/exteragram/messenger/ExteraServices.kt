@@ -16,6 +16,7 @@ private val servicesStarted = AtomicBoolean(false)
 
 fun startServices() {
     if (!servicesStarted.compareAndSet(false, true)) return
+    com.exteragram.messenger.adblock.backend.AdBlockManager.preload()
     PluginsController.getInstance().init(pluginsSafeMode) {
         PluginsController.getInstance().executeOnAppEvent(PluginsConstants.APP_START)
         if (!ApplicationLoader.mainInterfacePaused) {

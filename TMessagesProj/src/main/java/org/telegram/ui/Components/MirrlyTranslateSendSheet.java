@@ -554,9 +554,21 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
             boolean includeAutoOption,
             @NonNull Utilities.Callback<String> onSelected
     ) {
-        final List<LangEntry> allEntries = buildCuratedLanguages(includeAutoOption);
+        showLanguagePickerSheet(context, rp, currentCode, includeAutoOption, R.string.MirrlyTranslatorLangAuto, onSelected);
+    }
+
+    public static void showLanguagePickerSheet(
+            @NonNull Context context,
+            @Nullable Theme.ResourcesProvider rp,
+            @Nullable String currentCode,
+            boolean includeAutoOption,
+            int autoOptionTitleRes,
+            @NonNull Utilities.Callback<String> onSelected
+    ) {
+        final List<LangEntry> allEntries = buildCuratedLanguages(includeAutoOption, autoOptionTitleRes);
         final List<LangEntry> filtered = new ArrayList<>(allEntries);
         final String normCurrent = MirrlyTranslatorEngine.normalizeLangCode(currentCode);
+        final boolean rtl = LocaleController.isRTL;
 
         final MirrlyUiKit.FrostedBottomSheet sheet = new MirrlyUiKit.FrostedBottomSheet(context, true, rp);
         sheet.setApplyTopPadding(false);
@@ -580,7 +592,7 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
         title.setText(LocaleController.getString(R.string.MirrlyTranslatorPickLanguage));
         title.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
         title.setTypeface(AndroidUtilities.bold());
-        title.setGravity(Gravity.LEFT);
+        title.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
         title.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
         root.addView(title, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
@@ -591,6 +603,7 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
         searchEdit.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, rp));
         searchEdit.setCursorColor(Theme.getColor(Theme.key_chat_TextSelectionCursor, rp));
         searchEdit.setSingleLine(true);
+        searchEdit.setGravity((rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
         searchEdit.setPadding(dp(12), dp(10), dp(12), dp(10));
         int bg = Theme.getColor(Theme.key_dialogBackground, rp);
         int fg = Theme.getColor(Theme.key_dialogTextBlack, rp);
@@ -632,14 +645,19 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
 
                 LinearLayout col = new LinearLayout(context);
                 col.setOrientation(LinearLayout.VERTICAL);
-                row.addView(col, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT | Gravity.CENTER_VERTICAL, 0, 0, 56, 0));
+                row.addView(col, LayoutHelper.createFrame(
+                        LayoutHelper.MATCH_PARENT,
+                        LayoutHelper.WRAP_CONTENT,
+                        (rtl ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL,
+                        rtl ? 56 : 0, 0, rtl ? 0 : 56, 0
+                ));
 
                 TextView primary = new TextView(context);
                 primary.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
                 primary.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, rp));
                 primary.setSingleLine(true);
                 primary.setEllipsize(TextUtils.TruncateAt.END);
-                primary.setGravity(Gravity.LEFT);
+                primary.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
                 col.addView(primary, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
                 TextView secondary = new TextView(context);
@@ -647,7 +665,7 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
                 secondary.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, rp));
                 secondary.setSingleLine(true);
                 secondary.setEllipsize(TextUtils.TruncateAt.END);
-                secondary.setGravity(Gravity.LEFT);
+                secondary.setGravity(rtl ? Gravity.RIGHT : Gravity.LEFT);
                 col.addView(secondary, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
 
                 TextView badge = new TextView(context);
@@ -655,8 +673,8 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
                 badge.setTypeface(AndroidUtilities.bold());
                 badge.setTextColor(Theme.getColor(Theme.key_featuredStickers_addButton, rp));
                 badge.setSingleLine(true);
-                badge.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-                row.addView(badge, LayoutHelper.createFrame(52, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.CENTER_VERTICAL));
+                badge.setGravity((rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL);
+                row.addView(badge, LayoutHelper.createFrame(52, LayoutHelper.WRAP_CONTENT, (rtl ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL));
 
                 return new LangHolder(row, primary, secondary, badge);
             }
@@ -746,12 +764,12 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
     }
 
     @NonNull
-    private static List<LangEntry> buildCuratedLanguages(boolean includeAutoOption) {
+    private static List<LangEntry> buildCuratedLanguages(boolean includeAutoOption, int autoOptionTitleRes) {
         LinkedHashMap<String, LangEntry> map = new LinkedHashMap<>();
         if (includeAutoOption) {
             map.put("auto", new LangEntry(
                     "auto",
-                    LocaleController.getString(R.string.MirrlyTranslatorLangAuto),
+                    LocaleController.getString(autoOptionTitleRes != 0 ? autoOptionTitleRes : R.string.MirrlyTranslatorLangAuto),
                     LocaleController.getString(R.string.MirrlyTranslatorLangAutoSub)
             ));
         }

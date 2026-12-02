@@ -558,6 +558,8 @@ public final class MirrlyGhostController {
                 || request instanceof TLRPC.TL_messages_readEncryptedHistory
                 || request instanceof TLRPC.TL_messages_readMessageContents
                 || request instanceof TLRPC.TL_channels_readMessageContents
+                || request instanceof TLRPC.TL_messages_readMentions
+                || request instanceof TLRPC.TL_messages_readReactions
                 || request instanceof TL_stories.TL_stories_readStories
                 || request instanceof TL_stories.TL_stories_incrementStoryViews;
     }
@@ -573,9 +575,6 @@ public final class MirrlyGhostController {
                 || request instanceof TL_stories.TL_stories_incrementStoryViews) {
             return shouldBlockStoryRead(account);
         }
-        if (!MirrlyGhostConfig.isDontReadMessages(account)) {
-            return false;
-        }
         long dialogId = 0L;
         if (request instanceof TLRPC.TL_messages_readHistory) {
             dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readHistory) request).peer);
@@ -590,6 +589,13 @@ public final class MirrlyGhostController {
             dialogId = enc.peer != null ? DialogObject.makeEncryptedDialogId(enc.peer.chat_id) : 0L;
         } else if (request instanceof TLRPC.TL_channels_readMessageContents) {
             dialogId = resolveDialogId(((TLRPC.TL_channels_readMessageContents) request).channel);
+            return shouldBlockReadMessageContents(account, dialogId);
+        } else if (request instanceof TLRPC.TL_messages_readMessageContents) {
+            return shouldBlockReadMessageContents(account, 0L);
+        } else if (request instanceof TLRPC.TL_messages_readMentions) {
+            dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readMentions) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_readReactions) {
+            dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readReactions) request).peer);
         }
         return shouldBlockReadHistory(account, dialogId);
     }
@@ -754,12 +760,14 @@ public final class MirrlyGhostController {
         int topMessage = dialog != null ? dialog.top_message : Integer.MAX_VALUE;
         int maxDate = dialog != null ? dialog.last_message_date : (int) (System.currentTimeMillis() / 1000);
         grantDialogReadPermit(account, dialogId, topMessage);
-        mc.markMentionsAsRead(dialogId, 0);
-        mc.markReactionsAsRead(dialogId, 0);
-        if (mc.isForum(dialogId) || mc.isMonoForumWithManageRights(dialogId)) {
-            mc.markAllTopicsAsRead(dialogId);
-        }
-        mc.markDialogAsRead(dialogId, topMessage, topMessage, maxDate, false, 0, 0, true, 0);
+        runWithReadPermit(() -> {
+            mc.markMentionsAsRead(dialogId, 0);
+            mc.markReactionsAsRead(dialogId, 0);
+            if (mc.isForum(dialogId) || mc.isMonoForumWithManageRights(dialogId)) {
+                mc.markAllTopicsAsRead(dialogId);
+            }
+            mc.markDialogAsRead(dialogId, topMessage, topMessage, maxDate, false, 0, 0, true, 0);
+        });
     }
 
     public static void markDialogAsReadLocally(int account, long dialogId) {

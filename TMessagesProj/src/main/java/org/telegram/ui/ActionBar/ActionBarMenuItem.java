@@ -459,8 +459,20 @@ public class ActionBarMenuItem extends FrameLayout {
     // only when the color changes
     private PorterDuffColorFilter iconColorFilter;
     private int iconColorFilterColor;
+    @Nullable
+    private Integer forcedIconColor;
+
+    public void setForcedIconColor(@Nullable Integer color) {
+        forcedIconColor = color;
+        if (color != null) {
+            setIconColor(color);
+        }
+    }
 
     public void setIconColor(int color) {
+        if (forcedIconColor != null) {
+            color = forcedIconColor;
+        }
         if (iconColorFilter == null || iconColorFilterColor != color) {
             iconColorFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
             iconColorFilterColor = color;

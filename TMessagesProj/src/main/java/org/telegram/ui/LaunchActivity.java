@@ -7280,7 +7280,6 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             onResumeStaticCallback.run();
             onResumeStaticCallback = null;
         }
-        org.telegram.messenger.mirrly.MirrlyMonetThemeHelper.onConfigurationOrResume(this);
         if (Theme.selectedAutoNightType == Theme.AUTO_NIGHT_TYPE_SYSTEM) {
             Theme.checkAutoNightThemeConditions();
         }
@@ -7343,6 +7342,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             showTosActivity(UserConfig.selectedAccount, UserConfig.getInstance(UserConfig.selectedAccount).unacceptedTermsOfService);
         } else if (SharedConfig.pendingAppUpdate != null && SharedConfig.pendingAppUpdate.can_not_skip) {
             showUpdateActivity(UserConfig.selectedAccount, SharedConfig.pendingAppUpdate, true);
+        } else if ((passcodeDialog == null || passcodeDialog.passcodeView.getVisibility() != View.VISIBLE)
+                && UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
+            MirrlyMasqueSetupSheet.maybeShowOnLaunch(this);
         }
         checkAppUpdate(false, null);
 
@@ -7472,7 +7474,6 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (editorView != null) {
             editorView.onConfigurationChanged();
         }
-        org.telegram.messenger.mirrly.MirrlyMonetThemeHelper.onConfigurationOrResume(this);
         if (Theme.selectedAutoNightType == Theme.AUTO_NIGHT_TYPE_SYSTEM) {
             Theme.checkAutoNightThemeConditions();
         }

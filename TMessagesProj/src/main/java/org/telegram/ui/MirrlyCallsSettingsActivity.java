@@ -6,42 +6,41 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.mirrly.MirrlyConfig;
-import org.telegram.messenger.mirrly.voip.MirrlyCallNodesController;
-import org.telegram.messenger.mirrly.voip.VoipProxyController;
-import org.telegram.messenger.mirrly.voip.VoipSubscriptionManager;
-import org.telegram.messenger.mirrly.voip.VoipVlessServer;
+import org.telegram.messenger.mirrly.masque.MasqueIdentityStore;
+import org.telegram.messenger.mirrly.masque.MasqueNativeEngine;
+import org.telegram.messenger.mirrly.masque.MasqueProxyController;
 import org.telegram.messenger.voip.Instance;
+import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.AnimatedTextView;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
+import org.telegram.ui.Components.Premium.StarParticlesView;
+import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.SlideChooseView;
@@ -49,33 +48,35 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.Components.voip.VoIPHelper;
+import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Objects;
+import java.util.Locale;
 
 /**
- * Dedicated MirrlyGram Calls Without VPN & Call Quality screen.
- * Conceals relay infrastructure behind deterministic Edge cluster names,
- * provides Datacenter-style live latency checks, and controls native tgcalls
- * Opus/WebRTC bitrates, DSP filters, and call safety options.
+ * MirrlyGram Calls, Group Video Chats & Mini Apps MASQUE bypass settings
+ * paired with native WebRTC audio/video quality, microphone DSP, and dialing behavior controls.
  */
-public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment implements NotificationCenter.NotificationCenterDelegate {
+public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment
+        implements NotificationCenter.NotificationCenterDelegate {
 
     private static final int MENU_REFRESH = 1;
 
     private static final int ID_HERO = 1;
 
     private static final int ID_CALLS_ENABLE = 10;
-    private static final int ID_AUTO_FAILOVER = 11;
-    private static final int ID_MINI_APPS_ENABLE = 12;
-    private static final int ID_NODE_FILTER = 13;
-    private static final int ID_ROUTING_SHADOW = 14;
+    private static final int ID_MINI_APPS_ENABLE = 11;
+    private static final int ID_KEEP_WARM = 12;
 
-    private static final int ID_NODE_AUTO = 20;
-    private static final int ID_NODES_EMPTY = 22;
+    private static final int ID_TRANSPORT = 20;
+    private static final int ID_FINGERPRINT = 21;
+    private static final int ID_CONGESTION = 22;
+    private static final int ID_IP_POLICY = 23;
+
+    private static final int ID_STATUS_DIAG = 25;
+    private static final int ID_REREGISTER = 26;
+
     private static final int ID_AUDIO_QUALITY_SLIDER = 30;
     private static final int ID_VIDEO_QUALITY_SLIDER = 31;
     private static final int ID_DATA_SAVING = 32;
@@ -89,32 +90,33 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_CONFIRM_OUTGOING = 50;
     private static final int ID_GROUP_START_MUTED = 51;
 
-    private static final int ID_NODE_BASE = 1000;
-
     public static String getShortHubBadge() {
         MirrlyConfig.load();
-        if (!MirrlyConfig.isVoipProxyEnabled()) {
-            return "";
-        }
-        VoipVlessServer running = VoipProxyController.getActiveRunningServer();
-        VoipVlessServer active = running != null ? running : VoipSubscriptionManager.getActiveServer();
-        if (active != null && active.pingMs > 0) {
-            return LocaleController.formatString(R.string.MirrlyNetworkVoipPingFormat, (int) Math.min(9999, active.pingMs));
-        }
-        return LocaleController.getString(R.string.MirrlyCallsTagOn);
-    }
-
-    public static String formatCompactClusterSummary() {
-        MirrlyConfig.load();
-        if (!MirrlyConfig.isVoipProxyEnabled()) {
+        if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
             return LocaleController.getString(R.string.MirrlyCallsTagOff);
         }
-        VoipVlessServer running = VoipProxyController.getActiveRunningServer();
-        VoipVlessServer active = running != null ? running : VoipSubscriptionManager.getActiveServer();
-        if (active == null) {
-            return LocaleController.getString(R.string.MirrlyCallsTagOn);
+        if (MasqueProxyController.isRegistering()) {
+            return "MASQUE " + MasqueProxyController.getRegistrationPercent() + "%";
         }
-        return active.getDisplayName();
+        return LocaleController.getString(R.string.MirrlyMasqueTagActive);
+    }
+
+    public static String formatCompactMasqueSummary() {
+        MirrlyConfig.load();
+        if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
+            return LocaleController.getString(R.string.MirrlyCallsTagOff);
+        }
+        MasqueNativeEngine.EngineStatus st = MasqueProxyController.getStatusSnapshot();
+        if (st.isReady()) {
+            return "MASQUE " + formatShortTransport(st.transport) + " • :" + st.socksPort;
+        }
+        if (MasqueProxyController.isRegistering()) {
+            return LocaleController.formatString(R.string.MirrlyMasqueHeroRegistering, MasqueProxyController.getRegistrationPercent());
+        }
+        if (MasqueIdentityStore.hasIdentity(ApplicationLoader.applicationContext)) {
+            return "MASQUE • " + formatTransportValue(MirrlyConfig.getMasqueTransportPolicy());
+        }
+        return LocaleController.getString(R.string.MirrlyMasqueDiagNotReady);
     }
 
     @Override
@@ -125,7 +127,7 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
     @Override
     protected void setupMenu(SimpleActionBarMenu menu) {
         menu.addItem(MENU_REFRESH, R.drawable.msg_retry, getResourceProvider())
-                .setContentDescription(LocaleController.getString(R.string.MirrlyCallsRefreshAction));
+                .setContentDescription(LocaleController.getString(R.string.MirrlyMasqueRefreshAction));
     }
 
     @Override
@@ -134,10 +136,13 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
             if (simpleActionBar != null) {
                 AndroidUtilities.vibrateCursor(simpleActionBar);
             }
-            MirrlyCallNodesController.checkAll(true);
-            syncVisibleNodeCells(true);
+            if (!MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
+                return;
+            }
+            MasqueProxyController.reconnectAsync(getParentActivity(), () -> refreshListAndHero(true));
             BulletinFactory.of(this)
-                    .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyCallsRefreshingToast))
+                    .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyMasqueReconnectedToast))
                     .show();
         }
     }
@@ -145,65 +150,54 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
     @Override
     public boolean onFragmentCreate() {
         MirrlyConfig.load();
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyMasqueStateChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
-        MirrlyCallNodesController.checkAll(false);
+        MasqueProxyController.warmupIdentityAsync(ApplicationLoader.applicationContext);
         return super.onFragmentCreate();
     }
 
     @Override
     public void onFragmentDestroy() {
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyVoipNodesCheckDone);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyMasqueStateChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
 
     private CharSequence[] buildHeroSubtitles() {
+        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
+        MasqueNativeEngine.EngineStatus st = MasqueProxyController.getStatusSnapshot();
+        boolean hasId = MasqueIdentityStore.hasIdentity(getParentActivity());
+
         String primaryLine;
-        if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
+        if (!anyBypass) {
             primaryLine = LocaleController.getString(R.string.MirrlyCallsHeroSubInactive);
+        } else if (MasqueProxyController.isRegistering()) {
+            primaryLine = LocaleController.formatString(R.string.MirrlyMasqueHeroRegistering, MasqueProxyController.getRegistrationPercent());
+        } else if (!hasId) {
+            primaryLine = LocaleController.getString(R.string.MirrlyMasqueHeroUnregistered);
+        } else if (st.isReady()) {
+            primaryLine = LocaleController.formatString(
+                    R.string.MirrlyMasqueHeroActiveFormat,
+                    formatShortTransport(st.transport),
+                    st.socksPort
+            );
         } else {
-            VoipVlessServer running = VoipProxyController.getActiveRunningServer();
-            VoipVlessServer active = running != null ? running : VoipSubscriptionManager.getActiveServer();
-            if (active == null) {
-                primaryLine = LocaleController.getString(R.string.MirrlyCallsHeroSubConnecting);
-            } else if (active.pingMs > 0) {
-                String ping = LocaleController.formatString(R.string.MirrlyNetworkVoipPingFormat, (int) Math.min(9999, active.pingMs));
-                primaryLine = active.getDisplayName() + " • " + ping;
-            } else {
-                primaryLine = active.getDisplayName();
-            }
+            primaryLine = LocaleController.getString(R.string.MirrlyMasqueHeroStandby);
         }
-        String secondaryLine = LocaleController.formatString(
-                R.string.MirrlyCallsHeroEngineFormat,
+
+        String engineLine = LocaleController.formatString(
+                R.string.MirrlyMasqueHeroEngineFormat,
                 MirrlyConfig.getCallAudioBitrateKbps()
         );
-        return new CharSequence[]{primaryLine, secondaryLine};
-    }
-
-    private String formatDataSavingValue() {
-        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-        int mode = preferences.getInt("VoipDataSaving", VoIPHelper.getDataSavingDefault());
-        switch (mode) {
-            case Instance.DATA_SAVING_ROAMING:
-                return LocaleController.getString(R.string.UseLessDataOnRoaming);
-            case Instance.DATA_SAVING_MOBILE:
-                return LocaleController.getString(R.string.UseLessDataOnMobile);
-            case Instance.DATA_SAVING_ALWAYS:
-                return LocaleController.getString(R.string.UseLessDataAlways);
-            case Instance.DATA_SAVING_NEVER:
-            default:
-                return LocaleController.getString(R.string.UseLessDataNever);
-        }
+        return new CharSequence[]{primaryLine, engineLine};
     }
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         MirrlyConfig.load();
+        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
         CharSequence[] heroSubs = buildHeroSubtitles();
 
         items.add(MirrlyUiKit.HeroCardView.Factory.of(
@@ -219,75 +213,85 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         ));
 
         // 1. Bypass & Routing
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsRoutingHeader)));
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMasqueRoutingHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_CALLS_ENABLE,
                 R.drawable.msg_calls,
                 LocaleController.getString(R.string.MirrlyCallsEnableToggle),
                 MirrlyConfig.isVoipProxyEnabled()
         ));
-        if (MirrlyConfig.isVoipProxyEnabled()) {
-            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                    ID_AUTO_FAILOVER,
-                    R.drawable.outline_shield_check,
-                    LocaleController.getString(R.string.MirrlyCallsAutoFailoverToggle),
-                    MirrlyConfig.isVoipAutoFailoverEnabled()
-            ));
-        }
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_MINI_APPS_ENABLE,
                 R.drawable.msg_bots,
                 LocaleController.getString(R.string.MirrlyCallsMiniAppsToggle),
                 MirrlyConfig.isMiniAppsProxyEnabled()
         ));
-        items.add(UItem.asButton(
-                ID_NODE_FILTER,
-                R.drawable.msg_language,
-                LocaleController.getString(R.string.MirrlyCallsNodeFilterRow),
-                formatNodeFilterValue()
-        ));
-        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
-        items.add(UItem.asShadow(
-                ID_ROUTING_SHADOW,
-                LocaleController.getString(anyBypass ? R.string.MirrlyCallsRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
-        ));
-
-        // 2. Edge Relay Clusters (Datacenter-style curated fast shortlist, max 5)
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsNodesHeader)));
-        List<VoipVlessServer> curated = VoipSubscriptionManager.getCuratedServers();
-        String selectedId = VoipSubscriptionManager.getSelectedServerId();
-        VoipVlessServer running = VoipProxyController.getActiveRunningServer();
-        VoipVlessServer effectiveActive = running != null ? running : VoipSubscriptionManager.getActiveServer();
-        String activeId = effectiveActive != null ? effectiveActive.id : "";
-
-        items.add(CallRelayNodeCell.Factory.of(
-                ID_NODE_AUTO,
-                NodeRowSnapshot.forAuto(TextUtils.isEmpty(selectedId), effectiveActive, anyBypass)
-        ));
-
-        if (curated.isEmpty()) {
-            items.add(UItem.asButton(
-                    ID_NODES_EMPTY,
-                    R.drawable.msg_language,
-                    LocaleController.getString(anyBypass ? R.string.MirrlyCallsHeroSubConnecting : R.string.MirrlyCallsNodesEmpty)
+        if (anyBypass) {
+            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                    ID_KEEP_WARM,
+                    R.drawable.msg_instant,
+                    LocaleController.getString(R.string.MirrlyMasqueKeepWarmToggle),
+                    MirrlyConfig.isMasqueKeepWarm()
             ));
-        } else {
-            for (int i = 0; i < curated.size(); i++) {
-                VoipVlessServer s = curated.get(i);
-                items.add(CallRelayNodeCell.Factory.of(
-                        ID_NODE_BASE + stableAdapterSlot(s.id, i),
-                        NodeRowSnapshot.forServer(s, selectedId, activeId, anyBypass)
-                ));
-            }
         }
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyCallsNodesHint)));
+        items.add(UItem.asShadow(
+                LocaleController.getString(anyBypass ? R.string.MirrlyMasqueRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
+        ));
 
-        // 3. Voice Bitrate (Opus)
+        // 2. MASQUE Engine Parameters
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMasqueParamsHeader)));
+        items.add(UItem.asButton(
+                ID_TRANSPORT,
+                R.drawable.msg_speed,
+                LocaleController.getString(R.string.MirrlyMasqueTransportRow),
+                formatTransportValue(MirrlyConfig.getMasqueTransportPolicy())
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_FINGERPRINT,
+                R.drawable.outline_shield_check,
+                LocaleController.getString(R.string.MirrlyMasqueFingerprintToggle),
+                MirrlyConfig.isMasqueChromeFingerprint()
+        ));
+        items.add(UItem.asButton(
+                ID_CONGESTION,
+                R.drawable.msg_stats,
+                LocaleController.getString(R.string.MirrlyMasqueCcRow),
+                formatCongestionValue(MirrlyConfig.getMasqueCongestionControl())
+        ));
+        items.add(UItem.asButton(
+                ID_IP_POLICY,
+                R.drawable.msg_language,
+                LocaleController.getString(R.string.MirrlyMasqueIpPolicyRow),
+                formatIpPolicyValue(MirrlyConfig.getMasqueIpPolicy())
+        ));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMasqueParamsHint)));
+
+        // 3. MASQUE Profile & Diagnostics
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMasqueProfileHeader)));
+        items.add(UItem.asButton(
+                ID_STATUS_DIAG,
+                R.drawable.msg_stats,
+                LocaleController.getString(R.string.MirrlyMasqueDiagRow),
+                formatStatusValue()
+        ));
+        boolean hasIdentity = MasqueIdentityStore.hasIdentity(getParentActivity());
+        MasqueIdentityStore.StoredIdentitySummary idSummary = hasIdentity
+                ? MasqueIdentityStore.loadSummaryNonBlocking(getParentActivity())
+                : null;
+        items.add(UItem.asButton(
+                ID_REREGISTER,
+                R.drawable.msg_retry,
+                LocaleController.getString(hasIdentity ? R.string.MirrlyMasqueReregisterRow : R.string.MirrlyMasqueSetupActionRow),
+                idSummary != null ? idSummary.getRedactedDeviceId() : LocaleController.getString(R.string.MirrlyMasqueDiagNotReady)
+        ));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMasqueProfileHint)));
+
+        // 4. Voice Bitrate (Opus)
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsAudioQualityHeader)));
         items.add(AudioQualitySlideCell.Factory.of(ID_AUDIO_QUALITY_SLIDER, this));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyCallsAudioQualityHint)));
 
-        // 4. Video & Screen Bitrate + Data Saving
+        // 5. Video Bitrate & Data Saving
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsVideoQualityHeader)));
         items.add(VideoQualitySlideCell.Factory.of(ID_VIDEO_QUALITY_SLIDER, this));
         items.add(UItem.asButton(
@@ -298,7 +302,7 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyCallsVideoQualityHint)));
 
-        // 5. Microphone & Transport
+        // 6. Microphone & Transport
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsDspHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_DSP_NS,
@@ -332,7 +336,7 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyCallsDspHint)));
 
-        // 6. Call Behavior
+        // 7. Call Behavior
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyCallsBehaviorHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_CONFIRM_OUTGOING,
@@ -349,106 +353,34 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyCallsBehaviorHint)));
     }
 
-    private static int stableAdapterSlot(String serverId, int fallbackIndex) {
-        if (TextUtils.isEmpty(serverId)) {
-            return fallbackIndex;
-        }
-        return (serverId.hashCode() & 0x3fffffff);
-    }
-
-    void onAudioQualitySelected(int index) {
-        MirrlyConfig.setCallAudioQuality(index);
-        refreshHeroSubtitles(buildHeroSubtitles(), true);
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.updateWithoutNotify();
-        }
-    }
-
-    void onVideoQualitySelected(int index) {
-        MirrlyConfig.setCallVideoQuality(index);
-        if (listView != null && listView.adapter != null) {
-            listView.adapter.updateWithoutNotify();
-        }
-    }
-
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) {
             return;
         }
-        if (item.id == ID_NODE_AUTO) {
-            if (view != null) {
-                AndroidUtilities.vibrateCursor(view);
-            }
-            if (TextUtils.isEmpty(VoipSubscriptionManager.getSelectedServerId())) {
-                MirrlyCallNodesController.checkAll(true);
-                syncVisibleNodeCells(true);
-            } else {
-                VoipSubscriptionManager.setSelectedServerId("");
-                VoipProxyController.reloadActiveServerAsync(getParentActivity());
-                refreshListAndHero(true);
-                BulletinFactory.of(this)
-                        .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyCallsAutoSelectedToast))
-                        .show();
-            }
-            return;
-        }
-        if (item.id >= ID_NODE_BASE && item.object instanceof NodeRowSnapshot) {
-            NodeRowSnapshot snap = (NodeRowSnapshot) item.object;
-            if (TextUtils.isEmpty(snap.serverId)) {
-                return;
-            }
-            if (view != null) {
-                AndroidUtilities.vibrateCursor(view);
-            }
-            String currentSelected = VoipSubscriptionManager.getSelectedServerId();
-            if (snap.serverId.equals(currentSelected) || (TextUtils.isEmpty(currentSelected) && snap.isActive)) {
-                MirrlyCallNodesController.checkNode(snap.serverId, true);
-                syncVisibleNodeCells(true);
-            } else {
-                VoipSubscriptionManager.setSelectedServerId(snap.serverId);
-                if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
-                    MirrlyConfig.setVoipProxyEnabled(true);
-                } else {
-                    VoipProxyController.reloadActiveServerAsync(getParentActivity());
-                }
-                refreshListAndHero(true);
-                BulletinFactory.of(this)
-                        .createSimpleBulletin(
-                                R.raw.info,
-                                LocaleController.formatString(R.string.MirrlyCallsNodeSelectedToast, snap.title)
-                        )
-                        .show();
-            }
-            return;
-        }
-
         switch (item.id) {
+            case ID_HERO: {
+                if (!MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                    MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
+                } else {
+                    showMasqueDiagnosticsSheet();
+                }
+                break;
+            }
+
             case ID_CALLS_ENABLE: {
                 boolean next = !MirrlyConfig.isVoipProxyEnabled();
                 MirrlyConfig.setVoipProxyEnabled(next);
                 if (view instanceof TextCell) {
                     ((TextCell) view).setChecked(next);
                 }
-                if (next) {
-                    MirrlyCallNodesController.checkAll(false);
-                }
                 refreshListAndHero(true);
                 BulletinFactory.of(this).createSimpleBulletin(
                         R.raw.info,
                         LocaleController.getString(next ? R.string.MirrlyNetworkVoipOnToast : R.string.MirrlyNetworkVoipOffToast)
                 ).show();
-                break;
-            }
-
-            case ID_AUTO_FAILOVER: {
-                boolean next = !MirrlyConfig.isVoipAutoFailoverEnabled();
-                MirrlyConfig.setVoipAutoFailoverEnabled(next);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(next);
-                }
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.updateWithoutNotify();
+                if (next && !MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                    MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
                 }
                 break;
             }
@@ -459,33 +391,72 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
                 if (view instanceof TextCell) {
                     ((TextCell) view).setChecked(next);
                 }
-                if (next) {
-                    MirrlyCallNodesController.checkAll(false);
-                }
                 refreshListAndHero(true);
                 BulletinFactory.of(this).createSimpleBulletin(
                         R.raw.info,
                         LocaleController.getString(next ? R.string.MirrlyNetworkMiniAppsOnToast : R.string.MirrlyNetworkMiniAppsOffToast)
                 ).show();
+                if (next && !MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                    MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
+                }
                 break;
             }
 
-            case ID_NODE_FILTER: {
-                if (view != null) {
-                    AndroidUtilities.vibrateCursor(view);
+            case ID_KEEP_WARM: {
+                boolean next = !MirrlyConfig.isMasqueKeepWarm();
+                MirrlyConfig.setMasqueKeepWarm(next);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(next);
                 }
-                showNodeFilterDialog();
+                refreshListAndHero(true);
                 break;
             }
 
-            case ID_NODES_EMPTY: {
-                if (view != null) {
-                    AndroidUtilities.vibrateCursor(view);
+            case ID_TRANSPORT: {
+                showTransportMenu(view);
+                break;
+            }
+
+            case ID_FINGERPRINT: {
+                boolean next = !MirrlyConfig.isMasqueChromeFingerprint();
+                MirrlyConfig.setMasqueChromeFingerprint(next);
+                if (view instanceof TextCell) {
+                    ((TextCell) view).setChecked(next);
                 }
-                VoipProxyController.prewarmAsync(getParentActivity());
-                BulletinFactory.of(this)
-                        .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyCallsRefreshingToast))
-                        .show();
+                if (listView != null && listView.adapter != null) {
+                    listView.adapter.updateWithoutNotify();
+                }
+                break;
+            }
+
+            case ID_CONGESTION: {
+                showCongestionMenu(view);
+                break;
+            }
+
+            case ID_IP_POLICY: {
+                showIpPolicyMenu(view);
+                break;
+            }
+
+            case ID_STATUS_DIAG: {
+                showMasqueDiagnosticsSheet();
+                break;
+            }
+
+            case ID_REREGISTER: {
+                if (MasqueIdentityStore.hasIdentity(getParentActivity())) {
+                    MirrlyUiKit.confirmDangerAction(
+                            this,
+                            getResourceProvider(),
+                            LocaleController.getString(R.string.MirrlyMasqueReregisterConfirmTitle),
+                            LocaleController.getString(R.string.MirrlyMasqueReregisterConfirmMsg),
+                            LocaleController.getString(R.string.MirrlyMasqueReregisterConfirmBtn),
+                            () -> MirrlyMasqueSetupSheet.show(getParentActivity(), this, true)
+                    );
+                } else {
+                    MirrlyMasqueSetupSheet.show(getParentActivity(), this, false);
+                }
                 break;
             }
 
@@ -579,115 +550,221 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         }
     }
 
-    @Override
-    protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item == null || view == null) {
-            return false;
+    private void showTransportMenu(@Nullable View anchor) {
+        if (anchor == null) {
+            return;
         }
-        if (item.id >= ID_NODE_BASE && item.object instanceof NodeRowSnapshot) {
-            NodeRowSnapshot snap = (NodeRowSnapshot) item.object;
-            if (TextUtils.isEmpty(snap.serverId)) {
-                return false;
-            }
-            ItemOptions options = ItemOptions.makeOptions(this, view);
-            if (listView != null) {
-                options.setScrimViewBackground(listView.getClipBackground(view));
-            }
-            options.add(R.drawable.msg_calls, LocaleController.getString(R.string.MirrlyCallsMenuSelectNode), () -> {
-                VoipSubscriptionManager.setSelectedServerId(snap.serverId);
-                if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
-                    MirrlyConfig.setVoipProxyEnabled(true);
-                } else {
-                    VoipProxyController.reloadActiveServerAsync(getParentActivity());
-                }
-                refreshListAndHero(true);
-                BulletinFactory.of(this)
-                        .createSimpleBulletin(
-                                R.raw.info,
-                                LocaleController.formatString(R.string.MirrlyCallsNodeSelectedToast, snap.title)
-                        )
-                        .show();
-            });
-            options.add(R.drawable.msg_retry, LocaleController.getString(R.string.MirrlyCallsMenuCheckPing), () -> {
-                MirrlyCallNodesController.checkNode(snap.serverId, true);
-                syncVisibleNodeCells(true);
-            });
-            if (!TextUtils.isEmpty(VoipSubscriptionManager.getSelectedServerId())) {
-                options.add(R.drawable.outline_shield_check, LocaleController.getString(R.string.MirrlyCallsMenuResetAuto), () -> {
-                    VoipSubscriptionManager.setSelectedServerId("");
-                    VoipProxyController.reloadActiveServerAsync(getParentActivity());
-                    refreshListAndHero(true);
-                    BulletinFactory.of(this)
-                            .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyCallsAutoSelectedToast))
-                            .show();
-                });
-            }
-            options.show();
-            return true;
+        String current = MirrlyConfig.getMasqueTransportPolicy();
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(anchor));
         }
-        return false;
+        options.addChecked(MirrlyConfig.MASQUE_TRANSPORT_AUTO.equals(current), LocaleController.getString(R.string.MirrlyMasqueTransportAuto), () -> {
+            MirrlyConfig.setMasqueTransportPolicy(MirrlyConfig.MASQUE_TRANSPORT_AUTO);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_TRANSPORT_HTTP3.equals(current), LocaleController.getString(R.string.MirrlyMasqueTransportH3), () -> {
+            MirrlyConfig.setMasqueTransportPolicy(MirrlyConfig.MASQUE_TRANSPORT_HTTP3);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_TRANSPORT_HTTP2.equals(current), LocaleController.getString(R.string.MirrlyMasqueTransportH2), () -> {
+            MirrlyConfig.setMasqueTransportPolicy(MirrlyConfig.MASQUE_TRANSPORT_HTTP2);
+            refreshListAndHero(true);
+        });
+        options.setBlur(true);
+        options.show();
     }
 
-    private String formatNodeFilterValue() {
-        int mode = MirrlyConfig.getVoipNodeFilterMode();
-        switch (mode) {
-            case MirrlyConfig.NODE_FILTER_WHITE_LISTS:
-                return LocaleController.getString(R.string.MirrlyCallsNodeFilterWhiteLists);
-            case MirrlyConfig.NODE_FILTER_RU_ONLY:
-                return LocaleController.getString(R.string.MirrlyCallsNodeFilterRuOnly);
-            case MirrlyConfig.NODE_FILTER_FOREIGN_ONLY:
-                return LocaleController.getString(R.string.MirrlyCallsNodeFilterForeignOnly);
-            case MirrlyConfig.NODE_FILTER_ALL:
-            default:
-                return LocaleController.getString(R.string.MirrlyCallsNodeFilterAll);
+    private void showCongestionMenu(@Nullable View anchor) {
+        if (anchor == null) {
+            return;
         }
+        String current = MirrlyConfig.getMasqueCongestionControl();
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(anchor));
+        }
+        options.addChecked(MirrlyConfig.MASQUE_CC_BBR3.equals(current), LocaleController.getString(R.string.MirrlyMasqueCcBbr3), () -> {
+            MirrlyConfig.setMasqueCongestionControl(MirrlyConfig.MASQUE_CC_BBR3);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_CC_BBR.equals(current), LocaleController.getString(R.string.MirrlyMasqueCcBbr), () -> {
+            MirrlyConfig.setMasqueCongestionControl(MirrlyConfig.MASQUE_CC_BBR);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_CC_CUBIC.equals(current), LocaleController.getString(R.string.MirrlyMasqueCcCubic), () -> {
+            MirrlyConfig.setMasqueCongestionControl(MirrlyConfig.MASQUE_CC_CUBIC);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_CC_RENO.equals(current), LocaleController.getString(R.string.MirrlyMasqueCcReno), () -> {
+            MirrlyConfig.setMasqueCongestionControl(MirrlyConfig.MASQUE_CC_RENO);
+            refreshListAndHero(true);
+        });
+        options.setBlur(true);
+        options.show();
     }
 
-    private void showNodeFilterDialog() {
+    private void showIpPolicyMenu(@Nullable View anchor) {
+        if (anchor == null) {
+            return;
+        }
+        String current = MirrlyConfig.getMasqueIpPolicy();
+        ItemOptions options = ItemOptions.makeOptions(this, anchor);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(anchor));
+        }
+        options.addChecked(MirrlyConfig.MASQUE_IP_AUTO.equals(current), LocaleController.getString(R.string.MirrlyMasqueIpAuto), () -> {
+            MirrlyConfig.setMasqueIpPolicy(MirrlyConfig.MASQUE_IP_AUTO);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_IP_PREFER_IPV4.equals(current), LocaleController.getString(R.string.MirrlyMasqueIpPreferV4), () -> {
+            MirrlyConfig.setMasqueIpPolicy(MirrlyConfig.MASQUE_IP_PREFER_IPV4);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_IP_PREFER_IPV6.equals(current), LocaleController.getString(R.string.MirrlyMasqueIpPreferV6), () -> {
+            MirrlyConfig.setMasqueIpPolicy(MirrlyConfig.MASQUE_IP_PREFER_IPV6);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_IP_IPV4_ONLY.equals(current), LocaleController.getString(R.string.MirrlyMasqueIpV4Only), () -> {
+            MirrlyConfig.setMasqueIpPolicy(MirrlyConfig.MASQUE_IP_IPV4_ONLY);
+            refreshListAndHero(true);
+        });
+        options.addChecked(MirrlyConfig.MASQUE_IP_IPV6_ONLY.equals(current), LocaleController.getString(R.string.MirrlyMasqueIpV6Only), () -> {
+            MirrlyConfig.setMasqueIpPolicy(MirrlyConfig.MASQUE_IP_IPV6_ONLY);
+            refreshListAndHero(true);
+        });
+        options.setBlur(true);
+        options.show();
+    }
+
+    private void showMasqueDiagnosticsSheet() {
         Activity activity = getParentActivity();
         if (activity == null) {
             return;
         }
-        int selected = MirrlyConfig.getVoipNodeFilterMode();
-        Dialog dlg = AlertsCreator.createSingleChoiceDialog(
-                activity,
-                new String[]{
-                        LocaleController.getString(R.string.MirrlyCallsNodeFilterAll),
-                        LocaleController.getString(R.string.MirrlyCallsNodeFilterWhiteLists),
-                        LocaleController.getString(R.string.MirrlyCallsNodeFilterRuOnly),
-                        LocaleController.getString(R.string.MirrlyCallsNodeFilterForeignOnly)
-                },
-                LocaleController.getString(R.string.MirrlyCallsNodeFilterDialogTitle),
-                selected,
-                (dialog, which) -> {
-                    int newMode;
-                    switch (which) {
-                        case 1:
-                            newMode = MirrlyConfig.NODE_FILTER_WHITE_LISTS;
-                            break;
-                        case 2:
-                            newMode = MirrlyConfig.NODE_FILTER_RU_ONLY;
-                            break;
-                        case 3:
-                            newMode = MirrlyConfig.NODE_FILTER_FOREIGN_ONLY;
-                            break;
-                        case 0:
-                        default:
-                            newMode = MirrlyConfig.NODE_FILTER_ALL;
-                            break;
-                    }
-                    if (newMode != MirrlyConfig.getVoipNodeFilterMode()) {
-                        MirrlyConfig.setVoipNodeFilterMode(newMode);
-                        refreshListAndHero(true);
-                        BulletinFactory.of(this).createSimpleBulletin(
-                                R.raw.info,
-                                LocaleController.formatString(R.string.MirrlyCallsNodeFilterToast, formatNodeFilterValue())
-                        ).show();
-                    }
+        final Theme.ResourcesProvider resourcesProvider = getResourceProvider();
+
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(14), dp(20), dp(18));
+
+        FrameLayout headerBox = new FrameLayout(activity);
+        headerBox.setClipChildren(false);
+        headerBox.setClipToPadding(false);
+
+        final StarParticlesView particles = MirrlyUiKit.createHeaderParticles(activity, resourcesProvider, false);
+        headerBox.addView(particles, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 96, Gravity.CENTER));
+
+        RLottieImageView iconView = new RLottieImageView(activity);
+        iconView.setAutoRepeat(true);
+        iconView.setAnimation(R.raw.boosts, 72, 72);
+        iconView.playAnimation();
+        ScaleStateListAnimator.apply(iconView);
+        iconView.setOnClickListener(v -> {
+            AndroidUtilities.vibrateCursor(iconView);
+            iconView.playAnimation();
+            particles.flingParticles(110f);
+            iconView.animate().cancel();
+            iconView.setScaleX(0.88f);
+            iconView.setScaleY(0.88f);
+            iconView.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380)
+                    .setInterpolator(new OvershootInterpolator(2.1f))
+                    .start();
+        });
+        headerBox.addView(iconView, LayoutHelper.createFrame(72, 72, Gravity.CENTER));
+        root.addView(headerBox, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 96, 0, 0, 0, 2));
+
+        TextView titleView = new TextView(activity);
+        titleView.setText(LocaleController.getString(R.string.MirrlyMasqueDiagSheetTitle));
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider));
+        root.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
+
+        LinearLayout metricsCard = new LinearLayout(activity);
+        metricsCard.setOrientation(LinearLayout.VERTICAL);
+        metricsCard.setPadding(dp(16), dp(10), dp(16), dp(10));
+        metricsCard.setBackground(MirrlyUiKit.createTintedSurfaceDrawable(14, resourcesProvider));
+
+        AnimatedTextView stateVal = MirrlyUiKit.addDiagRow(metricsCard, activity, resourcesProvider, LocaleController.getString(R.string.MirrlyMasqueDiagRowState));
+        AnimatedTextView deviceVal = MirrlyUiKit.addDiagRow(metricsCard, activity, resourcesProvider, LocaleController.getString(R.string.MirrlyMasqueDiagRowDevice));
+        AnimatedTextView vipsVal = MirrlyUiKit.addDiagRow(metricsCard, activity, resourcesProvider, LocaleController.getString(R.string.MirrlyMasqueDiagRowVips));
+        AnimatedTextView portsVal = MirrlyUiKit.addDiagRow(metricsCard, activity, resourcesProvider, LocaleController.getString(R.string.MirrlyMasqueDiagRowPorts));
+        AnimatedTextView trafficVal = MirrlyUiKit.addDiagRow(metricsCard, activity, resourcesProvider, LocaleController.getString(R.string.MirrlyMasqueDiagRowTraffic));
+        root.addView(metricsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 16));
+
+        final BottomSheet[] sheetHolder = new BottomSheet[1];
+        final Runnable bindDiag = () -> {
+            MasqueNativeEngine.EngineStatus st = MasqueProxyController.getStatusSnapshot();
+            MasqueIdentityStore.StoredIdentitySummary id = MasqueIdentityStore.loadSummary(activity);
+
+            String stateStr = st.phase.toUpperCase(Locale.ROOT);
+            if (!TextUtils.isEmpty(st.transport)) {
+                stateStr += " • " + formatShortTransport(st.transport);
+            }
+            if (!TextUtils.isEmpty(st.endpointFamily)) {
+                stateStr += " (" + st.endpointFamily + ")";
+            }
+            stateVal.setText(stateStr, true);
+            deviceVal.setText(id != null ? id.getRedactedDeviceId() : LocaleController.getString(R.string.MirrlyMasqueDiagNotReady), true);
+            vipsVal.setText(id != null && !TextUtils.isEmpty(id.ipv4) ? id.ipv4 : "—", true);
+            String portsStr = (st.socksPort > 0 ? ":" + st.socksPort : "—") + " / " + (st.httpPort > 0 ? ":" + st.httpPort : "—");
+            portsVal.setText(portsStr, true);
+            trafficVal.setText(AndroidUtilities.formatFileSize(st.txBytes) + " / " + AndroidUtilities.formatFileSize(st.rxBytes), true);
+        };
+
+        final Runnable tickAction = new Runnable() {
+            @Override
+            public void run() {
+                if (sheetHolder[0] == null || !sheetHolder[0].isShowing()) {
+                    return;
                 }
-        );
-        setVisibleDialog(dlg);
-        dlg.show();
+                bindDiag.run();
+                AndroidUtilities.runOnUIThread(this, 750);
+            }
+        };
+
+        ButtonWithCounterView reconnectBtn = MirrlyUiKit.createFlickerButton(activity, resourcesProvider, true);
+        reconnectBtn.setText(LocaleController.getString(R.string.MirrlyMasqueRefreshAction), false);
+        reconnectBtn.setOnClickListener(v -> {
+            AndroidUtilities.vibrateCursor(reconnectBtn);
+            particles.flingParticles(125f);
+            if (!MasqueIdentityStore.hasIdentity(activity)) {
+                if (sheetHolder[0] != null) {
+                    sheetHolder[0].dismiss();
+                }
+                MirrlyMasqueSetupSheet.show(activity, this, false);
+                return;
+            }
+            MasqueProxyController.reconnectAsync(activity, bindDiag);
+            BulletinFactory.of(sheetHolder[0].getContainer(), resourcesProvider)
+                    .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyMasqueReconnectedToast))
+                    .show();
+        });
+        root.addView(reconnectBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 0, 0, 8));
+
+        ButtonWithCounterView copyBtn = new ButtonWithCounterView(activity, resourcesProvider).setRound().setNeutral();
+        copyBtn.setText(LocaleController.getString(R.string.MirrlyDiagCopyReport), false);
+        copyBtn.setOnClickListener(v -> MirrlyUiKit.copyTextWithBulletin(
+                this,
+                MasqueProxyController.buildSafeDiagnosticsReport(activity),
+                LocaleController.getString(R.string.MirrlyMasqueDiagReportCopied),
+                sheetHolder[0],
+                resourcesProvider
+        ));
+        root.addView(copyBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 0, 0, 0, 0));
+
+        BottomSheet sheet = MirrlyUiKit.createFrostedBottomSheet(activity, false, resourcesProvider, root);
+        sheetHolder[0] = sheet;
+
+        bindDiag.run();
+        sheet.setOnShowListener(d -> AndroidUtilities.runOnUIThread(tickAction, 750));
+        sheet.setOnDismissListener(d -> AndroidUtilities.cancelRunOnUIThread(tickAction));
+        showDialog(sheet);
     }
 
     private void showDataSavingDialog() {
@@ -746,6 +823,91 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         showDialog(dlg);
     }
 
+    private String formatStatusValue() {
+        MasqueNativeEngine.EngineStatus st = MasqueProxyController.getStatusSnapshot();
+        if (st.isReady()) {
+            return LocaleController.formatString(R.string.MirrlyMasqueDiagReady, st.socksPort);
+        }
+        if (MasqueIdentityStore.hasIdentity(getParentActivity())) {
+            return LocaleController.getString(R.string.MirrlyMasqueDiagRegistered);
+        }
+        return LocaleController.getString(R.string.MirrlyMasqueDiagNotReady);
+    }
+
+    private static String formatShortTransport(@Nullable String transport) {
+        if ("http2".equals(transport) || MirrlyConfig.MASQUE_TRANSPORT_HTTP2.equals(transport)) {
+            return "HTTP/2";
+        }
+        if ("http3".equals(transport) || MirrlyConfig.MASQUE_TRANSPORT_HTTP3.equals(transport)) {
+            return "HTTP/3";
+        }
+        return "Auto";
+    }
+
+    private static String formatTransportValue(String policy) {
+        if (MirrlyConfig.MASQUE_TRANSPORT_HTTP3.equals(policy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueTransportH3);
+        }
+        if (MirrlyConfig.MASQUE_TRANSPORT_HTTP2.equals(policy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueTransportH2);
+        }
+        return LocaleController.getString(R.string.MirrlyMasqueTransportAuto);
+    }
+
+    private static String formatCongestionValue(String cc) {
+        if (MirrlyConfig.MASQUE_CC_BBR.equals(cc)) {
+            return LocaleController.getString(R.string.MirrlyMasqueCcBbr);
+        }
+        if (MirrlyConfig.MASQUE_CC_CUBIC.equals(cc)) {
+            return LocaleController.getString(R.string.MirrlyMasqueCcCubic);
+        }
+        if (MirrlyConfig.MASQUE_CC_RENO.equals(cc)) {
+            return LocaleController.getString(R.string.MirrlyMasqueCcReno);
+        }
+        return LocaleController.getString(R.string.MirrlyMasqueCcBbr3);
+    }
+
+    private static String formatIpPolicyValue(String ipPolicy) {
+        if (MirrlyConfig.MASQUE_IP_PREFER_IPV4.equals(ipPolicy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueIpPreferV4);
+        }
+        if (MirrlyConfig.MASQUE_IP_PREFER_IPV6.equals(ipPolicy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueIpPreferV6);
+        }
+        if (MirrlyConfig.MASQUE_IP_IPV4_ONLY.equals(ipPolicy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueIpV4Only);
+        }
+        if (MirrlyConfig.MASQUE_IP_IPV6_ONLY.equals(ipPolicy)) {
+            return LocaleController.getString(R.string.MirrlyMasqueIpV6Only);
+        }
+        return LocaleController.getString(R.string.MirrlyMasqueIpAuto);
+    }
+
+    private String formatDataSavingValue() {
+        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+        int mode = preferences.getInt("VoipDataSaving", VoIPHelper.getDataSavingDefault());
+        switch (mode) {
+            case Instance.DATA_SAVING_ROAMING:
+                return LocaleController.getString(R.string.UseLessDataOnRoaming);
+            case Instance.DATA_SAVING_MOBILE:
+                return LocaleController.getString(R.string.UseLessDataOnMobile);
+            case Instance.DATA_SAVING_ALWAYS:
+                return LocaleController.getString(R.string.UseLessDataAlways);
+            case Instance.DATA_SAVING_NEVER:
+            default:
+                return LocaleController.getString(R.string.UseLessDataNever);
+        }
+    }
+
+    private void onAudioQualitySelected(int index) {
+        MirrlyConfig.setCallAudioQuality(index);
+        refreshHeroSubtitles(buildHeroSubtitles(), true);
+    }
+
+    private void onVideoQualitySelected(int index) {
+        MirrlyConfig.setCallVideoQuality(index);
+    }
+
     private void refreshListAndHero(boolean animated) {
         refreshHeroSubtitles(buildHeroSubtitles(), animated);
         if (listView != null && listView.adapter != null) {
@@ -753,366 +915,12 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         }
     }
 
-    private void syncVisibleNodeCells(boolean animated) {
-        refreshHeroSubtitles(buildHeroSubtitles(), animated);
-        if (listView == null) {
-            return;
-        }
-        String selectedId = VoipSubscriptionManager.getSelectedServerId();
-        VoipVlessServer running = VoipProxyController.getActiveRunningServer();
-        VoipVlessServer effectiveActive = running != null ? running : VoipSubscriptionManager.getActiveServer();
-        String activeId = effectiveActive != null ? effectiveActive.id : "";
-        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
-
-        for (int i = 0, count = listView.getChildCount(); i < count; i++) {
-            View child = listView.getChildAt(i);
-            if (child instanceof CallRelayNodeCell) {
-                CallRelayNodeCell cell = (CallRelayNodeCell) child;
-                if (cell.isAutoRow) {
-                    cell.bindSnapshot(NodeRowSnapshot.forAuto(TextUtils.isEmpty(selectedId), effectiveActive, anyBypass), animated);
-                } else if (!TextUtils.isEmpty(cell.boundServerId)) {
-                    VoipVlessServer server = VoipSubscriptionManager.getServerById(cell.boundServerId);
-                    if (server != null) {
-                        cell.bindSnapshot(NodeRowSnapshot.forServer(server, selectedId, activeId, anyBypass), animated);
-                    }
-                }
-            }
-        }
-        if (listView.adapter != null) {
-            listView.adapter.updateWithoutNotify();
-        }
-    }
-
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.mirrlyVoipNodesCheckDone) {
-            boolean poolChanged = args != null && args.length > 0 && "".equals(args[0]);
-            if (poolChanged) {
-                refreshListAndHero(true);
-            } else {
-                syncVisibleNodeCells(true);
-            }
-        } else if (id == NotificationCenter.proxySettingsChanged || id == NotificationCenter.mirrlyCallSettingsChanged) {
-            syncVisibleNodeCells(true);
-        } else if (id == NotificationCenter.didSetNewTheme && listView != null && listView.adapter != null) {
-            refreshHeroSubtitles(buildHeroSubtitles(), false);
-            listView.adapter.updateWithoutNotify();
-            for (int i = 0; i < listView.getChildCount(); i++) {
-                View child = listView.getChildAt(i);
-                if (child instanceof Theme.Colorable) {
-                    ((Theme.Colorable) child).updateColors();
-                }
-            }
-            listView.invalidate();
-        }
-    }
-
-    /**
-     * Immutable row model for CallRelayNodeCell (Auto row & per-cluster rows).
-     */
-    private static final class NodeRowSnapshot {
-        final boolean isAuto;
-        final String serverId;
-        final String title;
-        final boolean checking;
-        final long pingMs;
-        final boolean isActive;
-        final boolean isPinned;
-        final String activeClusterName;
-
-        private NodeRowSnapshot(
-                boolean isAuto,
-                String serverId,
-                String title,
-                boolean checking,
-                long pingMs,
-                boolean isActive,
-                boolean isPinned,
-                String activeClusterName
-        ) {
-            this.isAuto = isAuto;
-            this.serverId = serverId != null ? serverId : "";
-            this.title = title != null ? title : "";
-            this.checking = checking;
-            this.pingMs = pingMs;
-            this.isActive = isActive;
-            this.isPinned = isPinned;
-            this.activeClusterName = activeClusterName != null ? activeClusterName : "";
-        }
-
-        static NodeRowSnapshot forAuto(boolean autoSelected, @Nullable VoipVlessServer activeServer, boolean anyBypass) {
-            String activeName = activeServer != null ? activeServer.getDisplayName() : "";
-            return new NodeRowSnapshot(
-                    true,
-                    "",
-                    LocaleController.getString(R.string.MirrlyCallsAutoClusterTitle),
-                    false,
-                    activeServer != null ? activeServer.pingMs : -1,
-                    autoSelected && anyBypass,
-                    autoSelected && !anyBypass,
-                    activeName
-            );
-        }
-
-        static NodeRowSnapshot forServer(VoipVlessServer s, String selectedId, String activeId, boolean anyBypass) {
-            boolean pinned = !TextUtils.isEmpty(selectedId) && selectedId.equals(s.id);
-            boolean active = anyBypass && !TextUtils.isEmpty(activeId) && activeId.equals(s.id);
-            return new NodeRowSnapshot(
-                    false,
-                    s.id,
-                    s.getDisplayName(),
-                    s.checking,
-                    s.pingMs,
-                    active,
-                    pinned,
-                    ""
-            );
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            if (this == o) return true;
-            if (!(o instanceof NodeRowSnapshot)) return false;
-            NodeRowSnapshot that = (NodeRowSnapshot) o;
-            return isAuto == that.isAuto
-                    && checking == that.checking
-                    && pingMs == that.pingMs
-                    && isActive == that.isActive
-                    && isPinned == that.isPinned
-                    && Objects.equals(serverId, that.serverId)
-                    && Objects.equals(title, that.title)
-                    && Objects.equals(activeClusterName, that.activeClusterName);
-        }
-
-        @Override
-        public int hashCode() {
-            return Objects.hash(isAuto, serverId, title, checking, pingMs, isActive, isPinned, activeClusterName);
-        }
-    }
-
-    /**
-     * Datacenter-style Edge cluster row with AnimatedTextView latency odometer,
-     * active/pinned pill badge, RTL layout mirroring, and reactive theming.
-     */
-    public static class CallRelayNodeCell extends FrameLayout implements Theme.Colorable {
-
-        private final Theme.ResourcesProvider resourcesProvider;
-        private final LinearLayout titleRow;
-        private final TextView titleView;
-        private final TextView badgeView;
-        private final GradientDrawable badgeBg;
-        private final AnimatedTextView statusView;
-
-        boolean isAutoRow = false;
-        String boundServerId = "";
-        private int currentStatusColorKey = Theme.key_windowBackgroundWhiteGrayText2;
-        private int currentBadgeColorKey = Theme.key_windowBackgroundWhiteBlueText4;
-        private boolean needDivider;
-
-        public CallRelayNodeCell(Context context, @Nullable Theme.ResourcesProvider resourcesProvider) {
-            super(context);
-            this.resourcesProvider = resourcesProvider;
-            ScaleStateListAnimator.apply(this, 0.015f, 1.2f);
-
-            LinearLayout contentColumn = new LinearLayout(context);
-            contentColumn.setOrientation(LinearLayout.VERTICAL);
-            contentColumn.setGravity(Gravity.CENTER_VERTICAL);
-            addView(contentColumn, LayoutHelper.createFrame(
-                    LayoutHelper.MATCH_PARENT,
-                    LayoutHelper.MATCH_PARENT,
-                    Gravity.FILL,
-                    20, 0, 20, 0
-            ));
-
-            titleRow = new LinearLayout(context);
-            titleRow.setOrientation(LinearLayout.HORIZONTAL);
-            titleRow.setGravity(Gravity.CENTER_VERTICAL);
-            contentColumn.addView(titleRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 3));
-
-            titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-            titleView.setLines(1);
-            titleView.setMaxLines(1);
-            titleView.setSingleLine(true);
-            titleView.setEllipsize(TextUtils.TruncateAt.END);
-            titleView.setGravity((LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
-
-            badgeView = new TextView(context);
-            badgeView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11.5f);
-            badgeView.setTypeface(AndroidUtilities.bold());
-            badgeView.setSingleLine(true);
-            badgeView.setPadding(dp(7), dp(2), dp(7), dp(2));
-            badgeBg = new GradientDrawable();
-            badgeBg.setCornerRadius(dp(6));
-            badgeView.setBackground(badgeBg);
-            badgeView.setVisibility(View.GONE);
-
-            if (LocaleController.isRTL) {
-                titleRow.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-                titleRow.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
-            } else {
-                titleRow.addView(titleView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-                titleRow.addView(badgeView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-            }
-
-            statusView = new AnimatedTextView(context, false, true, false);
-            statusView.setAnimationProperties(0.35f, 0, 220, CubicBezierInterpolator.EASE_OUT_QUINT);
-            statusView.setTextSize(dp(13.5f));
-            statusView.setEllipsizeByGradient(true);
-            statusView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-            contentColumn.addView(statusView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 20));
-
-            updateColors();
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            super.onMeasure(
-                    MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(dp(64) + (needDivider ? 1 : 0), MeasureSpec.EXACTLY)
-            );
-        }
-
-        void bind(NodeRowSnapshot snapshot, boolean divider, boolean animated) {
-            needDivider = divider;
-            setWillNotDraw(!needDivider);
-            boolean sameRow = (isAutoRow == snapshot.isAuto) && Objects.equals(boundServerId, snapshot.serverId);
-            isAutoRow = snapshot.isAuto;
-            boundServerId = snapshot.serverId;
-            titleView.setText(snapshot.title);
-            bindSnapshot(snapshot, animated && sameRow);
-        }
-
-        void bindSnapshot(NodeRowSnapshot snapshot, boolean animated) {
-            if (snapshot.isActive) {
-                badgeView.setText(LocaleController.getString(R.string.MirrlyCallsBadgeActive));
-                currentBadgeColorKey = Theme.key_windowBackgroundWhiteGreenText;
-                badgeView.setVisibility(View.VISIBLE);
-            } else if (snapshot.isPinned) {
-                badgeView.setText(LocaleController.getString(
-                        snapshot.isAuto ? R.string.MirrlyCallsTagAuto : R.string.MirrlyCallsBadgePinned
-                ));
-                currentBadgeColorKey = Theme.key_windowBackgroundWhiteBlueText4;
-                badgeView.setVisibility(View.VISIBLE);
-            } else {
-                badgeView.setVisibility(View.GONE);
-            }
-
-            CharSequence statusText;
-            int colorKey;
-            if (snapshot.isAuto) {
-                if (!TextUtils.isEmpty(snapshot.activeClusterName)) {
-                    String label = snapshot.pingMs > 0
-                            ? snapshot.activeClusterName + " (" + LocaleController.formatString(R.string.MirrlyNetworkVoipPingFormat, (int) Math.min(9999, snapshot.pingMs)) + ")"
-                            : snapshot.activeClusterName;
-                    statusText = LocaleController.formatString(R.string.MirrlyCallsAutoClusterSubActive, label);
-                    colorKey = snapshot.isActive ? Theme.key_windowBackgroundWhiteBlueText4 : Theme.key_windowBackgroundWhiteGrayText2;
-                } else {
-                    statusText = LocaleController.getString(R.string.MirrlyCallsAutoClusterSubIdle);
-                    colorKey = Theme.key_windowBackgroundWhiteGrayText2;
-                }
-            } else if (snapshot.checking) {
-                statusText = LocaleController.getString(R.string.MirrlyCallsNodeChecking);
-                colorKey = Theme.key_windowBackgroundWhiteGrayText2;
-            } else if (snapshot.pingMs > 0) {
-                if (snapshot.pingMs >= MirrlyCallNodesController.HIGH_LATENCY_THRESHOLD_MS) {
-                    statusText = LocaleController.formatString(R.string.MirrlyCallsNodeHighPing, (int) snapshot.pingMs);
-                    colorKey = Theme.key_text_RedRegular;
-                } else {
-                    statusText = LocaleController.formatString(R.string.MirrlyCallsNodeAvailablePing, (int) snapshot.pingMs);
-                    colorKey = Theme.key_windowBackgroundWhiteGreenText;
-                }
-            } else if (snapshot.pingMs == -2) {
-                statusText = LocaleController.getString(R.string.MirrlyCallsNodeUnavailable);
-                colorKey = Theme.key_text_RedRegular;
-            } else {
-                statusText = LocaleController.getString(R.string.MirrlyCallsNodeUntested);
-                colorKey = Theme.key_windowBackgroundWhiteGrayText2;
-            }
-
-            currentStatusColorKey = colorKey;
-            statusView.setText(statusText, animated);
-            statusView.setTextColor(Theme.getColor(colorKey, resourcesProvider), animated);
-            applyBadgeColors();
-        }
-
-        private void applyBadgeColors() {
-            if (badgeView == null || badgeBg == null) {
-                return;
-            }
-            int accent = Theme.getColor(currentBadgeColorKey, resourcesProvider);
-            badgeView.setTextColor(accent);
-            badgeBg.setColor(ColorUtils.setAlphaComponent(accent, 28));
-        }
-
-        @Override
-        public void updateColors() {
-            if (titleView == null || statusView == null) {
-                return;
-            }
-            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            statusView.setTextColor(Theme.getColor(currentStatusColorKey, resourcesProvider));
-            applyBadgeColors();
-        }
-
-        @Override
-        public void addColorKeys(HashSet<Integer> colors) {
-            colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText4);
-            colors.add(Theme.key_windowBackgroundWhiteGrayText2);
-            colors.add(Theme.key_windowBackgroundWhiteGreenText);
-            colors.add(Theme.key_text_RedRegular);
-        }
-
-        @Override
-        protected void onDraw(@NonNull Canvas canvas) {
-            if (needDivider) {
-                Paint dividerPaint = resourcesProvider != null ? resourcesProvider.getPaint(Theme.key_paint_divider) : null;
-                if (dividerPaint == null) {
-                    dividerPaint = Theme.dividerPaint;
-                }
-                if (dividerPaint != null) {
-                    float startX = LocaleController.isRTL ? 0 : dp(20);
-                    float endX = getMeasuredWidth() - (LocaleController.isRTL ? dp(20) : 0);
-                    canvas.drawLine(startX, getMeasuredHeight() - 1, endX, getMeasuredHeight() - 1, dividerPaint);
-                }
-            }
-        }
-
-        public static class Factory extends UItem.UItemFactory<CallRelayNodeCell> {
-            static {
-                setup(new Factory());
-            }
-
-            @Override
-            public CallRelayNodeCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
-                return new CallRelayNodeCell(context, resourcesProvider);
-            }
-
-            @Override
-            public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
-                if (!(view instanceof CallRelayNodeCell) || !(item.object instanceof NodeRowSnapshot)) {
-                    return;
-                }
-                ((CallRelayNodeCell) view).bind((NodeRowSnapshot) item.object, divider, view.isAttachedToWindow());
-            }
-
-            @Override
-            public boolean equals(UItem a, UItem b) {
-                return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
-            }
-
-            @Override
-            public boolean contentsEquals(UItem a, UItem b) {
-                return equals(a, b) && Objects.equals(a.object, b.object);
-            }
-
-            public static UItem of(int id, NodeRowSnapshot snapshot) {
-                UItem item = UItem.ofFactory(Factory.class);
-                item.id = id;
-                item.object = snapshot;
-                return item;
-            }
+        if (id == NotificationCenter.mirrlyMasqueStateChanged
+                || id == NotificationCenter.proxySettingsChanged
+                || id == NotificationCenter.mirrlyCallSettingsChanged) {
+            refreshListAndHero(true);
         }
     }
 
@@ -1127,6 +935,7 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         public AudioQualitySlideCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
             slideView = new SlideChooseView(context, resourcesProvider);
+            MirrlyUiKit.attachDisallowInterceptTouch(slideView);
             slideView.setCallback(index -> {
                 MirrlyCallsSettingsActivity host = hostRef != null ? hostRef.get() : null;
                 if (host != null) {
@@ -1210,6 +1019,7 @@ public class MirrlyCallsSettingsActivity extends MirrlyBaseSettingsFragment impl
         public VideoQualitySlideCell(@NonNull Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
             slideView = new SlideChooseView(context, resourcesProvider);
+            MirrlyUiKit.attachDisallowInterceptTouch(slideView);
             slideView.setCallback(index -> {
                 MirrlyCallsSettingsActivity host = hostRef != null ? hostRef.get() : null;
                 if (host != null) {

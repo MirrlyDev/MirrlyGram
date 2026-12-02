@@ -31,7 +31,6 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.res.AssetFileDescriptor;
@@ -4728,62 +4727,6 @@ public class AndroidUtilities {
         return startInstallerIntent(installPlain, activity, ctx);
     }
 
-    private static void installViaPackageInstallerSession(File apkFile, Context ctx, AtomicBoolean cancelled) throws IOException {
-        if (apkFile == null || !apkFile.exists()) {
-            throw new FileNotFoundException("APK file missing");
-        }
-        PackageInstaller packageInstaller = ctx.getPackageManager().getPackageInstaller();
-        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        long sizeBytes = apkFile.length();
-        if (sizeBytes > 0) {
-            params.setSize(sizeBytes);
-        }
-        int sessionId = packageInstaller.createSession(params);
-        PackageInstaller.Session session = null;
-        boolean committed = false;
-        try {
-            session = packageInstaller.openSession(sessionId);
-            byte[] buffer = new byte[64 * 1024];
-            try (FileInputStream in = new FileInputStream(apkFile);
-                 OutputStream out = session.openWrite("base.apk", 0, sizeBytes > 0 ? sizeBytes : -1)) {
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    if (cancelled != null && cancelled.get()) {
-                        return;
-                    }
-                    out.write(buffer, 0, read);
-                }
-                session.fsync(out);
-            }
-            if (cancelled != null && cancelled.get()) {
-                return;
-            }
-            Intent statusIntent = new Intent(ctx, ApkInstallStatusReceiver.class);
-            statusIntent.setAction(ApkInstallStatusReceiver.ACTION_INSTALL_STATUS);
-            statusIntent.setPackage(ctx.getPackageName());
-            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags |= PendingIntent.FLAG_MUTABLE;
-            }
-            PendingIntent pendingIntent = PendingIntent.getBroadcast(ctx, sessionId, statusIntent, flags);
-            session.commit(pendingIntent.getIntentSender());
-            committed = true;
-        } finally {
-            if (session != null) {
-                if (!committed) {
-                    try {
-                        session.abandon();
-                    } catch (Throwable ignore) {
-                    }
-                }
-                try {
-                    session.close();
-                } catch (Throwable ignore) {
-                }
-            }
-        }
-    }
-
     private static void showApkInstallFailed() {
         runOnUIThread(() -> {
             try {
@@ -4862,21 +4805,16 @@ public class AndroidUtilities {
                                 return;
                             }
                             if (!launchExternalApkInstallerIntents(finalStagedUri, activity, ctx)) {
-                                Utilities.globalQueue.postRunnable(() -> {
-                                    try {
-                                        installViaPackageInstallerSession(finalInstallFile, ctx, cancelled);
-                                    } catch (Throwable t) {
-                                        FileLog.e(t);
-                                        showApkInstallFailed();
-                                    }
-                                });
+                                showApkInstallFailed();
                             }
+
                         });
                         return;
                     }
                 }
-                installViaPackageInstallerSession(installFile, ctx, cancelled);
+                showApkInstallFailed();
                 runOnUIThread(() -> {
+
                     if (progressDialog != null) {
                         try {
                             progressDialog.dismiss();

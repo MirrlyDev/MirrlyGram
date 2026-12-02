@@ -37524,13 +37524,25 @@ public class ChatActivity extends BaseFragment implements
         int messageId = startMessageObject.getId();
         long startDialogId = startMessageObject.getDialogId();
         if (messageId != 0) {
-            boolean started = false;
+            java.util.HashSet<String> seenKeys = new java.util.HashSet<>();
+            seenKeys.add(startDialogId + ":" + messageId);
             for (int a = messages.size() - 1; a >= 0; a--) {
                 MessageObject messageObject = messages.get(a);
+                if (messageObject == null) {
+                    continue;
+                }
                 if (messageObject.getDialogId() == mergeDialogId && startMessageObject.getDialogId() != mergeDialogId) {
                     continue;
                 }
-                if ((currentEncryptedChat == null && messageObject.getId() > messageId || currentEncryptedChat != null && messageObject.getId() < messageId) && (messageObject.isVoice() || messageObject.isRoundVideo()) && !messageObject.isVoiceOnce() && !messageObject.isRoundOnce() && (!playingUnreadMedia || messageObject.isContentUnread() && !messageObject.isOut())) {
+                int candidateId = messageObject.getId();
+                String key = candidateId != 0 ? (messageObject.getDialogId() + ":" + candidateId) : null;
+                if (key != null && seenKeys.contains(key)) {
+                    continue;
+                }
+                if ((currentEncryptedChat == null && candidateId > messageId || currentEncryptedChat != null && candidateId < messageId) && (messageObject.isVoice() || messageObject.isRoundVideo()) && !messageObject.isVoiceOnce() && !messageObject.isRoundOnce() && (!playingUnreadMedia || messageObject.isContentUnread() && !messageObject.isOut())) {
+                    if (key != null) {
+                        seenKeys.add(key);
+                    }
                     messageObjects.add(messageObject);
                 }
             }

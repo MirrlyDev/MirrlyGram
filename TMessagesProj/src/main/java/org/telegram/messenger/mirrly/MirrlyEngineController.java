@@ -38,6 +38,8 @@ public final class MirrlyEngineController {
     private static volatile boolean libraryLoaded = false;
     private static volatile boolean engineStarted = false;
     private static volatile boolean proxyProfilesSyncedOnce = false;
+    private static volatile int lastNotifiedNetMask = Integer.MIN_VALUE;
+    private static volatile int lastNotifiedScreenState = Integer.MIN_VALUE;
     private static final java.util.concurrent.CountDownLatch bootStartLatch = new java.util.concurrent.CountDownLatch(1);
     private static final AtomicBoolean bootThreadSpawned = new AtomicBoolean(false);
 
@@ -325,10 +327,10 @@ public final class MirrlyEngineController {
                 FileLog.d("MirrlyEngine MTProto listening on 127.0.0.1:" + targetMtprotoPort);
 
                 engineStarted = true;
+                lastNotifiedNetMask = Integer.MIN_VALUE;
+                lastNotifiedScreenState = Integer.MIN_VALUE;
                 notifyNetworkState();
-                if (!ApplicationLoader.isScreenOn) {
-                    notifyScreenSleep();
-                }
+                syncPowerState();
 
                 if (socksBusy || mtprotoBusy) {
                     final int sPort = targetSocksPort;
@@ -623,7 +625,9 @@ public final class MirrlyEngineController {
         editor.apply();
         SharedConfig.saveProxyList();
         ConnectionsManager.setProxySettings(true, target.settings);
-        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+        org.telegram.messenger.AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
     }
 
     public static boolean isLocalProxyActive() {
@@ -799,9 +803,9 @@ public final class MirrlyEngineController {
         }
     }
 
-    public static void notifyNetworkState() {
-        if (!libraryLoaded || ApplicationLoader.applicationContext == null) {
-            return;
+    private static int readNetworkTransportMask() {
+        if (ApplicationLoader.applicationContext == null) {
+            return 0;
         }
         try {
             ConnectivityManager cm = (ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -811,14 +815,16 @@ public final class MirrlyEngineController {
             if (cm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
                 android.net.Network activeNetwork = cm.getActiveNetwork();
                 android.net.NetworkCapabilities caps = activeNetwork != null ? cm.getNetworkCapabilities(activeNetwork) : null;
-                if (caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                boolean hasInternet = caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                boolean notSuspended = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P
+                        || (caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED));
+                if (hasInternet && notSuspended) {
                     connected = true;
                     isWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
                             || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET);
                     isCellular = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR);
                 }
-            }
-            if (!connected) {
+            } else {
                 NetworkInfo info = cm != null ? cm.getActiveNetworkInfo() : null;
                 if (info != null && info.isConnectedOrConnecting()) {
                     connected = true;
@@ -826,52 +832,80 @@ public final class MirrlyEngineController {
                     isCellular = info.getType() == ConnectivityManager.TYPE_MOBILE;
                 }
             }
-            if (!connected && ApplicationLoader.isNetworkOnlineRealtime()) {
-                connected = true;
-                isWifi = ApplicationLoader.isConnectedOrConnectingToWiFi();
-                isCellular = !isWifi;
-            }
-            nativeOnNetworkStateChanged(connected, isWifi, isCellular);
+            return connected ? (1 | (isWifi ? 2 : 0) | (isCellular ? 4 : 0)) : 0;
         } catch (Throwable t) {
             FileLog.e(t);
+            return 0;
         }
     }
 
-    public static void notifyScreenWake() {
-        if (!libraryLoaded) {
+    public static boolean isNetworkAvailableForProxy() {
+        return readNetworkTransportMask() != 0;
+    }
+
+    public static void notifyNetworkState() {
+        if (!libraryLoaded || ApplicationLoader.applicationContext == null) {
             return;
         }
-        try {
-            // SetScreenState(1, 0) already triggers wake notification and pool warmup on 0 -> 1 transition.
-            nativeOnScreenStateChanged(true, false);
-        } catch (Throwable t) {
-            FileLog.e(t);
-        }
-    }
-
-    public static void notifyScreenSleep(boolean powerSave) {
-        if (!libraryLoaded) {
+        int netMask = readNetworkTransportMask();
+        if (netMask == lastNotifiedNetMask) {
             return;
         }
+        lastNotifiedNetMask = netMask;
         try {
-            nativeOnScreenStateChanged(false, powerSave);
+            nativeOnNetworkStateChanged((netMask & 1) != 0, (netMask & 2) != 0, (netMask & 4) != 0);
         } catch (Throwable t) {
             FileLog.e(t);
         }
     }
 
-    public static void notifyScreenSleep() {
-        boolean powerSave = false;
+    private static boolean readEffectivePowerSaveMode() {
+        boolean sysPowerSave = false;
         try {
             if (ApplicationLoader.applicationContext != null) {
                 android.os.PowerManager pm = (android.os.PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
                 if (pm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-                    powerSave = pm.isPowerSaveMode();
+                    sysPowerSave = pm.isPowerSaveMode();
                 }
             }
         } catch (Throwable ignored) {
         }
-        notifyScreenSleep(powerSave);
+        return sysPowerSave || MirrlyPowerPolicy.isAutoEcoActive();
+    }
+
+    private static void notifyScreenState(boolean screenOn, boolean powerSave) {
+        if (!libraryLoaded) {
+            return;
+        }
+        int stateMask = (screenOn ? 1 : 0) | (powerSave ? 2 : 0);
+        if (stateMask == lastNotifiedScreenState) {
+            return;
+        }
+        lastNotifiedScreenState = stateMask;
+        try {
+            nativeOnScreenStateChanged(screenOn, powerSave);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static void syncPowerState() {
+        if (!libraryLoaded) {
+            return;
+        }
+        notifyScreenState(ApplicationLoader.isScreenOn, readEffectivePowerSaveMode());
+    }
+
+    public static void notifyScreenWake() {
+        notifyScreenState(true, readEffectivePowerSaveMode());
+    }
+
+    public static void notifyScreenSleep(boolean powerSave) {
+        notifyScreenState(false, powerSave || MirrlyPowerPolicy.isAutoEcoActive());
+    }
+
+    public static void notifyScreenSleep() {
+        notifyScreenState(false, readEffectivePowerSaveMode());
     }
 
     public static native String nativeStartSocks5(String ip, int port);

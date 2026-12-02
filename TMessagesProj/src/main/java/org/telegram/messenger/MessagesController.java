@@ -20953,7 +20953,7 @@ public class MessagesController extends BaseController implements NotificationCe
                             intent.putExtra("account", currentAccount);
                             intent.putExtra("notifications_disabled", notificationsDisabled);
                             if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
-                                org.telegram.messenger.mirrly.voip.VoipProxyController.prewarmAsync(ApplicationLoader.applicationContext);
+                                org.telegram.messenger.mirrly.masque.MasqueProxyController.prewarmForCallAsync(ApplicationLoader.applicationContext);
                             }
                             try {
                                 if (Build.VERSION.SDK_INT >= 33) {

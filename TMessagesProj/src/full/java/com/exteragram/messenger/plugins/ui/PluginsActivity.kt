@@ -411,6 +411,7 @@ class PluginsActivity : BasePreferencesActivity(), NotificationCenter.Notificati
 
         val onDone = Runnable {
             AndroidUtilities.runOnUIThread {
+                isSwitchingEngineState = false
                 if (fragmentView == null || parentActivity == null) {
                     return@runOnUIThread
                 }
@@ -425,7 +426,6 @@ class PluginsActivity : BasePreferencesActivity(), NotificationCenter.Notificati
                 )
                 updateCatalogButton(true)
                 listView.adapter.update(true)
-                isSwitchingEngineState = false
             }
         }
 

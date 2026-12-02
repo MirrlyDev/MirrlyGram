@@ -23,7 +23,6 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
-import org.telegram.messenger.mirrly.MirrlyMonetThemeHelper;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.BaseFragment;
@@ -182,9 +181,21 @@ public final class MirrlyQuickActionRouter {
             }
             case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE: {
                 int res = org.telegram.messenger.mirrly.MirrlyGhostController.toggleMasterGhost(account);
+                int iconRaw;
+                int textRes;
+                if (res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ALL_LOCKED) {
+                    iconRaw = R.raw.error;
+                    textRes = R.string.MirrlyGhostToastAllLocked;
+                } else if (res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED) {
+                    iconRaw = R.raw.done;
+                    textRes = R.string.MirrlyGhostToastEnabled;
+                } else {
+                    iconRaw = R.raw.info;
+                    textRes = R.string.MirrlyGhostToastDisabled;
+                }
                 BulletinFactory.of(host).createSimpleBulletin(
-                        res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.raw.done : R.raw.info,
-                        LocaleController.getString(res == org.telegram.messenger.mirrly.MirrlyGhostController.TOGGLE_RESULT_ENABLED ? R.string.MirrlyGhostToastEnabled : R.string.MirrlyGhostToastDisabled)
+                        iconRaw,
+                        LocaleController.getString(textRes)
                 ).show();
                 break;
             }
@@ -221,15 +232,6 @@ public final class MirrlyQuickActionRouter {
 
     private static void toggleThemeWithReveal(@NonNull BaseFragment host, @Nullable View anchorView) {
         if (DialogsActivity.switchingTheme) {
-            return;
-        }
-        final boolean isCurrentThemeDark = host.getResourceProvider() != null
-                ? host.getResourceProvider().isDark()
-                : Theme.isCurrentThemeDark();
-        final int monetMode = MirrlyConfig.getMonetMode();
-        if (monetMode != MirrlyConfig.MONET_MODE_OFF) {
-            final int nextMode = isCurrentThemeDark ? MirrlyConfig.MONET_MODE_LIGHT : MirrlyConfig.MONET_MODE_DARK;
-            MirrlyMonetThemeHelper.applyMonetMode(host.getContext(), nextMode, true, anchorView);
             return;
         }
 

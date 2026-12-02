@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Passive, zero-WakeLock real power analytics engine for MirrlyGram's own subsystems:
  * MirrlyEngine (Rust Tokio {@code mirrly-rt}), background push keep-alive ({@code NotificationsService}),
- * Glass/Liquid Glass/Monet rendering, local Vault/Deleted interceptors, Translator/STT workers,
+ * Glass/Liquid Glass rendering, local Vault/Deleted interceptors, Translator/STT workers,
  * and Mirrly Haptics/Chats/Interface features.
  * <p>
  * Combines real Android {@link BatteryManager}/{@link PowerManager} hardware counters,
@@ -87,7 +87,6 @@ public final class MirrlyPowerTelemetry {
     public static final int REC_PUSH_INTERVAL = 1;
     public static final int REC_LIQUID_EVERYWHERE = 2;
     public static final int REC_FLOWSEAL_PER_DC = 3;
-    public static final int REC_MONET_AMOLED = 4;
     public static final int REC_SYSTEM_UNRESTRICTED = 5;
 
     private static final String DB_NAME = "mirrly_power_stats.db";
@@ -266,6 +265,7 @@ public final class MirrlyPowerTelemetry {
                         handleBatteryBroadcast(appCtx, intent);
                     } else {
                         schedulePassiveSample(appCtx, true);
+                        MirrlyEngineController.syncPowerState();
                     }
                 }
             };
@@ -841,7 +841,7 @@ public final class MirrlyPowerTelemetry {
             pushUah += (dScreenOnMs / 3600.0) * (keepMa * 0.25);
         }
 
-        // --- MODULE 2: Glass, Liquid Glass & Monet ---
+        // --- MODULE 2: Glass & Liquid Glass ---
         double glassUah = (dGlassWorkNs / 3_600_000_000.0) * cpuCoreMa;
         final double gpuLoadFactor = org.telegram.utils.glass.GlassPowerController.getTelemetryGpuLoadFactor();
         if ((dGlassRebuilds > 0 || dGlassCaptures > 0) && MirrlyConfig.isGlassBlurEnabled()) {
@@ -903,14 +903,9 @@ public final class MirrlyPowerTelemetry {
             interfaceUah += (dScreenOnMs / 3600.0) * 0.08;
         }
 
-        // --- Positive Power Savings (OLED AMOLED, Vibration Mute, Hidden Stories) ---
+        // --- Positive Power Savings (Vibration Mute, Hidden Stories) ---
         double savedUah = 0.0;
-        double savedOledUah = 0.0;
         if (dScreenOnMs > 0 && currentAppForeground) {
-            if (MirrlyConfig.isMonetAmoled() && Theme.isCurrentThemeDark()) {
-                savedOledUah = (dScreenOnMs / 3600.0) * 14.0;
-                savedUah += savedOledUah;
-            }
             if (MirrlyConfig.isDisableAllVibrations()) {
                 savedUah += (dScreenOnMs / 3600.0) * 0.45;
             }
@@ -940,7 +935,7 @@ public final class MirrlyPowerTelemetry {
         long socks5UahLong = Math.max(0L, Math.min(modUahLong[MODULE_ENGINE], Math.round(socks5UahRaw * clampFactor)));
         long mtprotoUahLong = Math.max(0L, modUahLong[MODULE_ENGINE] - socks5UahLong);
         long savedUahLong = Math.max(0L, Math.round(savedUah));
-        long savedOledUahLong = Math.max(0L, Math.round(savedOledUah));
+        long savedOledUahLong = 0L;
 
         // Split Mirrly energy between screen-on and screen-off for the 24h clock profile
         long mirrlyTotalLong = 0L;
@@ -1878,7 +1873,6 @@ public final class MirrlyPowerTelemetry {
         long[] modUah = new long[MODULE_COUNT];
         long totalUah = 0L;
         long totalSavedUah = 0L;
-        long totalSavedOledUah = 0L;
         long totalDeviceDrainUah = 0L;
         long totalScreenOnMs = 0L;
         long totalScreenOffMs = 0L;
@@ -1909,7 +1903,6 @@ public final class MirrlyPowerTelemetry {
                 totalUah += r.modUah[i];
             }
             totalSavedUah += r.savedUah;
-            totalSavedOledUah += r.savedOledUah;
             totalDeviceDrainUah += r.deviceDrainUah;
             totalScreenOnMs += r.screenOnMs;
             totalScreenOffMs += r.screenOffMs;
@@ -2023,7 +2016,6 @@ public final class MirrlyPowerTelemetry {
                     totalHapticMs,
                     totalSoundOps,
                     totalSavedUah,
-                    totalSavedOledUah,
                     sys
             );
         }
@@ -2168,7 +2160,6 @@ public final class MirrlyPowerTelemetry {
             long hapticMs,
             long soundOps,
             long totalSavedUah,
-            long totalSavedOledUah,
             @NonNull SystemPowerSnapshot sys
     ) {
         ArrayList<SettingItem> settings = new ArrayList<>();
@@ -2305,7 +2296,6 @@ public final class MirrlyPowerTelemetry {
                 boolean liquidOn = MirrlyConfig.isGlassLiquidEnabled();
                 boolean everywhereOn = liquidOn && MirrlyConfig.isLiquidGlassEverywhere();
                 boolean dialogsHeader = MirrlyConfig.isDialogsGlassHeader();
-                boolean amoled = MirrlyConfig.isMonetAmoled() && Theme.isCurrentThemeDark();
                 active = blurOn || liquidOn || dialogsHeader;
                 telemetryLine = LocaleController.formatString(
                         R.string.MirrlyPowerModGlassTelemetry,
@@ -2347,20 +2337,6 @@ public final class MirrlyPowerTelemetry {
                         qualityLabel,
                         blurOn,
                         glassQuality == MirrlyConfig.GLASS_QUALITY_ECO
-                ));
-                String monetStatus;
-                if (amoled) {
-                    monetStatus = totalSavedOledUah >= 100L
-                            ? LocaleController.formatString(R.string.MirrlyPowerSavingOledValue, formatMah(totalSavedOledUah))
-                            : LocaleController.getString(R.string.MirrlyPowerSavingOledTag);
-                } else {
-                    monetStatus = LocaleController.getString(R.string.MirrlyPowerMonetNeutralTag);
-                }
-                settings.add(new SettingItem(
-                        LocaleController.getString(R.string.MirrlyPowerSettingMonetAmoled),
-                        monetStatus,
-                        amoled,
-                        amoled
                 ));
                 break;
             }
@@ -2809,15 +2785,6 @@ public final class MirrlyPowerTelemetry {
                     LocaleController.getString(R.string.MirrlyPowerRecFlowsealTitle),
                     LocaleController.getString(R.string.MirrlyPowerRecFlowsealDesc),
                     LocaleController.getString(R.string.MirrlyPowerRecDisableAction)
-            ));
-        }
-
-        if (Theme.isCurrentThemeDark() && !MirrlyConfig.isMonetAmoled() && MirrlyConfig.getMonetMode() != MirrlyConfig.MONET_MODE_OFF) {
-            list.add(new EcoRecommendation(
-                    REC_MONET_AMOLED,
-                    LocaleController.getString(R.string.MirrlyPowerRecAmoledTitle),
-                    LocaleController.getString(R.string.MirrlyPowerRecAmoledDesc),
-                    LocaleController.getString(R.string.MirrlyPowerRecEnableAction)
             ));
         }
 

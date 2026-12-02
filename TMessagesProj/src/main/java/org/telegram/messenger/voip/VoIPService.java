@@ -4300,14 +4300,15 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			return null;
 		}
 		if (!acquiredVoipProxy) {
-			if (org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(ApplicationLoader.applicationContext)) {
+			if (org.telegram.messenger.mirrly.masque.MasqueProxyController.acquireForCall(ApplicationLoader.applicationContext)) {
 				acquiredVoipProxy = true;
 			}
-		} else if (!org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
-			org.telegram.messenger.mirrly.voip.VoipProxyController.acquireForCall(ApplicationLoader.applicationContext);
+		} else if (!org.telegram.messenger.mirrly.masque.MasqueProxyController.isRunning()) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureRunningForExistingLease(ApplicationLoader.applicationContext);
 		}
-		if (org.telegram.messenger.mirrly.voip.VoipProxyController.isRunning()) {
-			return new Instance.Proxy("127.0.0.1", org.telegram.messenger.mirrly.voip.VoipProxyController.getPort(), "", "");
+		int port = org.telegram.messenger.mirrly.masque.MasqueProxyController.getSocksPort();
+		if (org.telegram.messenger.mirrly.masque.MasqueProxyController.isRunning() && port > 0) {
+			return new Instance.Proxy("127.0.0.1", port, "", "");
 		}
 		return null;
 	}
@@ -4316,7 +4317,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	public void onDestroy() {
 		if (acquiredVoipProxy) {
 			acquiredVoipProxy = false;
-			org.telegram.messenger.mirrly.voip.VoipProxyController.releaseForCall();
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.releaseForCall();
 		}
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STOPPING ===============");
@@ -4833,6 +4834,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	@Override
 	public void onCreate() {
 		super.onCreate();
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.prewarmForCallAsync(this);
+		}
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STARTING ===============");
 		}

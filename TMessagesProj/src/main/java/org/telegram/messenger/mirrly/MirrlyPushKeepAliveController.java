@@ -120,7 +120,11 @@ public final class MirrlyPushKeepAliveController {
         try {
             ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkCapabilities effectiveCaps = caps != null ? caps : (cm != null ? cm.getNetworkCapabilities(network) : null);
-            boolean hasInternet = effectiveCaps != null && effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            boolean notSuspended = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+                    || (effectiveCaps != null && effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED));
+            boolean hasInternet = effectiveCaps != null
+                    && effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && notSuspended;
             boolean wifi = effectiveCaps != null && (effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                     || effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
             boolean cell = effectiveCaps != null && effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
@@ -301,6 +305,13 @@ public final class MirrlyPushKeepAliveController {
         scheduleKeepAliveAlarm(appCtx, true);
 
         boolean isManualOrHandover = "manual_probe".equals(reason) || "network_handover".equals(reason);
+
+        // Battery saver: avoid acquiring WakeLocks or booting/probing sockets while offline.
+        if (!"manual_probe".equals(reason) && !MirrlyEngineController.isNetworkAvailableForProxy()) {
+            MirrlyEngineController.notifyNetworkState();
+            finishPendingResultSafe(pendingResult);
+            return;
+        }
 
         // Battery saver: zero background wakeups when the user already has MirrlyGram open on screen
         if (!isManualOrHandover && !ApplicationLoader.mainInterfacePaused) {
