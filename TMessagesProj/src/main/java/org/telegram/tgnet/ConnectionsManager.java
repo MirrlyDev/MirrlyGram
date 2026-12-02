@@ -34,6 +34,7 @@ import org.telegram.messenger.BaseController;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.CaptchaController;
 import org.telegram.messenger.EmuDetector;
+import org.telegram.messenger.FeedReports;
 import org.telegram.messenger.FileLoadOperation;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
@@ -439,7 +440,8 @@ public class ConnectionsManager extends BaseController {
             return;
         }
         final TLObject reqObject = modifiedRequest;
-        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldInterceptTypingRequest(currentAccount, reqObject)) {
+        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldInterceptTypingRequest(currentAccount, reqObject)
+                || org.telegram.messenger.mirrly.MirrlyGhostController.shouldInterceptDraftRequest(currentAccount, reqObject)) {
             if (onComplete != null || onCompleteTimestamp != null) {
                 final TLRPC.TL_boolTrue fakeOk = new TLRPC.TL_boolTrue();
                 Utilities.stageQueue.postRunnable(() -> {
@@ -953,6 +955,7 @@ public class ConnectionsManager extends BaseController {
     public static void onConnectionStateChanged(final int state, final int currentAccount) {
         AndroidUtilities.runOnUIThread(() -> {
             getInstance(currentAccount).connectionState = state;
+            FeedReports.connectionChanged(currentAccount, state); // reads in flight at a drop (O7)
             AccountInstance.getInstance(currentAccount).getNotificationCenter().postNotificationName(NotificationCenter.didUpdateConnectionState);
         });
     }
@@ -1109,6 +1112,7 @@ public class ConnectionsManager extends BaseController {
     }
 
     public static void setProxySettings(boolean enabled, ProxySettings settings) {
+        org.telegram.messenger.mirrly.MirrlyEngineController.onProxySettingsApplied(enabled, settings);
         org.telegram.messenger.mirrly.MirrlyDatacenterController.invalidateCache();
         String address = "";
         int port = 0;

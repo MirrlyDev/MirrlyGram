@@ -78,6 +78,11 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
     private static final int ID_SILENT_SEND_MODE = 55;
     private static final int ID_AUTO_SCHEDULE = 56;
     private static final int ID_AUTO_SCHEDULE_SHADOW = 57;
+    private static final int ID_EXTRA_HEADER = 80;
+    private static final int ID_KEEP_LOCAL_UNREAD = 81;
+    private static final int ID_DONT_SEND_UPLOAD = 82;
+    private static final int ID_DONT_SAVE_DRAFTS = 83;
+    private static final int ID_EXTRA_SHADOW = 84;
 
     private static final int ID_STORIES_HEADER = 60;
     private static final int ID_STORY_WARNING = 61;
@@ -255,6 +260,13 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
         }
         items.add(UItem.asShadow(ID_CORE_FOOTER, buildCoreFooterText(profile)));
 
+        // Extended Stealth Behavior (AyuGram parity)
+        items.add(UItem.asHeader(ID_EXTRA_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionExtra)));
+        items.add(UItem.asCheck(ID_KEEP_LOCAL_UNREAD, LocaleController.getString(R.string.MirrlyGhostKeepLocalUnread)).setChecked(profile.keepLocalUnread));
+        items.add(UItem.asCheck(ID_DONT_SEND_UPLOAD, LocaleController.getString(R.string.MirrlyGhostDontSendUpload)).setChecked(profile.dontSendUpload));
+        items.add(UItem.asCheck(ID_DONT_SAVE_DRAFTS, LocaleController.getString(R.string.MirrlyGhostDontSaveDrafts)).setChecked(profile.dontSaveDrafts));
+        items.add(UItem.asShadow(ID_EXTRA_SHADOW, LocaleController.getString(R.string.MirrlyGhostExtraHint)));
+
         // Module 5: Sending Behavior
         items.add(UItem.asHeader(ID_SENDING_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionSending)));
         items.add(UItem.asCheck(ID_READ_ON_SEND, LocaleController.getString(R.string.MirrlyGhostReadOnSend)).setChecked(profile.readOnSend));
@@ -358,6 +370,18 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
             handleAutoScheduleToggle(view);
             return;
         }
+        if (item.id == ID_KEEP_LOCAL_UNREAD) {
+            handleKeepLocalUnreadToggle(view);
+            return;
+        }
+        if (item.id == ID_DONT_SEND_UPLOAD) {
+            handleDontSendUploadToggle(view);
+            return;
+        }
+        if (item.id == ID_DONT_SAVE_DRAFTS) {
+            handleDontSaveDraftsToggle(view);
+            return;
+        }
         if (item.id == ID_STORY_WARNING) {
             handleStoryWarningToggle(view);
             return;
@@ -440,6 +464,42 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
             AndroidUtilities.vibrateCursor(anchorView);
         }
         MirrlyGhostConfig.setScheduleMessagesForScope(getEditingScopeKey(), getNotifyAccountIndex(), next);
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    private void handleKeepLocalUnreadToggle(@Nullable View anchorView) {
+        MirrlyGhostConfig.GhostProfile current = getEditingProfile();
+        boolean next = !current.keepLocalUnread;
+        if (anchorView != null) {
+            AndroidUtilities.vibrateCursor(anchorView);
+        }
+        MirrlyGhostConfig.setKeepLocalUnreadForScope(getEditingScopeKey(), getNotifyAccountIndex(), next);
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    private void handleDontSendUploadToggle(@Nullable View anchorView) {
+        MirrlyGhostConfig.GhostProfile current = getEditingProfile();
+        boolean next = !current.dontSendUpload;
+        if (anchorView != null) {
+            AndroidUtilities.vibrateCursor(anchorView);
+        }
+        MirrlyGhostConfig.setDontSendUploadForScope(getEditingScopeKey(), getNotifyAccountIndex(), next);
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    private void handleDontSaveDraftsToggle(@Nullable View anchorView) {
+        MirrlyGhostConfig.GhostProfile current = getEditingProfile();
+        boolean next = !current.dontSaveDrafts;
+        if (anchorView != null) {
+            AndroidUtilities.vibrateCursor(anchorView);
+        }
+        MirrlyGhostConfig.setDontSaveDraftsForScope(getEditingScopeKey(), getNotifyAccountIndex(), next);
         if (listView != null && listView.adapter != null) {
             listView.adapter.update(true);
         }

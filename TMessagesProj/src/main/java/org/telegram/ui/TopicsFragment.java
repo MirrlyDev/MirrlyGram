@@ -801,6 +801,43 @@ public class TopicsFragment extends BaseFragment implements NotificationCenter.N
                         break;
                     case read_id:
                         list = new ArrayList<>(selectedTopics);
+                        if (org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockReadHistory(currentAccount, -chatId)) {
+                            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                            builder.setTitle(LocaleController.getString(R.string.MirrlyGhostReadChooseTitle));
+                            builder.setMessage(LocaleController.getString(R.string.MirrlyGhostReadChooseSubtitle));
+                            builder.setPositiveButton(LocaleController.getString(R.string.MirrlyGhostReadLocally), (d, w) -> {
+                                org.telegram.messenger.mirrly.MirrlyGhostController.grantLocalReadPermit(currentAccount, -chatId);
+                                for (int i = 0; i < list.size(); ++i) {
+                                    TLRPC.TL_forumTopic t = topicsController.findTopic(chatId, list.get(i));
+                                    if (t != null) {
+                                        getMessagesController().markMentionsAsRead(-chatId, t.id);
+                                        getMessagesController().markDialogAsRead(-chatId, t.top_message, 0, t.topMessage != null ? t.topMessage.date : 0, false, t.id, 0, true, 0);
+                                        getMessagesStorage().updateRepliesMaxReadId(chatId, t.id, t.top_message, 0, true);
+                                    }
+                                }
+                                clearSelectedTopics();
+                                BulletinFactory.of(TopicsFragment.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadLocallyDone)).show();
+                            });
+                            builder.setNeutralButton(LocaleController.getString(R.string.MirrlyGhostReadOnServer), (d, w) -> {
+                                org.telegram.messenger.mirrly.MirrlyGhostController.grantLocalReadPermit(currentAccount, -chatId);
+                                org.telegram.messenger.mirrly.MirrlyGhostController.grantDialogReadPermit(currentAccount, -chatId, 0, true);
+                                org.telegram.messenger.mirrly.MirrlyGhostController.runWithReadPermit(() -> {
+                                    for (int i = 0; i < list.size(); ++i) {
+                                        TLRPC.TL_forumTopic t = topicsController.findTopic(chatId, list.get(i));
+                                        if (t != null) {
+                                            getMessagesController().markMentionsAsRead(-chatId, t.id);
+                                            getMessagesController().markDialogAsRead(-chatId, t.top_message, 0, t.topMessage != null ? t.topMessage.date : 0, false, t.id, 0, true, 0);
+                                            getMessagesStorage().updateRepliesMaxReadId(chatId, t.id, t.top_message, 0, true);
+                                        }
+                                    }
+                                });
+                                clearSelectedTopics();
+                                BulletinFactory.of(TopicsFragment.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadOnServerDone)).show();
+                            });
+                            builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+                            showDialog(builder.create());
+                            break;
+                        }
                         for (int i = 0; i < list.size(); ++i) {
                             topic = topicsController.findTopic(chatId, list.get(i));
                             if (topic != null) {
@@ -2700,9 +2737,12 @@ public class TopicsFragment extends BaseFragment implements NotificationCenter.N
 
     private static HashSet<Long> settingsPreloaded = new HashSet<>();
 
+    private boolean retainedReadDialog;
+
     @Override
     public boolean onFragmentCreate() {
         getMessagesController().loadFullChat(chatId, 0, true);
+        retainedReadDialog = getMessagesController().retainReadDialog(-chatId);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.storiesUpdated);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.chatWasBoostedByUser);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.chatInfoDidLoad);
@@ -2754,6 +2794,10 @@ public class TopicsFragment extends BaseFragment implements NotificationCenter.N
             getMessagesController().startShortPoll(chatLocal, classGuid, true);
         }
         super.onFragmentDestroy();
+        if (retainedReadDialog) {
+            retainedReadDialog = false;
+            getMessagesController().releaseReadDialog(-chatId);
+        }
 
         if (parentDialogsActivity != null && parentDialogsActivity.rightSlidingDialogContainer != null) {
             parentDialogsActivity.getActionBar().setSearchAvatarImageView(null);

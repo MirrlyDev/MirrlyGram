@@ -1102,6 +1102,18 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 ).show();
                 break;
             }
+            case MirrlyPowerTelemetry.REC_DUAL_TRANSPORT: {
+                MirrlyConfig.setDualTransportEnabled(false);
+                BulletinFactory.of(this).createUndoBulletin(
+                        LocaleController.getString(R.string.MirrlyPowerRecAppliedDual),
+                        () -> {
+                            MirrlyConfig.setDualTransportEnabled(true);
+                            reloadReportAsync(true);
+                        },
+                        null
+                ).show();
+                break;
+            }
             case MirrlyPowerTelemetry.REC_SYSTEM_UNRESTRICTED:
                 openBatteryOptimizationSettings();
                 break;

@@ -73,6 +73,8 @@ public final class MirrlyConfig {
     public static volatile boolean hideBlockedDialogs = true;
     public static volatile boolean hideBlockedRepliesForwards = true;
     public static volatile boolean tlsEnabled = false;
+    public static volatile boolean dualTransportEnabled = false;
+    public static volatile boolean preferMtprotoTransport = false;
     public static volatile boolean voipProxyEnabled = true;
     public static volatile boolean miniAppsProxyEnabled = true;
 
@@ -173,7 +175,6 @@ public final class MirrlyConfig {
     public static volatile int powerPushMobileIntervalMinutes = POWER_PUSH_MOBILE_3_MIN;
     public static volatile int pushServiceMode = PUSH_MODE_FOREGROUND;
     public static volatile boolean keepDeletedInNotifications = true;
-    public static volatile boolean quietNotificationsWhenScreenOn = false;
     public static volatile boolean notifActionReply = true;
     public static volatile boolean notifActionMarkRead = true;
     public static volatile boolean notifActionMute1h = true;
@@ -267,6 +268,8 @@ public final class MirrlyConfig {
         hideBlockedDialogs = prefs.getBoolean("hide_blocked_dialogs", true);
         hideBlockedRepliesForwards = prefs.getBoolean("hide_blocked_replies_forwards", true);
         tlsEnabled = prefs.getBoolean("tls_enabled", false);
+        dualTransportEnabled = prefs.getBoolean("dual_transport_enabled", false);
+        preferMtprotoTransport = prefs.getBoolean("prefer_mtproto_transport", false);
         voipProxyEnabled = prefs.getBoolean("voip_proxy_enabled", true);
         miniAppsProxyEnabled = prefs.getBoolean("mini_apps_proxy_enabled", true);
         masqueTransportPolicy = normalizeMasqueTransportPolicy(prefs.getString("masque_transport_policy", MASQUE_TRANSPORT_AUTO));
@@ -320,7 +323,9 @@ public final class MirrlyConfig {
         );
         pushServiceMode = normalizePushServiceMode(prefs.getInt("push_service_mode", PUSH_MODE_FOREGROUND));
         keepDeletedInNotifications = prefs.getBoolean("notif_keep_deleted", true);
-        quietNotificationsWhenScreenOn = prefs.getBoolean("notif_quiet_screen_on", false);
+        if (prefs.contains("notif_quiet_screen_on")) {
+            prefs.edit().remove("notif_quiet_screen_on").apply();
+        }
         notifActionReply = prefs.getBoolean("notif_action_reply", true);
         notifActionMarkRead = prefs.getBoolean("notif_action_mark_read", true);
         notifActionMute1h = prefs.getBoolean("notif_action_mute_1h", true);
@@ -1276,6 +1281,42 @@ public final class MirrlyConfig {
             getPrefs().edit().putBoolean("tls_enabled", value).apply();
         }
         MirrlyEngineController.applyTlsEnabled(value);
+    }
+
+    public static boolean isDualTransportEnabled() {
+        load();
+        return dualTransportEnabled;
+    }
+
+    public static void setDualTransportEnabled(boolean value) {
+        load();
+        if (dualTransportEnabled == value) {
+            return;
+        }
+        dualTransportEnabled = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("dual_transport_enabled", value).apply();
+        }
+        MirrlyEngineController.applyDualTransportEnabled(value);
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static boolean isPreferMtprotoTransport() {
+        load();
+        return preferMtprotoTransport;
+    }
+
+    public static void setPreferMtprotoTransport(boolean value) {
+        load();
+        if (preferMtprotoTransport == value) {
+            return;
+        }
+        preferMtprotoTransport = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("prefer_mtproto_transport", value).apply();
+        }
     }
 
     public static boolean isVoipProxyEnabled() {
@@ -2246,23 +2287,6 @@ public final class MirrlyConfig {
         keepDeletedInNotifications = value;
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("notif_keep_deleted", value).apply();
-        }
-        postNotificationSettingsChangedOnly();
-    }
-
-    public static boolean isQuietNotificationsWhenScreenOn() {
-        load();
-        return quietNotificationsWhenScreenOn;
-    }
-
-    public static void setQuietNotificationsWhenScreenOn(boolean value) {
-        load();
-        if (quietNotificationsWhenScreenOn == value) {
-            return;
-        }
-        quietNotificationsWhenScreenOn = value;
-        if (ApplicationLoader.applicationContext != null) {
-            getPrefs().edit().putBoolean("notif_quiet_screen_on", value).apply();
         }
         postNotificationSettingsChangedOnly();
     }

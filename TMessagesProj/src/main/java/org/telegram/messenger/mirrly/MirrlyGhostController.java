@@ -6,10 +6,13 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.MessagesStorage;
+import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SendMessagesHelper;
 import org.telegram.messenger.UserConfig;
@@ -18,7 +21,9 @@ import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
+import org.telegram.tgnet.Vector;
 import org.telegram.tgnet.tl.TL_account;
+import org.telegram.tgnet.tl.TL_phone;
 import org.telegram.tgnet.tl.TL_stories;
 
 import java.io.File;
@@ -27,6 +32,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Central runtime coordinator for MirrlyGram Ghost Mode.
@@ -194,14 +200,27 @@ public final class MirrlyGhostController {
                 || request instanceof TLRPC.TL_messages_sendReaction
                 || request instanceof TLRPC.TL_messages_sendPaidReaction
                 || request instanceof TLRPC.TL_messages_sendVote
+                || request instanceof TLRPC.TL_messages_getBotCallbackAnswer
+                || request instanceof TLRPC.TL_messages_toggleTodoCompleted
+                || request instanceof TLRPC.TL_messages_sendScreenshotNotification
+                || request instanceof TLRPC.TL_messages_transcribeAudio
+                || request instanceof TLRPC.TL_messages_deleteMessages
+                || request instanceof TLRPC.TL_messages_deleteHistory
+                || request instanceof TLRPC.TL_messages_updatePinnedMessage
                 || request instanceof TLRPC.TL_messages_sendQuickReplyMessages
                 || request instanceof TLRPC.TL_messages_sendEncrypted
                 || request instanceof TLRPC.TL_messages_sendEncryptedFile
                 || request instanceof TLRPC.TL_messages_sendEncryptedMultiMedia
+                || request instanceof TLRPC.TL_messages_sendEncryptedService
                 || request instanceof TLRPC.TL_messages_readHistory
                 || request instanceof TLRPC.TL_channels_readHistory
                 || request instanceof TLRPC.TL_messages_readDiscussion
+                || request instanceof TLRPC.TL_messages_readMentions
+                || request instanceof TLRPC.TL_messages_readReactions
+                || request instanceof TLRPC.TL_messages_readPollVotes
                 || request instanceof TLRPC.TL_messages_readEncryptedHistory
+                || request instanceof org.telegram.tgnet.tl.TL_phone.requestCall
+                || request instanceof org.telegram.tgnet.tl.TL_phone.acceptCall
                 || request instanceof TL_stories.TL_stories_readStories
                 || request instanceof TL_stories.TL_stories_sendReaction;
     }
@@ -345,6 +364,10 @@ public final class MirrlyGhostController {
      * Module 7 layers per-dialog TypingExclusion overrides directly inside this method.
      */
     public static boolean shouldBlockTyping(int account, long dialogId) {
+        return shouldBlockTyping(account, dialogId, -1);
+    }
+
+    public static boolean shouldBlockTyping(int account, long dialogId, int action) {
         if (!UserConfig.isValidAccount(account)) {
             return false;
         }
@@ -355,7 +378,24 @@ public final class MirrlyGhostController {
         if (ex == MirrlyGhostConfig.EXCLUSION_NEVER) {
             return true;
         }
-        return MirrlyGhostConfig.isDontSendTyping(account) || MirrlyGhostConfig.isDontSendOnline(account);
+        if (MirrlyGhostConfig.isDontSendTyping(account) || MirrlyGhostConfig.isDontSendOnline(account)) {
+            return true;
+        }
+        return isUploadOrRecordAction(action) && MirrlyGhostConfig.isDontSendUpload(account);
+    }
+
+    public static boolean isUploadOrRecordAction(int action) {
+        return action == 1 || action == 3 || action == 4 || action == 5 || action == 7 || action == 8 || action == 9;
+    }
+
+    public static boolean isUploadOrRecordSendMessageAction(@Nullable TLRPC.SendMessageAction action) {
+        return action instanceof TLRPC.TL_sendMessageUploadDocumentAction
+                || action instanceof TLRPC.TL_sendMessageUploadPhotoAction
+                || action instanceof TLRPC.TL_sendMessageUploadVideoAction
+                || action instanceof TLRPC.TL_sendMessageUploadRoundAction
+                || action instanceof TLRPC.TL_sendMessageUploadAudioAction
+                || action instanceof TLRPC.TL_sendMessageRecordAudioAction
+                || action instanceof TLRPC.TL_sendMessageRecordRoundAction;
     }
 
     /**
@@ -379,14 +419,34 @@ public final class MirrlyGhostController {
                 return false;
             }
             long dialogId = resolveDialogId(account, typing.peer);
-            return shouldBlockTyping(account, dialogId);
+            int mappedAction = isUploadOrRecordSendMessageAction(typing.action) ? 3 : 0;
+            return shouldBlockTyping(account, dialogId, mappedAction);
         }
         if (request instanceof TLRPC.TL_messages_setEncryptedTyping) {
             TLRPC.TL_messages_setEncryptedTyping encTyping = (TLRPC.TL_messages_setEncryptedTyping) request;
             long dialogId = encTyping.peer != null
                     ? DialogObject.makeEncryptedDialogId(encTyping.peer.chat_id)
                     : 0L;
-            return shouldBlockTyping(account, dialogId);
+            return shouldBlockTyping(account, dialogId, 0);
+        }
+        return false;
+    }
+
+    public static boolean shouldBlockSaveDraft(int account, long dialogId) {
+        if (!UserConfig.isValidAccount(account)) {
+            return false;
+        }
+        if (!MirrlyGhostConfig.isDontSaveDrafts(account)) {
+            return false;
+        }
+        return shouldBlockTyping(account, dialogId, 0);
+    }
+
+    public static boolean shouldInterceptDraftRequest(int account, @Nullable TLObject request) {
+        if (request instanceof TLRPC.TL_messages_saveDraft) {
+            TLRPC.TL_messages_saveDraft draft = (TLRPC.TL_messages_saveDraft) request;
+            long dialogId = resolveDialogId(account, draft.peer);
+            return shouldBlockSaveDraft(account, dialogId);
         }
         return false;
     }
@@ -560,6 +620,7 @@ public final class MirrlyGhostController {
                 || request instanceof TLRPC.TL_channels_readMessageContents
                 || request instanceof TLRPC.TL_messages_readMentions
                 || request instanceof TLRPC.TL_messages_readReactions
+                || request instanceof TLRPC.TL_messages_readPollVotes
                 || request instanceof TL_stories.TL_stories_readStories
                 || request instanceof TL_stories.TL_stories_incrementStoryViews;
     }
@@ -596,6 +657,8 @@ public final class MirrlyGhostController {
             dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readMentions) request).peer);
         } else if (request instanceof TLRPC.TL_messages_readReactions) {
             dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readReactions) request).peer);
+        } else if (request instanceof TLRPC.TL_messages_readPollVotes) {
+            dialogId = resolveDialogId(account, ((TLRPC.TL_messages_readPollVotes) request).peer);
         }
         return shouldBlockReadHistory(account, dialogId);
     }
@@ -685,23 +748,38 @@ public final class MirrlyGhostController {
         final int account;
         final long dialogId;
         final int maxId;
+        final boolean allowMultiple;
         final long grantedAtElapsedMs;
 
-        DialogReadPermit(int account, long dialogId, int maxId, long grantedAtElapsedMs) {
+        DialogReadPermit(int account, long dialogId, int maxId, boolean allowMultiple, long grantedAtElapsedMs) {
             this.account = account;
             this.dialogId = dialogId;
             this.maxId = maxId;
+            this.allowMultiple = allowMultiple;
             this.grantedAtElapsedMs = grantedAtElapsedMs;
         }
     }
 
     private static final ArrayList<DialogReadPermit> DIALOG_READ_PERMITS = new ArrayList<>();
+    private static final ArrayList<DialogReadPermit> DIALOG_LOCAL_READ_PERMITS = new ArrayList<>();
 
     public static void grantDialogReadPermit(int account, long dialogId, int maxId) {
+        grantDialogReadPermit(account, dialogId, maxId, false);
+    }
+
+    public static void grantDialogReadPermit(int account, long dialogId, int maxId, boolean allowMultiple) {
         long now = SystemClock.elapsedRealtime();
         synchronized (PERMIT_LOCK) {
-            pruneExpiredDialogPermitsLocked(now);
-            DIALOG_READ_PERMITS.add(new DialogReadPermit(account, dialogId, maxId, now));
+            pruneExpiredDialogPermitsLocked(DIALOG_READ_PERMITS, now);
+            DIALOG_READ_PERMITS.add(new DialogReadPermit(account, dialogId, maxId, allowMultiple, now));
+        }
+    }
+
+    public static void grantLocalReadPermit(int account, long dialogId) {
+        long now = SystemClock.elapsedRealtime();
+        synchronized (PERMIT_LOCK) {
+            pruneExpiredDialogPermitsLocked(DIALOG_LOCAL_READ_PERMITS, now);
+            DIALOG_LOCAL_READ_PERMITS.add(new DialogReadPermit(account, dialogId, 0, true, now));
         }
     }
 
@@ -719,7 +797,9 @@ public final class MirrlyGhostController {
                     continue;
                 }
                 if (permit.account == account && permit.dialogId == dialogId && (permit.maxId <= 0 || maxId <= permit.maxId)) {
-                    it.remove();
+                    if (!permit.allowMultiple) {
+                        it.remove();
+                    }
                     return true;
                 }
             }
@@ -727,8 +807,59 @@ public final class MirrlyGhostController {
         return false;
     }
 
-    private static void pruneExpiredDialogPermitsLocked(long now) {
-        Iterator<DialogReadPermit> it = DIALOG_READ_PERMITS.iterator();
+    public static boolean shouldKeepLocalUnread(int account, long dialogId) {
+        if (isThreadReadPermitActive()) {
+            return false;
+        }
+        if (!UserConfig.isValidAccount(account)) {
+            return false;
+        }
+        if (!MirrlyGhostConfig.isKeepLocalUnread(account) || !shouldBlockReadHistory(account, dialogId)) {
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (PERMIT_LOCK) {
+            Iterator<DialogReadPermit> it = DIALOG_LOCAL_READ_PERMITS.iterator();
+            while (it.hasNext()) {
+                DialogReadPermit permit = it.next();
+                if ((now - permit.grantedAtElapsedMs) > PERMIT_TTL_MS) {
+                    it.remove();
+                    continue;
+                }
+                if (permit.account == account && permit.dialogId == dialogId) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static boolean hasServerUnreadMessages(int account, long dialogId) {
+        if (!UserConfig.isValidAccount(account) || dialogId == 0) {
+            return false;
+        }
+        MessagesController mc = MessagesController.getInstance(account);
+        TLRPC.Dialog dialog = mc.dialogs_dict.get(dialogId);
+        if (dialog == null) {
+            return false;
+        }
+        if (dialog.unread_count > 0 || dialog.unread_mark) {
+            return true;
+        }
+        if (dialog.top_message > 0 && dialog.read_inbox_max_id < dialog.top_message) {
+            ArrayList<org.telegram.messenger.MessageObject> msgs = mc.dialogMessage.get(dialogId);
+            if (msgs != null && !msgs.isEmpty()) {
+                org.telegram.messenger.MessageObject last = msgs.get(0);
+                if (last != null && !last.isOut() && last.getId() > dialog.read_inbox_max_id) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void pruneExpiredDialogPermitsLocked(ArrayList<DialogReadPermit> list, long now) {
+        Iterator<DialogReadPermit> it = list.iterator();
         while (it.hasNext()) {
             DialogReadPermit permit = it.next();
             if ((now - permit.grantedAtElapsedMs) > PERMIT_TTL_MS) {
@@ -745,47 +876,129 @@ public final class MirrlyGhostController {
         if (!UserConfig.isValidAccount(account) || maxId <= 0) {
             return;
         }
-        grantDialogReadPermit(account, dialogId, maxId);
+        grantLocalReadPermit(account, dialogId);
+        grantDialogReadPermit(account, dialogId, maxId, threadId != 0);
         MessagesController mc = MessagesController.getInstance(account);
         int readDate = date > 0 ? date : (int) (System.currentTimeMillis() / 1000);
         mc.markDialogAsRead(dialogId, maxId, maxId, readDate, false, threadId, 0, true, 0);
     }
 
     public static void sendServerRead(int account, long dialogId) {
-        if (!UserConfig.isValidAccount(account)) {
+        if (!UserConfig.isValidAccount(account) || dialogId == 0) {
             return;
         }
         MessagesController mc = MessagesController.getInstance(account);
         TLRPC.Dialog dialog = mc.dialogs_dict.get(dialogId);
-        int topMessage = dialog != null ? dialog.top_message : Integer.MAX_VALUE;
-        int maxDate = dialog != null ? dialog.last_message_date : (int) (System.currentTimeMillis() / 1000);
-        grantDialogReadPermit(account, dialogId, topMessage);
+        if (dialog != null && (dialog.top_message > 0 || (DialogObject.isEncryptedDialog(dialogId) && dialog.last_message_date > 0))) {
+            executeServerRead(account, dialogId, dialog.top_message, dialog.last_message_date);
+            return;
+        }
+        MessagesStorage.getInstance(account).getStorageQueue().postRunnable(() -> {
+            int[] resolved = new int[2];
+            MessagesStorage.getInstance(account).getLatestDialogMessageIdAndDateSync(dialogId, resolved);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (resolved[0] != 0 || resolved[1] > 0) {
+                    executeServerRead(account, dialogId, resolved[0], resolved[1]);
+                } else {
+                    sendFallbackServerReadZero(account, dialogId);
+                }
+            });
+        });
+    }
+
+    private static void executeServerRead(int account, long dialogId, int topMessage, int maxDate) {
+        MessagesController mc = MessagesController.getInstance(account);
+        int resolvedDate = maxDate > 0 ? maxDate : (int) (System.currentTimeMillis() / 1000);
+        grantLocalReadPermit(account, dialogId);
+        grantDialogReadPermit(account, dialogId, topMessage > 0 ? topMessage : 0, true);
         runWithReadPermit(() -> {
             mc.markMentionsAsRead(dialogId, 0);
             mc.markReactionsAsRead(dialogId, 0);
+            mc.markPollVotesAsRead(dialogId, 0);
             if (mc.isForum(dialogId) || mc.isMonoForumWithManageRights(dialogId)) {
                 mc.markAllTopicsAsRead(dialogId);
             }
-            mc.markDialogAsRead(dialogId, topMessage, topMessage, maxDate, false, 0, 0, true, 0);
+            if (topMessage != 0 || (DialogObject.isEncryptedDialog(dialogId) && resolvedDate > 0)) {
+                mc.markDialogAsRead(dialogId, topMessage, topMessage, resolvedDate, false, 0, 0, true, 0);
+            } else {
+                sendFallbackServerReadZero(account, dialogId);
+            }
+        });
+    }
+
+    private static void sendFallbackServerReadZero(int account, long dialogId) {
+        MessagesController mc = MessagesController.getInstance(account);
+        runWithReadPermit(() -> {
+            mc.markMentionsAsRead(dialogId, 0);
+            mc.markReactionsAsRead(dialogId, 0);
+            mc.markPollVotesAsRead(dialogId, 0);
+            if (!DialogObject.isEncryptedDialog(dialogId)) {
+                TLRPC.InputPeer inputPeer = mc.getInputPeer(dialogId);
+                TLObject req;
+                if (inputPeer instanceof TLRPC.TL_inputPeerChannel) {
+                    TLRPC.TL_channels_readHistory chReq = new TLRPC.TL_channels_readHistory();
+                    chReq.channel = mc.getInputChannel(-dialogId);
+                    chReq.max_id = 0;
+                    req = chReq;
+                } else {
+                    TLRPC.TL_messages_readHistory msgReq = new TLRPC.TL_messages_readHistory();
+                    msgReq.peer = inputPeer;
+                    msgReq.max_id = 0;
+                    req = msgReq;
+                }
+                permitReadRequest(req);
+                ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> {
+                    if (error == null && response instanceof TLRPC.TL_messages_affectedMessages) {
+                        TLRPC.TL_messages_affectedMessages res = (TLRPC.TL_messages_affectedMessages) response;
+                        mc.processNewDifferenceParams(-1, res.pts, -1, res.pts_count);
+                    }
+                });
+            }
         });
     }
 
     public static void markDialogAsReadLocally(int account, long dialogId) {
-        if (!UserConfig.isValidAccount(account)) {
+        if (!UserConfig.isValidAccount(account) || dialogId == 0) {
             return;
         }
+        grantLocalReadPermit(account, dialogId);
         MessagesController mc = MessagesController.getInstance(account);
         TLRPC.Dialog dialog = mc.dialogs_dict.get(dialogId);
         int topMessage = dialog != null ? dialog.top_message : Integer.MAX_VALUE;
         int maxDate = dialog != null ? dialog.last_message_date : (int) (System.currentTimeMillis() / 1000);
         mc.markMentionsAsRead(dialogId, 0);
         mc.markReactionsAsRead(dialogId, 0);
+        mc.markPollVotesAsRead(dialogId, 0);
         if (mc.isForum(dialogId) || mc.isMonoForumWithManageRights(dialogId)) {
             mc.markAllTopicsAsRead(dialogId);
         }
         // Without grantDialogReadPermit, completeReadTask skips sending to server,
         // while markDialogAsRead clears badge and updates local SQLite and notifications.
         mc.markDialogAsRead(dialogId, topMessage, topMessage, maxDate, false, 0, 0, true, 0);
+    }
+
+    public static void markDialogIdsAsReadOnServer(int account, @Nullable List<Long> dialogIds) {
+        if (!UserConfig.isValidAccount(account) || dialogIds == null || dialogIds.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < dialogIds.size(); i++) {
+            Long did = dialogIds.get(i);
+            if (did != null && did != 0L) {
+                sendServerRead(account, did);
+            }
+        }
+    }
+
+    public static void markDialogIdsAsReadLocally(int account, @Nullable List<Long> dialogIds) {
+        if (!UserConfig.isValidAccount(account) || dialogIds == null || dialogIds.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < dialogIds.size(); i++) {
+            Long did = dialogIds.get(i);
+            if (did != null && did != 0L) {
+                markDialogAsReadLocally(account, did);
+            }
+        }
     }
 
     public static void markDialogsAsReadOnServer(int account, @Nullable List<TLRPC.Dialog> dialogs) {
@@ -871,7 +1084,7 @@ public final class MirrlyGhostController {
         if (!UserConfig.isValidAccount(account) || dialogId == 0) {
             return;
         }
-        if (MirrlyGhostConfig.isReadOnSend(account) && MirrlyGhostConfig.isDontReadMessages(account)) {
+        if (MirrlyGhostConfig.isReadOnSend(account) && shouldBlockReadHistory(account, dialogId)) {
             sendServerRead(account, dialogId);
         }
     }
@@ -880,7 +1093,7 @@ public final class MirrlyGhostController {
         if (!UserConfig.isValidAccount(account) || dialogId == 0) {
             return;
         }
-        if (MirrlyGhostConfig.isReadOnReaction(account) && MirrlyGhostConfig.isDontReadMessages(account)) {
+        if (MirrlyGhostConfig.isReadOnReaction(account) && shouldBlockReadHistory(account, dialogId)) {
             sendServerRead(account, dialogId);
         }
     }
@@ -889,7 +1102,7 @@ public final class MirrlyGhostController {
         if (!UserConfig.isValidAccount(account) || dialogId == 0) {
             return;
         }
-        if (MirrlyGhostConfig.isReadOnPoll(account) && MirrlyGhostConfig.isDontReadMessages(account)) {
+        if (MirrlyGhostConfig.isReadOnPoll(account) && shouldBlockReadHistory(account, dialogId)) {
             sendServerRead(account, dialogId);
         }
     }
@@ -911,42 +1124,77 @@ public final class MirrlyGhostController {
                         size = new File(params.path).length();
                     } catch (Throwable ignore) {}
                 }
-                if (size > 0) {
-                    int uploadEstimatedSec = (int) (size / (300 * 1024));
-                    delay = Math.max(15, Math.min(180, 15 + uploadEstimatedSec));
-                } else {
-                    delay = 15;
-                }
+                delay = computeMediaDelaySeconds(size);
             }
         }
-        lastAutoScheduledDialogId = dialogId;
-        lastAutoScheduledTime = SystemClock.elapsedRealtime();
-        lastAutoScheduledDelaySec = delay;
+        recordAutoScheduledSend(dialogId, delay);
         return now + delay;
     }
 
     public static int calculateAutoScheduleDateForMedia(int account, long dialogId, @Nullable ArrayList<SendMessagesHelper.SendingMediaInfo> media) {
         int now = ConnectionsManager.getInstance(account).getCurrentTime();
-        int delay = 15;
+        long totalSize = 0;
         if (media != null && !media.isEmpty()) {
-            long totalSize = 0;
             for (int i = 0; i < media.size(); i++) {
                 SendMessagesHelper.SendingMediaInfo info = media.get(i);
-                if (info != null && info.path != null) {
+                if (info == null) {
+                    continue;
+                }
+                if (info.videoEditedInfo != null && info.videoEditedInfo.estimatedSize > 0) {
+                    totalSize += info.videoEditedInfo.estimatedSize;
+                } else if (info.path != null) {
                     try {
                         totalSize += new File(info.path).length();
                     } catch (Throwable ignore) {}
                 }
             }
-            if (totalSize > 0) {
-                int uploadEstimatedSec = (int) (totalSize / (300 * 1024));
-                delay = Math.max(15, Math.min(180, 15 + uploadEstimatedSec));
+        }
+        int delay = computeMediaDelaySeconds(totalSize);
+        recordAutoScheduledSend(dialogId, delay);
+        return now + delay;
+    }
+
+    public static int calculateAutoScheduleDateForFiles(int account, long dialogId, @Nullable ArrayList<String> paths, @Nullable ArrayList<org.telegram.messenger.MessageObject> audioMessages) {
+        int now = ConnectionsManager.getInstance(account).getCurrentTime();
+        long totalSize = 0;
+        if (paths != null) {
+            for (int i = 0; i < paths.size(); i++) {
+                String p = paths.get(i);
+                if (p != null) {
+                    try {
+                        totalSize += new File(p).length();
+                    } catch (Throwable ignore) {}
+                }
             }
         }
+        if (audioMessages != null) {
+            for (int i = 0; i < audioMessages.size(); i++) {
+                org.telegram.messenger.MessageObject mo = audioMessages.get(i);
+                if (mo != null && mo.messageOwner != null && mo.messageOwner.attachPath != null) {
+                    try {
+                        totalSize += new File(mo.messageOwner.attachPath).length();
+                    } catch (Throwable ignore) {}
+                }
+            }
+        }
+        int delay = computeMediaDelaySeconds(totalSize);
+        recordAutoScheduledSend(dialogId, delay);
+        return now + delay;
+    }
+
+    private static int computeMediaDelaySeconds(long totalBytes) {
+        if (totalBytes <= 0) {
+            return 12;
+        }
+        double mb = totalBytes / (1024.0 * 1024.0);
+        int ayuEstimate = (int) Math.ceil(mb * 4.5);
+        return Math.max(8, Math.min(180, Math.max(12, ayuEstimate)));
+    }
+
+    public static void recordAutoScheduledSend(long dialogId, int delaySeconds) {
         lastAutoScheduledDialogId = dialogId;
         lastAutoScheduledTime = SystemClock.elapsedRealtime();
-        lastAutoScheduledDelaySec = delay;
-        return now + delay;
+        lastAutoScheduledDelaySec = Math.max(6, delaySeconds);
     }
 
     public static boolean isRecentAutoScheduledSend(long dialogId) {
@@ -956,5 +1204,113 @@ public final class MirrlyGhostController {
 
     public static int getLastAutoScheduledDelaySec() {
         return Math.max(12, lastAutoScheduledDelaySec);
+    }
+
+    /**
+     * Queries live online status for target user across all active logged-in accounts
+     * (preferring another account if exact status is visible there) without forcing
+     * the current account online. Calls callback on the main thread.
+     */
+    public interface PeekOnlineCallback {
+        void onResult(boolean exactFound, int sourceAccount, @Nullable TLRPC.User updatedUser, @Nullable String formattedStatus);
+    }
+
+    public static void peekUserOnlineAcrossAccounts(int primaryAccount, long userId, @NonNull PeekOnlineCallback callback) {
+        if (!UserConfig.isValidAccount(primaryAccount) || userId <= 0) {
+            AndroidUtilities.runOnUIThread(() -> callback.onResult(false, primaryAccount, null, null));
+            return;
+        }
+        List<Integer> accounts = getActiveAccounts();
+        if (accounts.isEmpty()) {
+            AndroidUtilities.runOnUIThread(() -> callback.onResult(false, primaryAccount, null, null));
+            return;
+        }
+        // Order: secondary accounts first (if any), then primary account, so we see if another session has exact visibility.
+        ArrayList<Integer> ordered = new ArrayList<>(accounts.size());
+        for (int acc : accounts) {
+            if (acc != primaryAccount) {
+                ordered.add(acc);
+            }
+        }
+        ordered.add(primaryAccount);
+
+        final AtomicInteger remaining = new AtomicInteger(ordered.size());
+        final TLRPC.User[] bestUser = new TLRPC.User[1];
+        final int[] bestAccount = new int[] { primaryAccount };
+        final boolean[] bestIsExact = new boolean[1];
+
+        for (int acc : ordered) {
+            TLRPC.InputUser inputUser = MessagesController.getInstance(acc).getInputUser(userId);
+            if (inputUser == null || inputUser instanceof TLRPC.TL_inputUserEmpty) {
+                TLRPC.User localUser = MessagesController.getInstance(acc).getUser(userId);
+                if (localUser != null) {
+                    inputUser = MessagesController.getInstance(acc).getInputUser(localUser);
+                }
+            }
+            if (inputUser == null || inputUser instanceof TLRPC.TL_inputUserEmpty) {
+                if (remaining.decrementAndGet() == 0) {
+                    dispatchPeekResult(primaryAccount, bestIsExact[0], bestAccount[0], bestUser[0], callback);
+                }
+                continue;
+            }
+            TLRPC.TL_users_getUsers req = new TLRPC.TL_users_getUsers();
+            req.id.add(inputUser);
+            ConnectionsManager.getInstance(acc).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                if (error == null && response instanceof Vector) {
+                    Vector<?> vec = (Vector<?>) response;
+                    for (int i = 0; i < vec.objects.size(); i++) {
+                        Object obj = vec.objects.get(i);
+                        if (obj instanceof TLRPC.User) {
+                            TLRPC.User u = (TLRPC.User) obj;
+                            boolean exact = hasExactOnlineStatus(u.status);
+                            synchronized (bestUser) {
+                                if (exact && !bestIsExact[0]) {
+                                    bestIsExact[0] = true;
+                                    bestUser[0] = u;
+                                    bestAccount[0] = acc;
+                                } else if (bestUser[0] == null && acc == primaryAccount) {
+                                    bestUser[0] = u;
+                                    bestAccount[0] = acc;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (remaining.decrementAndGet() == 0) {
+                    dispatchPeekResult(primaryAccount, bestIsExact[0], bestAccount[0], bestUser[0], callback);
+                }
+            }));
+        }
+    }
+
+    public static boolean hasExactOnlineStatus(@Nullable TLRPC.UserStatus status) {
+        return status instanceof TLRPC.TL_userStatusOnline
+                || (status instanceof TLRPC.TL_userStatusOffline && status.expires > 10000);
+    }
+
+    private static void dispatchPeekResult(
+            int primaryAccount,
+            boolean exactFound,
+            int sourceAccount,
+            @Nullable TLRPC.User user,
+            @NonNull PeekOnlineCallback callback
+    ) {
+        if (user == null) {
+            callback.onResult(false, sourceAccount, null, null);
+            return;
+        }
+        if (exactFound) {
+            TLRPC.User existing = MessagesController.getInstance(primaryAccount).getUser(user.id);
+            if (existing != null) {
+                existing.status = user.status;
+                ArrayList<TLRPC.User> list = new ArrayList<>(1);
+                list.add(existing);
+                MessagesController.getInstance(primaryAccount).putUsers(list, false);
+                MessagesStorage.getInstance(primaryAccount).updateUsers(list, true, true, true);
+                NotificationCenter.getInstance(primaryAccount).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_STATUS);
+            }
+        }
+        String formatted = LocaleController.formatUserStatus(sourceAccount, user, null, null);
+        callback.onResult(exactFound, sourceAccount, user, formatted);
     }
 }

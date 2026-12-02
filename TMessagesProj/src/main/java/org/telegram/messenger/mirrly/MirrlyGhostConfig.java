@@ -63,7 +63,8 @@ public final class MirrlyGhostConfig {
                 false, false, false, false, false,
                 false, false, false, false, false,
                 false, false, false, SILENT_SEND_NEVER, false,
-                true
+                true,
+                false, false, true
         );
 
         public final boolean dontReadMessages;
@@ -88,6 +89,11 @@ public final class MirrlyGhostConfig {
         // Module 6: Stories Invisible Viewing & Pre-Open Warning
         public final boolean storyOpenWarning;
 
+        // Extended AyuGram parity: Local unread preservation, upload hiding, cloud draft blocking
+        public final boolean keepLocalUnread;
+        public final boolean dontSendUpload;
+        public final boolean dontSaveDrafts;
+
         public GhostProfile(
                 boolean dontReadMessages,
                 boolean dontReadStories,
@@ -103,7 +109,7 @@ public final class MirrlyGhostConfig {
             this(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    false, false, false, SILENT_SEND_NEVER, false, true
+                    false, false, false, SILENT_SEND_NEVER, false, true, false, false, true
             );
         }
 
@@ -127,7 +133,7 @@ public final class MirrlyGhostConfig {
             this(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, true
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, true, false, false, true
             );
         }
 
@@ -149,6 +155,35 @@ public final class MirrlyGhostConfig {
                 boolean scheduleMessages,
                 boolean storyOpenWarning
         ) {
+            this(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    false, false, true
+            );
+        }
+
+        public GhostProfile(
+                boolean dontReadMessages,
+                boolean dontReadStories,
+                boolean dontSendOnline,
+                boolean dontSendTyping,
+                boolean sendOfflineAfterOnline,
+                boolean dontReadMessagesLocked,
+                boolean dontReadStoriesLocked,
+                boolean dontSendOnlineLocked,
+                boolean dontSendTypingLocked,
+                boolean sendOfflineAfterOnlineLocked,
+                boolean readOnSend,
+                boolean readOnReaction,
+                boolean readOnPoll,
+                int silentSendMode,
+                boolean scheduleMessages,
+                boolean storyOpenWarning,
+                boolean keepLocalUnread,
+                boolean dontSendUpload,
+                boolean dontSaveDrafts
+        ) {
             this.dontReadMessages = dontReadMessages;
             this.dontReadStories = dontReadStories;
             this.dontSendOnline = dontSendOnline;
@@ -165,6 +200,9 @@ public final class MirrlyGhostConfig {
             this.silentSendMode = silentSendMode;
             this.scheduleMessages = scheduleMessages;
             this.storyOpenWarning = storyOpenWarning;
+            this.keepLocalUnread = keepLocalUnread;
+            this.dontSendUpload = dontSendUpload;
+            this.dontSaveDrafts = dontSaveDrafts;
         }
 
         public boolean isOptionEnabled(int option) {
@@ -249,7 +287,17 @@ public final class MirrlyGhostConfig {
         }
 
         public boolean isDefault() {
-            return getActiveCoreCount() == 0 && getLockedCount() == 0;
+            return getActiveCoreCount() == 0
+                    && getLockedCount() == 0
+                    && !readOnSend
+                    && !readOnReaction
+                    && !readOnPoll
+                    && silentSendMode == SILENT_SEND_NEVER
+                    && !scheduleMessages
+                    && storyOpenWarning
+                    && !keepLocalUnread
+                    && !dontSendUpload
+                    && dontSaveDrafts;
         }
 
         public GhostProfile withOption(int option, boolean enabled) {
@@ -269,7 +317,10 @@ public final class MirrlyGhostConfig {
                     readOnPoll,
                     silentSendMode,
                     scheduleMessages,
-                    storyOpenWarning
+                    storyOpenWarning,
+                    keepLocalUnread,
+                    dontSendUpload,
+                    dontSaveDrafts
             );
         }
 
@@ -290,7 +341,10 @@ public final class MirrlyGhostConfig {
                     readOnPoll,
                     silentSendMode,
                     scheduleMessages,
-                    storyOpenWarning
+                    storyOpenWarning,
+                    keepLocalUnread,
+                    dontSendUpload,
+                    dontSaveDrafts
             );
         }
 
@@ -311,7 +365,10 @@ public final class MirrlyGhostConfig {
                     readOnPoll,
                     silentSendMode,
                     scheduleMessages,
-                    storyOpenWarning
+                    storyOpenWarning,
+                    keepLocalUnread,
+                    dontSendUpload,
+                    dontSaveDrafts
             );
         }
 
@@ -319,7 +376,8 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    value, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning
+                    value, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
             );
         }
 
@@ -327,7 +385,8 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, value, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning
+                    readOnSend, value, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
             );
         }
 
@@ -335,7 +394,8 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, readOnReaction, value, silentSendMode, scheduleMessages, storyOpenWarning
+                    readOnSend, readOnReaction, value, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
             );
         }
 
@@ -343,7 +403,8 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, readOnReaction, readOnPoll, mode, scheduleMessages, storyOpenWarning
+                    readOnSend, readOnReaction, readOnPoll, mode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
             );
         }
 
@@ -351,7 +412,8 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, readOnReaction, readOnPoll, silentSendMode, value, storyOpenWarning
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, value, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
             );
         }
 
@@ -359,7 +421,35 @@ public final class MirrlyGhostConfig {
             return new GhostProfile(
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
-                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, value
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, value,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+            );
+        }
+
+        public GhostProfile withKeepLocalUnread(boolean value) {
+            return new GhostProfile(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    value, dontSendUpload, dontSaveDrafts
+            );
+        }
+
+        public GhostProfile withDontSendUpload(boolean value) {
+            return new GhostProfile(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, value, dontSaveDrafts
+            );
+        }
+
+        public GhostProfile withDontSaveDrafts(boolean value) {
+            return new GhostProfile(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, value
             );
         }
 
@@ -383,7 +473,10 @@ public final class MirrlyGhostConfig {
                     && readOnPoll == that.readOnPoll
                     && silentSendMode == that.silentSendMode
                     && scheduleMessages == that.scheduleMessages
-                    && storyOpenWarning == that.storyOpenWarning;
+                    && storyOpenWarning == that.storyOpenWarning
+                    && keepLocalUnread == that.keepLocalUnread
+                    && dontSendUpload == that.dontSendUpload
+                    && dontSaveDrafts == that.dontSaveDrafts;
         }
 
         @Override
@@ -404,7 +497,10 @@ public final class MirrlyGhostConfig {
                     readOnPoll,
                     silentSendMode,
                     scheduleMessages,
-                    storyOpenWarning
+                    storyOpenWarning,
+                    keepLocalUnread,
+                    dontSendUpload,
+                    dontSaveDrafts
             );
         }
     }
@@ -660,7 +756,10 @@ public final class MirrlyGhostConfig {
                 prefs.getBoolean(p + "read_on_poll", false),
                 prefs.getInt(p + "silent_send_mode", SILENT_SEND_NEVER),
                 prefs.getBoolean(p + "schedule_messages", false),
-                prefs.getBoolean(p + "story_open_warning", true)
+                prefs.getBoolean(p + "story_open_warning", true),
+                prefs.getBoolean(p + "keep_local_unread", false),
+                prefs.getBoolean(p + "dont_send_upload", false),
+                prefs.getBoolean(p + "dont_save_drafts", true)
         );
     }
 
@@ -686,7 +785,10 @@ public final class MirrlyGhostConfig {
                 .putBoolean(p + "read_on_poll", profile.readOnPoll)
                 .putInt(p + "silent_send_mode", profile.silentSendMode)
                 .putBoolean(p + "schedule_messages", profile.scheduleMessages)
-                .putBoolean(p + "story_open_warning", profile.storyOpenWarning);
+                .putBoolean(p + "story_open_warning", profile.storyOpenWarning)
+                .putBoolean(p + "keep_local_unread", profile.keepLocalUnread)
+                .putBoolean(p + "dont_send_upload", profile.dontSendUpload)
+                .putBoolean(p + "dont_save_drafts", profile.dontSaveDrafts);
         if (!SCOPE_GLOBAL.equals(scope)) {
             editor.putBoolean(KEY_SEEDED_PREFIX + scope, true);
         }
@@ -791,11 +893,23 @@ public final class MirrlyGhostConfig {
         return getProfile(account).storyOpenWarning;
     }
 
+    public static boolean isKeepLocalUnread(int account) {
+        return getProfile(account).keepLocalUnread;
+    }
+
+    public static boolean isDontSendUpload(int account) {
+        return getProfile(account).dontSendUpload;
+    }
+
+    public static boolean isDontSaveDrafts(int account) {
+        return getProfile(account).dontSaveDrafts;
+    }
+
     public static boolean shouldAutoSchedule(int account, long dialogId) {
         if (!isScheduleMessages(account)) {
             return false;
         }
-        if (getProfile(account).getActiveCoreCount() <= 0) {
+        if (!isDontSendOnline(account)) {
             return false;
         }
         if (org.telegram.messenger.DialogObject.isEncryptedDialog(dialogId)) {
@@ -858,6 +972,30 @@ public final class MirrlyGhostConfig {
 
     public static boolean setStoryOpenWarningForScope(@NonNull String scope, int notifyAccount, boolean value) {
         return updateScopeProfile(scope, notifyAccount, p -> p.withStoryOpenWarning(value));
+    }
+
+    public static boolean setKeepLocalUnread(int account, boolean value) {
+        return setKeepLocalUnreadForScope(resolveEffectiveScopeKey(account), account, value);
+    }
+
+    public static boolean setKeepLocalUnreadForScope(@NonNull String scope, int notifyAccount, boolean value) {
+        return updateScopeProfile(scope, notifyAccount, p -> p.withKeepLocalUnread(value));
+    }
+
+    public static boolean setDontSendUpload(int account, boolean value) {
+        return setDontSendUploadForScope(resolveEffectiveScopeKey(account), account, value);
+    }
+
+    public static boolean setDontSendUploadForScope(@NonNull String scope, int notifyAccount, boolean value) {
+        return updateScopeProfile(scope, notifyAccount, p -> p.withDontSendUpload(value));
+    }
+
+    public static boolean setDontSaveDrafts(int account, boolean value) {
+        return setDontSaveDraftsForScope(resolveEffectiveScopeKey(account), account, value);
+    }
+
+    public static boolean setDontSaveDraftsForScope(@NonNull String scope, int notifyAccount, boolean value) {
+        return updateScopeProfile(scope, notifyAccount, p -> p.withDontSaveDrafts(value));
     }
 
     public static boolean setOption(int account, int option, boolean enabled) {

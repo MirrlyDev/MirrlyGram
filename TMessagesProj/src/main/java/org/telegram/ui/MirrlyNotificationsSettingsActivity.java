@@ -70,7 +70,6 @@ public class MirrlyNotificationsSettingsActivity extends MirrlyBaseSettingsFragm
     private static final int ID_MOBILE_SEGMENT = 21;
 
     private static final int ID_KEEP_DELETED = 30;
-    private static final int ID_QUIET_SCREEN_ON = 31;
 
     private static final int ID_ACTION_REPLY = 40;
     private static final int ID_ACTION_READ = 41;
@@ -261,12 +260,6 @@ public class MirrlyNotificationsSettingsActivity extends MirrlyBaseSettingsFragm
                 LocaleController.getString(R.string.MirrlyNotifKeepDeleted),
                 MirrlyConfig.isKeepDeletedInNotifications()
         ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_QUIET_SCREEN_ON,
-                R.drawable.msg_mute,
-                LocaleController.getString(R.string.MirrlyNotifQuietScreenOn),
-                MirrlyConfig.isQuietNotificationsWhenScreenOn()
-        ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyNotifShadeHint)));
 
         // 5. Notification Action Buttons
@@ -359,12 +352,6 @@ public class MirrlyNotificationsSettingsActivity extends MirrlyBaseSettingsFragm
             case ID_KEEP_DELETED: {
                 boolean next = !MirrlyConfig.isKeepDeletedInNotifications();
                 MirrlyConfig.setKeepDeletedInNotifications(next);
-                toggleSwitchInPlace(view, next);
-                break;
-            }
-            case ID_QUIET_SCREEN_ON: {
-                boolean next = !MirrlyConfig.isQuietNotificationsWhenScreenOn();
-                MirrlyConfig.setQuietNotificationsWhenScreenOn(next);
                 toggleSwitchInPlace(view, next);
                 break;
             }

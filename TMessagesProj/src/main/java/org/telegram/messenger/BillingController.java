@@ -201,7 +201,7 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
             return false;
         }
         if (BuildVars.useInvoiceBilling()) {
-            String url = MessagesController.getInstance(UserConfig.selectedAccount).premiumManageSubscriptionUrl;
+            String url = MessagesController.getInstance(UserConfig.selectedAccount).config.premiumManageSubscriptionUrl.get();
             if (TextUtils.isEmpty(url) || url.startsWith("https://play.google.com/")) {
                 url = "https://t.me/premiumbot?start=status";
             }

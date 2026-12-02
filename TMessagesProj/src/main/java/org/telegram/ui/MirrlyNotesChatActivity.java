@@ -123,7 +123,6 @@ import org.telegram.ui.Components.ChatAttachAlertContactsLayout;
 import org.telegram.ui.Components.ChatAvatarContainer;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EmojiView;
-import org.telegram.ui.Components.InstantCameraView;
 import org.telegram.ui.Components.InstantCameraViewBase;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
@@ -1747,7 +1746,7 @@ public class MirrlyNotesChatActivity extends BaseFragment implements Notificatio
         if (instantCameraView != null || !org.telegram.messenger.camera.CameraView.isCameraAllowed() || getContext() == null) {
             return;
         }
-        instantCameraView = InstantCameraViewBase.create(getContext(), new InstantCameraView.Delegate() {
+        instantCameraView = InstantCameraViewBase.create(getContext(), new InstantCameraViewBase.Delegate() {
             @Override
             public View getFragmentView() {
                 return contentView;

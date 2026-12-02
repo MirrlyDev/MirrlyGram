@@ -84,6 +84,7 @@ import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.PopupNotificationActivity;
 import org.telegram.ui.Stories.recorder.StoryEntry;
 import org.telegram.ui.Wallet.GramWallet;
+import org.telegram.ui.Wallet.CurrenciesController;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -276,6 +277,8 @@ public class NotificationsController extends BaseController implements Notificat
 
         dialogsNotificationsFacade = new NotificationsSettingsFacade(currentAccount);
 
+        notificationsQueue.postRunnable(this::runMirrlyNotificationRepairMigrationIfNeeded);
+
         AndroidUtilities.runOnUIThread(() -> {
             getNotificationCenter().addObserver(this, NotificationCenter.fileLoaded);
         });
@@ -456,6 +459,10 @@ public class NotificationsController extends BaseController implements Notificat
     private String getGramTransferNotification(MessageObject messageObject, String name) {
         TLRPC.TL_messageActionGramTransfer action = (TLRPC.TL_messageActionGramTransfer) messageObject.messageOwner.action;
         boolean unknown = UserObject.isService(messageObject.getDialogId());
+        if (unknown && !TextUtils.isEmpty(action.onramp_provider_name)) {
+            return LocaleController.formatString(R.string.NotificationGramTransferOnramp, GramWallet.formatGramsWithUnit(action.amount),
+                CurrenciesController.capitalizeFirstLetter(action.onramp_provider_name, java.util.Locale.getDefault()));
+        }
         boolean comment = !action.comment_encrypted && !TextUtils.isEmpty(action.comment);
         int stringId = unknown
                 ? (comment ? R.string.NotificationGramTransferUnknownComment : R.string.NotificationGramTransferUnknown)
@@ -2085,7 +2092,9 @@ public class NotificationsController extends BaseController implements Notificat
                             TLRPC.TL_messageActionStarGiftUnique.class,
                             TLRPC.TL_messageActionPaidMessagesPrice.class,
                             TLRPC.TL_messageActionPaidMessagesRefunded.class,
-                            TLRPC.TL_messageActionGiftTon.class
+                            TLRPC.TL_messageActionGiftTon.class,
+                            TLRPC.TL_messageActionBotInvite.class,
+                            TLRPC.TL_messageActionStarGiftOnchainOffer.class
                     )) {
                         return messageObject.messageText.toString();
                     } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionPhoneCall) {
@@ -2734,7 +2743,8 @@ public class NotificationsController extends BaseController implements Notificat
                         if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionGramTransfer) {
                             msg = getGramTransferNotification(messageObject, name);
                         } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionChangeCreator ||
-                            messageObject.messageOwner.action instanceof TLRPC.TL_messageActionNewCreatorPending) {
+                            messageObject.messageOwner.action instanceof TLRPC.TL_messageActionNewCreatorPending ||
+                            messageObject.messageOwner.action instanceof TLRPC.TL_messageActionBotInvite) {
                             msg = messageObject.messageText.toString();
                         } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionSetSameChatWallPaper) {
                             msg = LocaleController.getString(R.string.WallpaperSameNotification);
@@ -2757,7 +2767,7 @@ public class NotificationsController extends BaseController implements Notificat
                             msg = messageObject.messageText.toString();
                         } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionStarGift || messageObject.messageOwner.action instanceof TLRPC.TL_messageActionGiftPremium || messageObject.messageOwner.action instanceof TLRPC.TL_messageActionGiftTon) {
                             msg = messageObject.messageText.toString();
-                        } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionStarGiftUnique) {
+                        } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionStarGiftUnique || messageObject.messageOwner.action instanceof TLRPC.TL_messageActionStarGiftOnchainOffer) {
                             msg = messageObject.messageText.toString();
                         } else if (messageObject.messageOwner.action instanceof TLRPC.TL_messageActionSuggestBirthday) {
                             msg = messageObject.messageText.toString();
@@ -3820,28 +3830,110 @@ public class NotificationsController extends BaseController implements Notificat
         });
     }
 
-    public void forceRepairAllNotificationChannels() {
-        if (Build.VERSION.SDK_INT < 26 || systemNotificationManager == null) {
-            return;
+    private static final String MIRRLY_NOTIF_REPAIR_KEY = "mirrly_notif_repair_v2";
+
+    private void runMirrlyNotificationRepairMigrationIfNeeded() {
+        try {
+            if (!getUserConfig().isClientActivated()) {
+                return;
+            }
+            SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
+            if (preferences.getBoolean(MIRRLY_NOTIF_REPAIR_KEY, false)) {
+                return;
+            }
+            Map<String, ?> allPrefs = preferences.getAll();
+            SharedPreferences.Editor editor = preferences.edit();
+
+            for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {
+                String key = entry.getKey();
+                if (key == null) {
+                    continue;
+                }
+                boolean isChannelPrefKey = key.startsWith("org.telegram.key")
+                        || key.startsWith("channels")
+                        || key.startsWith("groups")
+                        || key.startsWith("private")
+                        || key.startsWith("stories")
+                        || key.startsWith("reactions")
+                        || key.startsWith("silent")
+                        || key.contains("channel_");
+                if (key.startsWith("overwrite_") || (isChannelPrefKey && entry.getValue() instanceof String)) {
+                    if (Build.VERSION.SDK_INT >= 26 && systemNotificationManager != null
+                            && !key.endsWith("_s")
+                            && entry.getValue() instanceof String) {
+                        String chId = (String) entry.getValue();
+                        try {
+                            systemNotificationManager.deleteNotificationChannel(chId);
+                        } catch (Exception ignore) {
+                        }
+                    }
+                    editor.remove(key);
+                }
+            }
+
+            editor.putInt("priority_messages", 1);
+            editor.putInt("priority_group", 1);
+            editor.putInt("priority_channel", 1);
+            editor.putInt("priority_stories", 1);
+            editor.putInt("priority_react", 1);
+            editor.putBoolean("EnableInAppPopup", true);
+            editor.putBoolean("EnableInAppSounds", true);
+
+            String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI != null
+                    ? Settings.System.DEFAULT_NOTIFICATION_URI.getPath()
+                    : "Default";
+            String defaultSoundName = LocaleController.getString(R.string.SoundDefault);
+            if ("NoSound".equalsIgnoreCase(preferences.getString("GlobalSoundPath", null))) {
+                editor.putString("GlobalSound", defaultSoundName);
+                editor.putString("GlobalSoundPath", defaultPath);
+            }
+            if ("NoSound".equalsIgnoreCase(preferences.getString("GroupSoundPath", null))) {
+                editor.putString("GroupSound", defaultSoundName);
+                editor.putString("GroupSoundPath", defaultPath);
+            }
+            if ("NoSound".equalsIgnoreCase(preferences.getString("ChannelSoundPath", null))) {
+                editor.putString("ChannelSound", defaultSoundName);
+                editor.putString("ChannelSoundPath", defaultPath);
+            }
+            if ("NoSound".equalsIgnoreCase(preferences.getString("StoriesSoundPath", null))) {
+                editor.putString("StoriesSound", defaultSoundName);
+                editor.putString("StoriesSoundPath", defaultPath);
+            }
+
+            editor.putBoolean(MIRRLY_NOTIF_REPAIR_KEY, true);
+            editor.commit();
+        } catch (Exception e) {
+            FileLog.e(e);
         }
+    }
+
+    public void forceRepairAllNotificationChannels() {
         notificationsQueue.postRunnable(() -> {
             try {
                 SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
                 Map<String, ?> allPrefs = preferences.getAll();
                 SharedPreferences.Editor editor = preferences.edit();
 
-                String[] globalKeys = new String[]{
-                        "private", "groups", "channels", "stories", "reactions", "silent",
-                        "private_ia", "groups_ia", "channels_ia", "stories_ia", "reactions_ia"
-                };
-                for (String gk : globalKeys) {
-                    deleteChannelKeysAndPrefix(preferences, allPrefs, editor, gk, gk + "_", gk.endsWith("_ia") ? null : gk + "_ia");
+                if (Build.VERSION.SDK_INT >= 26 && systemNotificationManager != null) {
+                    String[] globalKeys = new String[]{
+                            "private", "groups", "channels", "stories", "reactions", "silent",
+                            "private_ia", "groups_ia", "channels_ia", "stories_ia", "reactions_ia"
+                    };
+                    for (String gk : globalKeys) {
+                        deleteChannelKeysAndPrefix(preferences, allPrefs, editor, gk, gk + "_", gk.endsWith("_ia") ? null : gk + "_ia");
+                    }
                 }
 
                 for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {
                     String key = entry.getKey();
-                    if (key != null && (key.startsWith("org.telegram.key") || key.contains("channel_"))) {
-                        if (!key.endsWith("_s") && entry.getValue() instanceof String) {
+                    if (key == null) {
+                        continue;
+                    }
+                    boolean isChannelPrefKey = key.startsWith("org.telegram.key") || key.contains("channel_");
+                    if (key.startsWith("overwrite_") || (isChannelPrefKey && entry.getValue() instanceof String)) {
+                        if (Build.VERSION.SDK_INT >= 26 && systemNotificationManager != null
+                                && !key.endsWith("_s")
+                                && entry.getValue() instanceof String) {
                             String chId = (String) entry.getValue();
                             try {
                                 systemNotificationManager.deleteNotificationChannel(chId);
@@ -3860,14 +3952,32 @@ public class NotificationsController extends BaseController implements Notificat
                 editor.putBoolean("EnableInAppPopup", true);
                 editor.putBoolean("EnableInAppSounds", true);
 
-                String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI.getPath();
-                editor.putString("GlobalSound", LocaleController.getString(R.string.SoundDefault));
+                String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI != null
+                        ? Settings.System.DEFAULT_NOTIFICATION_URI.getPath()
+                        : "Default";
+                String defaultSoundName = LocaleController.getString(R.string.SoundDefault);
+                editor.putString("GlobalSound", defaultSoundName);
                 editor.putString("GlobalSoundPath", defaultPath);
+                editor.remove("GlobalSoundDocId");
+                editor.putString("GroupSound", defaultSoundName);
+                editor.putString("GroupSoundPath", defaultPath);
+                editor.remove("GroupSoundDocId");
+                editor.putString("ChannelSound", defaultSoundName);
+                editor.putString("ChannelSoundPath", defaultPath);
+                editor.remove("ChannelSoundDocId");
+                editor.putString("StoriesSound", defaultSoundName);
+                editor.putString("StoriesSoundPath", defaultPath);
+                editor.remove("StoriesSoundDocId");
+                editor.putString("ReactionSound", defaultSoundName);
+                editor.putString("ReactionSoundPath", defaultPath);
+                editor.remove("ReactionSoundDocId");
 
                 editor.commit();
 
-                checkOtherNotificationsChannel();
-                ensureGroupsCreated();
+                if (Build.VERSION.SDK_INT >= 26 && systemNotificationManager != null) {
+                    checkOtherNotificationsChannel();
+                    ensureGroupsCreated();
+                }
 
                 AndroidUtilities.runOnUIThread(() -> {
                     getNotificationCenter().postNotificationName(NotificationCenter.notificationsSettingsUpdated);
@@ -4115,7 +4225,7 @@ public class NotificationsController extends BaseController implements Notificat
         boolean secretChat = !isDefault && DialogObject.isEncryptedDialog(dialogId);
         boolean shouldOverwrite = !isInApp && overwriteKey != null && preferences.getBoolean(overwriteKey, false);
 
-        int nosoundPatch = 3; // when changing code here about no-sound issues, make sure to increment this value
+        int nosoundPatch = 4; // when changing code here about no-sound issues, make sure to increment this value
         String soundHash = Utilities.MD5((sound == null ? "NoSound" : sound.toString()) + "_v" + nosoundPatch);
         if (soundHash != null && soundHash.length() > 5) {
             soundHash = soundHash.substring(0, 5);
@@ -4191,6 +4301,10 @@ public class NotificationsController extends BaseController implements Notificat
                     if (isInApp && importance != channelImportance) {
                         shouldOverwrite = true;
                     } else if (mirrlyDisableVibration && channelHasVibration(existingChannel)) {
+                        shouldOverwrite = true;
+                    } else if (channelImportance != NotificationManager.IMPORTANCE_NONE
+                            && ((channelSound == null && sound != null)
+                            || (settings == null && channelImportance != importance))) {
                         shouldOverwrite = true;
                     } else if (!newSettingsHash.equals(settings)) {
                         SharedPreferences.Editor editor = null;
@@ -4341,7 +4455,7 @@ public class NotificationsController extends BaseController implements Notificat
             }
             newSettingsHash = Utilities.MD5(newSettings.toString());
 
-            if (!isSilent && channelId != null && (shouldOverwrite || !settings.equals(newSettingsHash))) {
+            if (!isSilent && channelId != null && (shouldOverwrite || !TextUtils.equals(settings, newSettingsHash))) {
                 try {
                     systemNotificationManager.deleteNotificationChannel(channelId);
                 } catch (Exception e) {
@@ -4470,7 +4584,7 @@ public class NotificationsController extends BaseController implements Notificat
                 lastMessageObject = new MessageObject(currentAccount, msg, msg.message, name, name, false, false, false, false);
                 lastMessageObject.isStoryPush = true;
             } else {
-                lastMessageObject = pushMessages.get(0);
+                lastMessageObject = (MessageObject) lastNotification;
             }
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
             int dismissDate = preferences.getInt("dismissDate", 0);
@@ -4650,10 +4764,6 @@ public class NotificationsController extends BaseController implements Notificat
             }
 
             if (!notifyAboutLast || !value || MediaController.getInstance().isRecordingAudio() || silent == 1 || mirrlySilentRefresh) {
-                notifyDisabled = true;
-            }
-            if (!notifyDisabled && ApplicationLoader.mainInterfacePaused && ApplicationLoader.isScreenOn
-                    && org.telegram.messenger.mirrly.MirrlyConfig.isQuietNotificationsWhenScreenOn()) {
                 notifyDisabled = true;
             }
 
@@ -5077,7 +5187,7 @@ public class NotificationsController extends BaseController implements Notificat
                     mBuilder.addAction(R.drawable.ic_ab_reply, LocaleController.getString(R.string.Reply), PendingIntent.getBroadcast(ApplicationLoader.applicationContext, 2, replyIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
                 }
             }
-            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, chatName, vibrationPattern, ledColor, sound, channelTargetImportance, isDefault, isInApp, notifyDisabled, chatType);
+            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, lastMessageObject.isStoryPush, chatName, vibrationPattern, ledColor, sound, channelTargetImportance, isDefault, isInApp, notifyDisabled, chatType);
             scheduleNotificationRepeat();
         } catch (Exception e) {
             FileLog.e(e);
@@ -5089,11 +5199,11 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     @SuppressLint("NewApi")
-    private void setNotificationChannel(Notification mainNotification, NotificationCompat.Builder builder, boolean useSummaryNotification) {
-        if (useSummaryNotification) {
+    private void setNotificationChannel(String activeChannelId, NotificationCompat.Builder builder, boolean useSilentChannel) {
+        if (useSilentChannel && OTHER_NOTIFICATIONS_CHANNEL != null) {
             builder.setChannelId(OTHER_NOTIFICATIONS_CHANNEL);
-        } else {
-            builder.setChannelId(mainNotification.getChannelId());
+        } else if (activeChannelId != null) {
+            builder.setChannelId(activeChannelId);
         }
     }
 
@@ -5143,10 +5253,12 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     @SuppressLint("InlinedApi")
-    private void showExtraNotifications(NotificationCompat.Builder notificationBuilder, String summary, long lastDialogId, long lastTopicId, String chatName, long[] vibrationPattern, int ledColor, Uri sound, int importance, boolean isDefault, boolean isInApp, boolean isSilent, int chatType) {
+    private void showExtraNotifications(NotificationCompat.Builder notificationBuilder, String summary, long lastDialogId, long lastTopicId, boolean lastIsStory, String chatName, long[] vibrationPattern, int ledColor, Uri sound, int importance, boolean isDefault, boolean isInApp, boolean isSilent, int chatType) {
         FileLog.d("showExtraNotifications pushMessages.size()=" + pushMessages.size());
+        String activeChannelId = null;
         if (Build.VERSION.SDK_INT >= 26) {
-            notificationBuilder.setChannelId(validateChannelId(lastDialogId, lastTopicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType));
+            activeChannelId = validateChannelId(lastDialogId, lastTopicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType);
+            notificationBuilder.setChannelId(activeChannelId);
         }
         notificationBuilder.setOnlyAlertOnce(isSilent);
         Notification mainNotification = notificationBuilder.build();
@@ -5231,10 +5343,7 @@ public class NotificationsController extends BaseController implements Notificat
         if (useSummaryNotification && Build.VERSION.SDK_INT >= 26) {
             checkOtherNotificationsChannel();
         }
-        if (useSummaryNotification) {
-            notificationBuilder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN);
-            mainNotification = notificationBuilder.build();
-        }
+        boolean hasTargetActiveAlert = false;
 
         long selfUserId = getUserConfig().getClientUserId();
         boolean waitingForPasscode = AndroidUtilities.needShowPasscode() || SharedConfig.isWaitingForPasscodeEnter;
@@ -5932,7 +6041,22 @@ public class NotificationsController extends BaseController implements Notificat
                 date = ((long) messageObjects.get(0).messageOwner.date) * 1000;
             }
 
-            final boolean isTargetActiveAlert = (dialogId == lastDialogId && topicId == lastTopicId && !isSilent);
+            final boolean isTargetActiveAlert = !isSilent && (dialogKey.story ? lastIsStory : (dialogId == lastDialogId && !lastIsStory));
+            if (isTargetActiveAlert) {
+                hasTargetActiveAlert = true;
+            }
+            final int builderPriority;
+            if (!isTargetActiveAlert) {
+                builderPriority = NotificationCompat.PRIORITY_LOW;
+            } else if (importance >= NotificationManager.IMPORTANCE_HIGH) {
+                builderPriority = NotificationCompat.PRIORITY_HIGH;
+            } else if (importance == NotificationManager.IMPORTANCE_DEFAULT) {
+                builderPriority = NotificationCompat.PRIORITY_DEFAULT;
+            } else if (importance == NotificationManager.IMPORTANCE_MIN) {
+                builderPriority = NotificationCompat.PRIORITY_MIN;
+            } else {
+                builderPriority = NotificationCompat.PRIORITY_LOW;
+            }
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ApplicationLoader.applicationContext)
                     .setContentTitle(name)
@@ -5948,9 +6072,26 @@ public class NotificationsController extends BaseController implements Notificat
                     .setContentIntent(contentIntent)
                     .extend(wearableExtender)
                     .setSortKey(String.valueOf(Long.MAX_VALUE - date))
-                    .setPriority(NotificationCompat.PRIORITY_HIGH)
-                    .setOnlyAlertOnce(isSilent || !isTargetActiveAlert)
+                    .setPriority(builderPriority)
+                    .setOnlyAlertOnce(!isTargetActiveAlert)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE);
+            if (Build.VERSION.SDK_INT < 26) {
+                if (isTargetActiveAlert) {
+                    if (mainNotification.sound != null) {
+                        builder.setSound(mainNotification.sound, AudioManager.STREAM_NOTIFICATION);
+                    }
+                    if ((mainNotification.defaults & Notification.DEFAULT_VIBRATE) != 0) {
+                        builder.setDefaults(NotificationCompat.DEFAULT_VIBRATE);
+                    } else if (mainNotification.vibrate != null) {
+                        builder.setVibrate(mainNotification.vibrate);
+                    }
+                    if (mainNotification.ledARGB != 0) {
+                        builder.setLights(mainNotification.ledARGB, mainNotification.ledOnMS, mainNotification.ledOffMS);
+                    }
+                } else {
+                    builder.setVibrate(new long[]{0, 0});
+                }
+            }
 
             try {
                 Intent dismissIntent = new Intent(ApplicationLoader.applicationContext, NotificationDismissReceiver.class);
@@ -6050,7 +6191,7 @@ public class NotificationsController extends BaseController implements Notificat
             }
 
             if (Build.VERSION.SDK_INT >= 26) {
-                setNotificationChannel(mainNotification, builder, useSummaryNotification && !isTargetActiveAlert);
+                setNotificationChannel(activeChannelId, builder, useSummaryNotification && !isTargetActiveAlert);
             }
             FileLog.d("showExtraNotifications: holders.add " + dialogId);
             holders.add(new NotificationHolder(internalId, dialogId, dialogKey.story, topicId, name, user, chat, builder));
@@ -6058,6 +6199,17 @@ public class NotificationsController extends BaseController implements Notificat
         }
 
         if (useSummaryNotification) {
+            if (hasTargetActiveAlert) {
+                if (Build.VERSION.SDK_INT >= 26 && OTHER_NOTIFICATIONS_CHANNEL != null) {
+                    notificationBuilder.setChannelId(OTHER_NOTIFICATIONS_CHANNEL);
+                }
+                notificationBuilder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN);
+                notificationBuilder.setOnlyAlertOnce(true);
+            } else {
+                notificationBuilder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY);
+                notificationBuilder.setOnlyAlertOnce(isSilent);
+            }
+            mainNotification = notificationBuilder.build();
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("show summary with id " + notificationId);
             }
@@ -6545,7 +6697,7 @@ public class NotificationsController extends BaseController implements Notificat
 
     private TLRPC.NotificationSound getInputSound(SharedPreferences preferences, String namePref, String docPref, String pathPref) {
         long soundDocumentId = preferences.getLong(docPref, 0);
-        String soundPath =  preferences.getString(pathPref, "NoSound");
+        String soundPath = preferences.getString(pathPref, null);
         if (soundDocumentId != 0) {
             TLRPC.TL_notificationSoundRingtone ringtoneSound = new TLRPC.TL_notificationSoundRingtone();
             ringtoneSound.id = soundDocumentId;
@@ -6553,6 +6705,8 @@ public class NotificationsController extends BaseController implements Notificat
         } else if (soundPath != null) {
             if (soundPath.equalsIgnoreCase("NoSound")) {
                 return new TLRPC.TL_notificationSoundNone();
+            } else if (soundPath.equalsIgnoreCase("Default")) {
+                return new TLRPC.TL_notificationSoundDefault();
             } else {
                 TLRPC.TL_notificationSoundLocal localSound = new TLRPC.TL_notificationSoundLocal();
                 localSound.title = preferences.getString(namePref, null);

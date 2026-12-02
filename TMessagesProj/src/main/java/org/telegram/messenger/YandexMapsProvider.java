@@ -891,13 +891,13 @@ public class YandexMapsProvider implements IMapsProvider {
             }
 
             @Override
-            public void setRotation(int rotation) {
+            public void setRotation(float rotation) {
                 if (!placemark.isValid()) {
                     return;
                 }
                 iconStyle.setRotationType(RotationType.ROTATE);
                 placemark.setIconStyle(iconStyle);
-                placemark.setDirection((float) rotation);
+                placemark.setDirection(rotation);
             }
 
             @Override
@@ -1332,7 +1332,7 @@ public class YandexMapsProvider implements IMapsProvider {
         }
 
         @Override
-        public void setRotation(int rotation) {
+        public void setRotation(float rotation) {
         }
 
         @Override

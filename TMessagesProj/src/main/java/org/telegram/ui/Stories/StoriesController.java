@@ -1033,7 +1033,7 @@ public class StoriesController {
     }
 
     private boolean isContactOrService(TLRPC.User user) {
-        return user != null && (user.contact || user.id == MessagesController.getInstance(currentAccount).storiesChangelogUserId);
+        return user != null && (user.contact || user.id == MessagesController.getInstance(currentAccount).config.storiesChangelogUserId.get());
     }
 
     private void applyToList(TL_stories.PeerStories currentUserStory) {
@@ -1335,14 +1335,18 @@ public class StoriesController {
         }
         int currentReadId = dialogIdToMaxReadId.get(dialogId);
         int newReadId = Math.max(userStories.max_read_id, Math.max(currentReadId, storyItem.id));
+        boolean blockStoryRead = org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(currentAccount);
+        if (blockStoryRead && org.telegram.messenger.mirrly.MirrlyGhostConfig.isKeepLocalUnread(currentAccount)) {
+            return false;
+        }
         NotificationsController.getInstance(currentAccount).processReadStories(dialogId, newReadId);
         userStories.max_read_id = newReadId;
         dialogIdToMaxReadId.put(dialogId, newReadId);
         if (newReadId > currentReadId) {
-            if (!profile) {
+            if (!profile && !blockStoryRead) {
                 storiesStorage.updateMaxReadId(dialogId, newReadId);
             }
-            if (!org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(currentAccount)) {
+            if (!blockStoryRead) {
                 TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
                 req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
                 req.max_id = storyItem.id;
@@ -2297,7 +2301,7 @@ public class StoriesController {
             }
             TLObject req;
 
-            final int captionLimit = UserConfig.getInstance(currentAccount).isPremium() ? MessagesController.getInstance(currentAccount).storyCaptionLengthLimitPremium : MessagesController.getInstance(currentAccount).storyCaptionLengthLimitDefault;
+            final int captionLimit = UserConfig.getInstance(currentAccount).isPremium() ? MessagesController.getInstance(currentAccount).config.storyCaptionLengthLimitPremium.get() : MessagesController.getInstance(currentAccount).config.storyCaptionLengthLimitDefault.get();
             if (edit) {
                 if (entry.botId != 0) {
                     TL_bots.editPreviewMedia editPreviewMedia = new TL_bots.editPreviewMedia();
@@ -3769,10 +3773,14 @@ public class StoriesController {
         }
 
         protected boolean markAsRead(int storyId) {
+            boolean blockStoryRead = org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(currentAccount);
+            if (blockStoryRead && org.telegram.messenger.mirrly.MirrlyGhostConfig.isKeepLocalUnread(currentAccount)) {
+                return false;
+            }
             if (seenStories.contains(storyId)) return false;
             seenStories.add(storyId);
             saveCache();
-            if (!org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockStoryRead(currentAccount)) {
+            if (!blockStoryRead) {
                 TL_stories.TL_stories_incrementStoryViews req = new TL_stories.TL_stories_incrementStoryViews();
                 req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);
                 req.id.add(storyId);
@@ -4164,7 +4172,7 @@ public class StoriesController {
                     newPinnedOrder.remove((Object) id);
             }
 
-            final int limit = MessagesController.getInstance(currentAccount).storiesPinnedToTopCountMax;
+            final int limit = MessagesController.getInstance(currentAccount).config.storiesPinnedToTopCountMax.get();
             boolean hitLimit = newPinnedOrder.size() > limit;
             if (hitLimit) {
                 return true;
@@ -4218,7 +4226,7 @@ public class StoriesController {
 
             ArrayList<Integer> newPinnedOrder = new ArrayList<>(ids);
 
-            final int limit = MessagesController.getInstance(currentAccount).storiesPinnedToTopCountMax;
+            final int limit = MessagesController.getInstance(currentAccount).config.storiesPinnedToTopCountMax.get();
             boolean hitLimit = newPinnedOrder.size() > limit;
             if (hitLimit) {
                 newPinnedOrder.subList(limit, newPinnedOrder.size()).clear();
@@ -4525,8 +4533,8 @@ public class StoriesController {
 
     public StoryLimit checkStoryLimit() {
         final int countLimit = UserConfig.getInstance(currentAccount).isPremium() ?
-            MessagesController.getInstance(currentAccount).storyExpiringLimitPremium :
-            MessagesController.getInstance(currentAccount).storyExpiringLimitDefault;
+            MessagesController.getInstance(currentAccount).config.storyExpiringLimitPremium.get() :
+            MessagesController.getInstance(currentAccount).config.storyExpiringLimitDefault.get();
 
         if (getMyStoriesCount() >= countLimit) {
             return new StoryLimit(StoryLimit.LIMIT_COUNT, 0, 0);

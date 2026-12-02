@@ -2258,7 +2258,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             initialScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDate(currentAccount, peer, null);
         }
         final int scheduleDate = initialScheduleDate;
-        org.telegram.messenger.mirrly.MirrlyGhostController.onMessageSent(currentAccount, peer);
+        if (scheduleDate == 0) {
+            org.telegram.messenger.mirrly.MirrlyGhostController.onMessageSent(currentAccount, peer);
+        }
         int sendResult = 0;
         long myId = getUserConfig().getClientUserId();
         boolean isChannel = false;
@@ -4510,7 +4512,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             scheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDate(currentAccount, peer, sendMessageParams);
             sendMessageParams.scheduleDate = scheduleDate;
         }
-        org.telegram.messenger.mirrly.MirrlyGhostController.onMessageSent(currentAccount, peer);
+        if (scheduleDate == 0) {
+            org.telegram.messenger.mirrly.MirrlyGhostController.onMessageSent(currentAccount, peer);
+        }
         int scheduleRepeatPeriod = sendMessageParams.scheduleRepeatPeriod;
         int ttl = sendMessageParams.ttl;
         Object parentObject = sendMessageParams.parentObject;
@@ -8262,7 +8266,6 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 lastFragment.getContext(),
                                 lastFragment.getResourceProvider(),
                                 AmountUtils.Amount.fromNano(media.ton_amount, AmountUtils.Currency.TON),
-                                false,
                                 () -> performSendMessageRequest(req, msgObj, originalPath, parentMessage, check, delayedMessage, parentObject, params, scheduled)
                             ).show();
                             final ArrayList<MessageObject> arrayList = new ArrayList<>();
@@ -9106,7 +9109,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 if (MessageObject.isNewGifDocument(sentMedia.document)) {
                     boolean save;
                     if (MessageObject.isDocumentHasAttachedStickers(sentMedia.document)) {
-                        save = getMessagesController().saveGifsWithStickers;
+                        save = getMessagesController().config.saveGifsWithStickers.get();
                     } else {
                         save = true;
                     }
@@ -10060,6 +10063,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     @UiThread
     public static void prepareSendingAudioDocuments(AccountInstance accountInstance, ArrayList<MessageObject> messageObjects, CharSequence caption, long dialogId, MessageObject replyToMsg, MessageObject replyToTopMsg, TL_stories.StoryItem storyItem, boolean notify, int scheduleDate, int scheduledRepeatPeriod, MessageObject editingMessageObject, SendMessageChatArguments sendMessageChatArguments, long effectId, boolean invertMedia, long payStars, PollSendParams pollSendParams, ArrayList<Integer> pollSendIndexes, boolean forcedPollDoNotSendFinal, Runnable afterCommandsDone) {
+        if (scheduleDate == 0 && editingMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+            int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForFiles(accountInstance.getCurrentAccount(), dialogId, null, messageObjects);
+            if (autoScheduleDate != 0) {
+                prepareSendingAudioDocuments(accountInstance, messageObjects, caption, dialogId, replyToMsg, replyToTopMsg, storyItem, notify, autoScheduleDate, scheduledRepeatPeriod, editingMessageObject, sendMessageChatArguments, effectId, invertMedia, payStars, pollSendParams, pollSendIndexes, forcedPollDoNotSendFinal, afterCommandsDone);
+                return;
+            }
+        }
         new Thread(() -> {
             final long forcedPollGroupId = pollSendParams != null ? pollSendParams.groupId : 0;
             final boolean forceDisableCheckSentMedia = pollSendParams != null;
@@ -10211,6 +10221,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     public static void prepareSendingDocuments(AccountInstance accountInstance, ArrayList<String> paths, ArrayList<String> originalPaths, ArrayList<Uri> uris, String caption, ArrayList<TLRPC.MessageEntity> captionEntities, String mime, long dialogId, MessageObject replyToMsg, MessageObject replyToTopMsg, TL_stories.StoryItem storyItem, ChatActivity.ReplyQuote quote, MessageObject editingMessageObject, boolean notify, int scheduleDate, int scheduleRepeatPeriod, InputContentInfoCompat inputContent, SendMessageChatArguments sendMessageChatArguments, long effectId, boolean invertMedia, long payStars, long monoForumPeerId, MessageSuggestionParams suggestionParams, PollSendParams pollSendParams, ArrayList<Integer> pollSendIndexes, ArrayList<Integer> pollSendUriIndexes, boolean forcedPollDoNotSendFinal) {
         if (paths == null && originalPaths == null && uris == null || paths != null && originalPaths != null && paths.size() != originalPaths.size()) {
             return;
+        }
+        if (scheduleDate == 0 && editingMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+            int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForFiles(accountInstance.getCurrentAccount(), dialogId, paths, null);
+            if (autoScheduleDate != 0) {
+                prepareSendingDocuments(accountInstance, paths, originalPaths, uris, caption, captionEntities, mime, dialogId, replyToMsg, replyToTopMsg, storyItem, quote, editingMessageObject, notify, autoScheduleDate, scheduleRepeatPeriod, inputContent, sendMessageChatArguments, effectId, invertMedia, payStars, monoForumPeerId, suggestionParams, pollSendParams, pollSendIndexes, pollSendUriIndexes, forcedPollDoNotSendFinal);
+                return;
+            }
         }
         Utilities.globalQueue.postRunnable(() -> {
             int error = 0;
@@ -10973,6 +10990,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     public static void prepareSendingMedia(AccountInstance accountInstance, ArrayList<SendingMediaInfo> media, long dialogId, MessageObject replyToMsg, MessageObject replyToTopMsg, TL_stories.StoryItem storyItem, ChatActivity.ReplyQuote quote, boolean forceDocument, boolean groupMedia, MessageObject editingMessageObject, TLRPC.TL_inputPollAnswer pollToAddOptionMessageObject, boolean notify, int scheduleDate, int scheduleRepeatPeriod, int mode, boolean updateStikcersOrder, InputContentInfoCompat inputContent, SendMessageChatArguments sendMessageChatArguments, long effectId, boolean invertMedia, long payStars, long monoForumPeerId, MessageSuggestionParams suggestionParams, PollSendParams pollSendParams, boolean forcedPollDoNotSendFinal) {
         if (media.isEmpty()) {
             return;
+        }
+        if (scheduleDate == 0 && editingMessageObject == null && pollToAddOptionMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+            int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForMedia(accountInstance.getCurrentAccount(), dialogId, media);
+            if (autoScheduleDate != 0) {
+                prepareSendingMedia(accountInstance, media, dialogId, replyToMsg, replyToTopMsg, storyItem, quote, forceDocument, groupMedia, editingMessageObject, pollToAddOptionMessageObject, notify, autoScheduleDate, scheduleRepeatPeriod, mode, updateStikcersOrder, inputContent, sendMessageChatArguments, effectId, invertMedia, payStars, monoForumPeerId, suggestionParams, pollSendParams, forcedPollDoNotSendFinal);
+                return;
+            }
         }
         for (int a = 0, N = media.size(); a < N; a++) {
             if (media.get(a).ttl > 0) {

@@ -995,7 +995,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
         MessagesController messagesController = MessagesController.getInstance(currentAccount);
 
         premiumFeatures.add(new PremiumFeatureData(PREMIUM_FEATURE_LIMITS, R.drawable.msg_premium_limits, getString(R.string.PremiumPreviewLimits), LocaleController.formatString(R.string.PremiumPreviewLimitsDescription,
-                messagesController.channelsLimitPremium, messagesController.dialogFiltersLimitPremium, messagesController.dialogFiltersPinnedLimitPremium, messagesController.publicLinksLimitPremium, 4)));
+                messagesController.config.channelsLimitPremium.get(), messagesController.config.dialogFiltersLimitPremium.get(), messagesController.config.dialogFiltersPinnedLimitPremium.get(), messagesController.config.publicLinksLimitPremium.get(), 4)));
         premiumFeatures.add(new PremiumFeatureData(PREMIUM_FEATURE_STORIES, R.drawable.msg_filled_stories, getString(R.string.PremiumPreviewStories), LocaleController.formatString(R.string.PremiumPreviewStoriesDescription)));
         premiumFeatures.add(new PremiumFeatureData(PREMIUM_FEATURE_UPLOAD_LIMIT, R.drawable.msg_premium_uploads, getString(R.string.PremiumPreviewUploads), getString(R.string.PremiumPreviewUploadsDescription)));
         premiumFeatures.add(new PremiumFeatureData(PREMIUM_FEATURE_DOWNLOAD_SPEED, R.drawable.msg_premium_speed, getString(R.string.PremiumPreviewDownloadSpeed), getString(R.string.PremiumPreviewDownloadSpeedDescription)));
@@ -1179,11 +1179,11 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 final LaunchActivity launchActivity = (LaunchActivity) activity;
                 if (TextUtils.isEmpty(botUrl)) {
                     final MessagesController messagesController = MessagesController.getInstance(account);
-                    if (!TextUtils.isEmpty(messagesController.premiumBotUsername)) {
+                    if (!TextUtils.isEmpty(messagesController.config.premiumBotUsername.get())) {
                         launchActivity.setNavigateToPremiumBot(true);
-                        launchActivity.onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/" + messagesController.premiumBotUsername + "?start=" + safeSource)), (Browser.Progress) null);
-                    } else if (!TextUtils.isEmpty(messagesController.premiumInvoiceSlug)) {
-                        launchActivity.onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/$" + messagesController.premiumInvoiceSlug)), (Browser.Progress) null);
+                        launchActivity.onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/" + messagesController.config.premiumBotUsername.get() + "?start=" + safeSource)), (Browser.Progress) null);
+                    } else if (!TextUtils.isEmpty(messagesController.config.premiumInvoiceSlug.get())) {
+                        launchActivity.onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/$" + messagesController.config.premiumInvoiceSlug.get())), (Browser.Progress) null);
                     } else {
                         launchActivity.setNavigateToPremiumBot(true);
                         launchActivity.onNewIntent(new Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/PremiumBot?start=" + safeSource)), (Browser.Progress) null);
@@ -1202,10 +1202,10 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 final String fallbackUrl;
                 if (!TextUtils.isEmpty(botUrl)) {
                     fallbackUrl = botUrl;
-                } else if (!TextUtils.isEmpty(messagesController.premiumBotUsername)) {
-                    fallbackUrl = "https://t.me/" + messagesController.premiumBotUsername + "?start=" + safeSource;
-                } else if (!TextUtils.isEmpty(messagesController.premiumInvoiceSlug)) {
-                    fallbackUrl = "https://t.me/$" + messagesController.premiumInvoiceSlug;
+                } else if (!TextUtils.isEmpty(messagesController.config.premiumBotUsername.get())) {
+                    fallbackUrl = "https://t.me/" + messagesController.config.premiumBotUsername.get() + "?start=" + safeSource;
+                } else if (!TextUtils.isEmpty(messagesController.config.premiumInvoiceSlug.get())) {
+                    fallbackUrl = "https://t.me/$" + messagesController.config.premiumInvoiceSlug.get();
                 } else {
                     fallbackUrl = "https://t.me/PremiumBot?start=" + safeSource;
                 }
@@ -1348,7 +1348,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
 
                     final String price;
                     if (selectedOption.months == 12) {
-                        if (MessagesController.getInstance(currentAccount).showAnnualPerMonth) {
+                        if (MessagesController.getInstance(currentAccount).config.showAnnualPerMonth.get()) {
                             price = BillingController.getInstance().formatCurrency(selectedOption.amount / 12, selectedOption.currency);
                         } else {
                             stringResId = R.string.SubscribeToPremiumPerYear;
@@ -1373,7 +1373,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                         if (phase.getBillingPeriod().equals("P1M")) { // Once per month
                             price = phase.getFormattedPrice();
                         } else if (phase.getBillingPeriod().equals("P1Y")) { // Once per year
-                            if (MessagesController.getInstance(currentAccount).showAnnualPerMonth) {
+                            if (MessagesController.getInstance(currentAccount).config.showAnnualPerMonth.get()) {
                                 price = BillingController.getInstance().formatCurrency(phase.getPriceAmountMicros() / 12L, phase.getPriceCurrencyCode(), 6);
                             } else {
                                 stringResId = R.string.SubscribeToPremiumPerYear;
@@ -1403,7 +1403,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                 resId = isYearTier ? R.string.UpgradePremiumPerYear : R.string.UpgradePremiumPerMonth;
             } else {
                 if (isYearTier) {
-                    if (MessagesController.getInstance(currentAccount).showAnnualPerMonth) {
+                    if (MessagesController.getInstance(currentAccount).config.showAnnualPerMonth.get()) {
                         resId = R.string.SubscribeToPremium;
                         price = tier.getFormattedPricePerMonth();
                     } else {
@@ -1411,7 +1411,7 @@ public class PremiumPreviewFragment extends BaseFragment implements Notification
                         price = tier.getFormattedPrice();
                     }
                 } else if (isManyYearsTier) {
-                    if (MessagesController.getInstance(currentAccount).showAnnualPerMonth) {
+                    if (MessagesController.getInstance(currentAccount).config.showAnnualPerMonth.get()) {
                         resId = R.string.SubscribeToPremium;
                         price = tier.getFormattedPricePerMonth();
                     } else {

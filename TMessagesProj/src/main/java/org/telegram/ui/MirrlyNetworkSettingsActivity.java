@@ -2,6 +2,7 @@ package org.telegram.ui;
 
 import android.view.View;
 
+import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
@@ -25,6 +26,8 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
 
     private static final int ID_HERO = 1;
     private static final int ID_SEGMENT_TRANSPORT = 2;
+    private static final int ID_DUAL_TRANSPORT = 25;
+    private static final int ID_DUAL_TRANSPORT_SHADOW = 26;
     private static final int ID_TLS_ENABLED = 3;
     private static final int ID_TLS_SPLIT = 4;
     private static final int ID_TLS_SHADOW = 5;
@@ -118,7 +121,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
         ));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkModeHeader)));
-        int selectedMode = snapshot.isMtproto ? 1 : 0;
+        int selectedMode = MirrlyEngineController.isMtprotoPreferredOrSelected() ? 1 : 0;
         items.add(MirrlyUiKit.SegmentedCardCell.Factory.of(
                 ID_SEGMENT_TRANSPORT,
                 new MirrlyUiKit.SegmentedSpec(
@@ -130,7 +133,18 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         this::handleTransportSelected
                 )
         ));
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyNetworkModeHint)));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_DUAL_TRANSPORT,
+                R.drawable.settings_power,
+                LocaleController.getString(R.string.MirrlyNetworkDualTransportEnable),
+                MirrlyConfig.dualTransportEnabled
+        ));
+        items.add(UItem.asShadow(
+                ID_DUAL_TRANSPORT_SHADOW,
+                LocaleController.getString(MirrlyConfig.dualTransportEnabled
+                        ? R.string.MirrlyNetworkModeDualOnHint
+                        : R.string.MirrlyNetworkModeDualOffHint)
+        ));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkTlsHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
@@ -225,6 +239,41 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
             return;
         }
         switch (item.id) {
+            case ID_DUAL_TRANSPORT: {
+                if (MirrlyConfig.dualTransportEnabled) {
+                    MirrlyConfig.setDualTransportEnabled(false);
+                    if (view instanceof TextCell) {
+                        ((TextCell) view).setChecked(false);
+                    }
+                    refreshAll(true);
+                    BulletinFactory.of(this).createSimpleBulletin(
+                            R.raw.info,
+                            LocaleController.getString(R.string.MirrlyNetworkDualOffToast)
+                    ).show();
+                } else {
+                    MirrlyUiKit.confirmDangerAction(
+                            this,
+                            getResourceProvider(),
+                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmTitle),
+                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmMessage),
+                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmAction),
+                            () -> {
+                                MirrlyConfig.setDualTransportEnabled(true);
+                                if (view instanceof TextCell) {
+                                    ((TextCell) view).setChecked(true);
+                                }
+                                AndroidUtilities.vibrateCursor(view);
+                                refreshAll(true);
+                                BulletinFactory.of(this).createSimpleBulletin(
+                                        R.raw.info,
+                                        LocaleController.getString(R.string.MirrlyNetworkDualOnToast)
+                                ).show();
+                            }
+                    );
+                }
+                break;
+            }
+
             case ID_TLS_ENABLED: {
                 boolean nextTls = !MirrlyConfig.tlsEnabled;
                 MirrlyConfig.setTlsEnabled(nextTls);

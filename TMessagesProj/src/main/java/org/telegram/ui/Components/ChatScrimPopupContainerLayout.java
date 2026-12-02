@@ -38,6 +38,13 @@ public class ChatScrimPopupContainerLayout extends LinearLayout {
         if (maxHeight != 0) {
             heightMeasureSpec = MeasureSpec.makeMeasureSpec(maxHeight, MeasureSpec.AT_MOST);
         }
+        // the popup window is first measured with a narrower preferred width and only widened when content reports it's too small
+        boolean tooSmall = false;
+        if (popupWindowLayout != null && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
+            popupWindowLayout.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED), heightMeasureSpec);
+            final LayoutParams popupLayoutParams = (LayoutParams) popupWindowLayout.getLayoutParams();
+            tooSmall = popupWindowLayout.getMeasuredWidth() + popupLayoutParams.leftMargin + popupLayoutParams.rightMargin > MeasureSpec.getSize(widthMeasureSpec);
+        }
         if (reactionsLayout != null && popupWindowLayout != null) {
             reactionsLayout.getLayoutParams().width = LayoutHelper.WRAP_CONTENT;
             ((LayoutParams) reactionsLayout.getLayoutParams()).rightMargin = 0;
@@ -132,6 +139,9 @@ public class ChatScrimPopupContainerLayout extends LinearLayout {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         } else {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+        if (tooSmall) {
+            setMeasuredDimension(getMeasuredWidthAndState() | MEASURED_STATE_TOO_SMALL, getMeasuredHeightAndState());
         }
         maxHeight = getMeasuredHeight();
     }

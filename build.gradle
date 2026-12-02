@@ -18,9 +18,9 @@ buildscript {
         maven { url 'https://developer.huawei.com/repo/' }
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.13.2'
+        classpath 'com.android.tools.build:gradle:9.5.2'
         classpath 'com.google.gms:google-services:4.5.0'
-        classpath 'com.huawei.agconnect:agcp:1.9.1.301'
+        classpath 'com.huawei.agconnect:agcp:1.9.6.301'
         classpath 'com.google.firebase:firebase-crashlytics-gradle:3.0.8'
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.3.20"
         classpath "org.jetbrains.kotlin:kotlin-serialization:2.3.20"
@@ -67,46 +67,31 @@ subprojects {
         }
         if (project.name != 'TMessagesProj_AppTests') {
             def releaseDir = rootProject.layout.projectDirectory.dir("release")
-            android.applicationVariants.all { variant ->
-                if (variant.assembleProvider != null) {
-                    def archTag = rootProject.ext.mirrlySingleAbi ?: (variant.flavorName == "afat" || variant.flavorName == "fullAfat" || !variant.flavorName ? "universal" : variant.flavorName)
+            androidComponents {
+                onVariants(selector().all()) { variant ->
+                    def flavorName = variant.flavorName ?: ""
+                    def archTag = rootProject.ext.mirrlySingleAbi ?: ((flavorName == "afat" || flavorName == "fullAfat" || !flavorName) ? "universal" : flavorName)
                     def moduleTag = ""
-                    if (project.name == "TMessagesProj_AppStandalone" && variant.buildType.name != "standalone") {
+                    def btName = variant.buildType ?: ""
+                    if (project.name == "TMessagesProj_AppStandalone" && btName != "standalone") {
                         moduleTag = "-standalone"
                     } else if (project.name == "TMessagesProj_AppHuawei") {
                         moduleTag = "-huawei"
                     } else if (project.name == "TMessagesProj_AppHockeyApp") {
                         moduleTag = "-ha"
                     }
-                    def destFileName = "MirrlyGram-${APP_VERSION_NAME}${moduleTag}-${archTag}-${variant.buildType.name}.apk"
-                    def copyTask = tasks.register("copy${variant.name.capitalize()}ApkToRelease", Copy) {
-                        from(variant.packageApplicationProvider.map { it.outputDirectory }) {
+                    def destFileName = "MirrlyGram-${APP_VERSION_NAME}${moduleTag}-${archTag}-${btName}.apk"
+                    def apkDir = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE)
+                    def capName = variant.name.capitalize()
+                    def copyTask = tasks.register("copy${capName}ApkToRelease", Copy) {
+                        from(apkDir) {
                             include "*.apk"
                         }
                         into(releaseDir)
                         rename { destFileName }
                     }
-                    variant.assembleProvider.configure {
+                    tasks.matching { it.name == "assemble${capName}" }.configureEach {
                         finalizedBy(copyTask)
-                    }
-                }
-            }
-        }
-    }
-
-    if (project.projectDir.absolutePath.contains('/TMessagesProj_Modules/media/')) {
-        project.plugins.withId('com.android.library') {
-            project.android {
-                if (namespace == null) {
-                    def manifestFile = file("${project.projectDir}/src/main/AndroidManifest.xml")
-
-                    if (manifestFile.exists()) {
-                        def manifest = new XmlSlurper().parse(manifestFile)
-                        def manifestPackage = manifest.@package.text()
-
-                        if (manifestPackage) {
-                            namespace manifestPackage
-                        }
                     }
                 }
             }

@@ -121,6 +121,14 @@
     <string name="MirrlyNetworkModeSocks5">SOCKS5</string>
     <string name="MirrlyNetworkModeMtproto">MTProto</string>
     <string name="MirrlyNetworkModeHint">SOCKS5 تأخیر کمتری دارد و MTProto ترافیک را پنهان می‌کند.</string>
+    <string name="MirrlyNetworkDualTransportEnable">اجرای هم‌زمان هر دو</string>
+    <string name="MirrlyNetworkModeDualOffHint">SOCKS5 تأخیر کمتری دارد و MTProto ترافیک را پنهان می‌کند. فقط حالت انتخاب‌شده فعال است. اجرای هم‌زمان هر دو باتری را به‌شدت مصرف می‌کند.</string>
+    <string name="MirrlyNetworkModeDualOnHint">هشدار: SOCKS5 و MTProto هم‌زمان فعال هستند و حتی در پس‌زمینه باتری را به‌شدت تخلیه می‌کنند. در صورت نبود نیاز، آن را خاموش کنید.</string>
+    <string name="MirrlyNetworkDualConfirmTitle">مصرف شدید باتری</string>
+    <string name="MirrlyNetworkDualConfirmMessage">اجرای هم‌زمان SOCKS5 و MTProto دو شنونده پروکسی، دو استخر WebSocket آماده و تایمرهای keep-alive مضاعف را فعال نگه می‌دارد.\n\nاین حالت حتی در زمان آماده‌باش باتری را به‌شدت تخلیه می‌کند. همچنان فعال شود؟</string>
+    <string name="MirrlyNetworkDualConfirmAction">فعال‌سازی</string>
+    <string name="MirrlyNetworkDualOnToast">اجرای هم‌زمان فعال شد — مصرف بالای باتری</string>
+    <string name="MirrlyNetworkDualOffToast">اجرای هم‌زمان غیرفعال شد</string>
     <string name="MirrlyNetworkTlsHeader">رمزنگاری و دور زدن</string>
     <string name="MirrlyNetworkTlsEnable">پوشش TLS 1.2/1.3</string>
     <string name="MirrlyNetworkTlsSplit">تکه‌سازی TLS</string>
@@ -398,6 +406,7 @@
     <string name="MirrlyStickerConfirmMessage">استیکر انتخاب‌شده به این چت ارسال شود؟</string>
 
     <string name="MirrlySettingsSearchKwNetwork">پروکسی انتقال شبکه</string>
+    <string name="MirrlySettingsSearchKwDualTransport">هم‌زمان دو انتقال ساکس5 ام‌تی‌پروتو باتری مصرف</string>
     <string name="MirrlySettingsSearchKwTls">رمزنگاری امنیت</string>
     <string name="MirrlySettingsSearchKwTlsSplit">تکه‌سازی تکه</string>
     <string name="MirrlySettingsSearchKwFlowsealPerDc">دیتاسنتر رسانه جداگانه</string>
@@ -931,11 +940,14 @@
     <string name="MirrlyPowerRecGlassDesc">شیدرهای شیشه زنده سهم بزرگی از مصرف Mirrly را در شرایط فعلی باتری یا دما دارند.</string>
     <string name="MirrlyPowerRecFlowsealTitle">سربار جداسازی Flowseal Per-DC</string>
     <string name="MirrlyPowerRecFlowsealDesc">مسیرهای مجزا برای هر دیتاسنتر سهم بالایی از مصرف موتور شبکه ایجاد کرده‌اند.</string>
+    <string name="MirrlyPowerRecDualTitle">فعال‌بودن هم‌زمان SOCKS5 و MTProto</string>
+    <string name="MirrlyPowerRecDualDesc">اجرای هم‌زمان شنونده‌ها و استخرهای SOCKS5 و MTProto باتری را به‌شدت مصرف می‌کند.</string>
     <string name="MirrlyPowerRecDisableAction">غیرفعال کردن</string>
     <string name="MirrlyPowerRecEnableAction">فعال کردن</string>
     <string name="MirrlyPowerRecAppliedPush">بازه اعلان پس‌زمینه روی ۱۰ دقیقه تنظیم شد</string>
     <string name="MirrlyPowerRecAppliedGlass">شیشه در همه‌جا غیرفعال شد</string>
     <string name="MirrlyPowerRecAppliedFlowseal">Flowseal Per-DC غیرفعال شد</string>
+    <string name="MirrlyPowerRecAppliedDual">اجرای هم‌زمان غیرفعال شد</string>
     <string name="MirrlyPowerUnitMah">mAh</string>
     <string name="MirrlyPowerUnitMa">mA</string>
     <string name="MirrlyPowerUnitMw">mW</string>
@@ -988,8 +1000,7 @@
     <string name="MirrlyNotifTagMobileMin">موبایل • %1$d دقیقه</string>
     <string name="MirrlyNotifShadeHeader">رفتار در نوار اعلان</string>
     <string name="MirrlyNotifKeepDeleted">حفظ پیام‌های حذف‌شده</string>
-    <string name="MirrlyNotifQuietScreenOn">بی‌صدا هنگام روشن بودن صفحه</string>
-    <string name="MirrlyNotifShadeHint">از پاک شدن پیام‌های حذف‌شده در نوار اعلان جلوگیری می‌کند و هنگام روشن بودن صفحه هشدار صوتی را بی‌صدا نگه می‌دارد.</string>
+    <string name="MirrlyNotifShadeHint">پیام‌های حذف‌شده را با برچسب حذف در نوار اعلان نگه می‌دارد.</string>
     <string name="MirrlyNotifDeletedPrefix">[حذف‌شده]</string>
     <string name="MirrlyNotifActionsHeader">دکمه‌های داخل اعلان</string>
     <string name="MirrlyNotifActionReplyToggle">دکمه پاسخ</string>
@@ -1187,6 +1198,14 @@
     <string name="MirrlyGhostReadChooseTitle">علامت‌گذاری به عنوان خوانده شده</string>
     <string name="MirrlyGhostReadChooseSubtitle">حالت روح فعال است</string>
     <string name="MirrlyGhostSectionSending">رفتار ارسال</string>
+    <string name="MirrlyGhostSectionExtra">حالت مخفی پیشرفته</string>
+    <string name="MirrlyGhostKeepLocalUnread">نگه‌داشتن به‌عنوان خوانده‌نشده</string>
+    <string name="MirrlyGhostDontSendUpload">مخفی کردن وضعیت آپلود</string>
+    <string name="MirrlyGhostDontSaveDrafts">عدم همگام‌سازی پیش‌نویس ابری</string>
+    <string name="MirrlyGhostExtraHint">شمارنده‌های خوانده‌نشده را تا تأیید دستی نگه می‌دارد، پیشرفت آپلود فایل را پنهان می‌کند و پیش‌نویس‌ها را فقط روی دستگاه ذخیره می‌کند.</string>
+    <string name="MirrlyGhostPeekOnline">مشاهده آنلاین بودن</string>
+    <string name="MirrlyGhostPeekOnlineFound">وضعیت به‌روزرسانی شد: %1$s</string>
+    <string name="MirrlyGhostPeekOnlineHidden">زمان دقیق توسط تنظیمات حریم خصوصی پنهان است (%1$s)</string>
     <string name="MirrlyGhostReadOnSend">خواندن هنگام ارسال</string>
     <string name="MirrlyGhostReadOnReaction">خواندن هنگام واکنش</string>
     <string name="MirrlyGhostReadOnPoll">خواندن هنگام رأی‌دهی</string>

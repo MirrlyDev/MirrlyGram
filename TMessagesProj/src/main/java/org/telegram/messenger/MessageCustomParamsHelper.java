@@ -28,6 +28,8 @@ public class MessageCustomParamsHelper {
             !message.voiceTranscriptionRated &&
             !message.voiceTranscriptionForce &&
             message.voiceTranscriptionId == 0 &&
+            !message.voiceTranscriptionLocal &&
+            message.voiceTranscriptionWords == null &&
             !message.premiumEffectWasPlayed &&
             message.originalLanguage == null &&
             message.translatedToLanguage == null &&
@@ -49,6 +51,8 @@ public class MessageCustomParamsHelper {
         toMessage.voiceTranscriptionForce = fromMessage.voiceTranscriptionForce;
         toMessage.voiceTranscriptionRated = fromMessage.voiceTranscriptionRated;
         toMessage.voiceTranscriptionId = fromMessage.voiceTranscriptionId;
+        toMessage.voiceTranscriptionLocal = fromMessage.voiceTranscriptionLocal;
+        toMessage.voiceTranscriptionWords = fromMessage.voiceTranscriptionWords;
         toMessage.premiumEffectWasPlayed = fromMessage.premiumEffectWasPlayed;
         toMessage.originalLanguage = fromMessage.originalLanguage;
         toMessage.translatedToLanguage = fromMessage.translatedToLanguage;
@@ -78,7 +82,10 @@ public class MessageCustomParamsHelper {
         TLObject params;
         switch (version) {
             case 1:
-                params = new Params_v1(message);
+                params = new Params_v1(message, false);
+                break;
+            case 2:
+                params = new Params_v1(message, true);
                 break;
             default:
                 throw new RuntimeException("can't read params version = " + version);
@@ -90,7 +97,7 @@ public class MessageCustomParamsHelper {
         if (isEmpty(message)) {
             return null;
         }
-        TLObject params = new Params_v1(message);
+        TLObject params = new Params_v1(message, true);
         try {
             NativeByteBuffer nativeByteBuffer = new NativeByteBuffer(params.getObjectSize());
             params.serializeToStream(nativeByteBuffer);
@@ -103,12 +110,14 @@ public class MessageCustomParamsHelper {
 
     private static class Params_v1 extends TLObject {
 
-        private final static int VERSION = 1;
+        private final static int VERSION = 2;
         final TLRPC.Message message;
+        final boolean isV2;
         int flags = 0;
 
-        private Params_v1(TLRPC.Message message) {
+        private Params_v1(TLRPC.Message message, boolean isV2) {
             this.message = message;
+            this.isV2 = isV2;
             flags |= message.voiceTranscription != null ? 1 : 0;
             flags |= message.voiceTranscriptionForce ? 2 : 0;
 
@@ -129,10 +138,12 @@ public class MessageCustomParamsHelper {
 
             flags = setFlag(flags, FLAG_13, message.translatedRichMessage != null);
             flags = setFlag(flags, FLAG_14, isCommentEncryptionPreparing(message));
-            flags = setFlag(flags, FLAG_15, message.mirrlyTranslatedOpen);
-            flags = setFlag(flags, FLAG_16, message.mirrlyDeleted);
-            flags = setFlag(flags, FLAG_17, message.mirrlyDeleted && message.mirrlyDeletedByMe);
-            flags = setFlag(flags, FLAG_18, !android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath));
+            flags = setFlag(flags, FLAG_15, message.voiceTranscriptionLocal);
+            flags = setFlag(flags, FLAG_16, message.voiceTranscriptionWords != null);
+            flags = setFlag(flags, FLAG_24, message.mirrlyTranslatedOpen);
+            flags = setFlag(flags, FLAG_25, message.mirrlyDeleted);
+            flags = setFlag(flags, FLAG_26, message.mirrlyDeleted && message.mirrlyDeletedByMe);
+            flags = setFlag(flags, FLAG_27, !android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath));
         }
 
         @Override
@@ -186,9 +197,15 @@ public class MessageCustomParamsHelper {
                 message.translatedRichMessage.serializeToStream(stream);
             }
             if (hasFlag(flags, FLAG_16)) {
+                stream.writeInt32(message.voiceTranscriptionWords.length);
+                for (int w : message.voiceTranscriptionWords) {
+                    stream.writeInt32(w);
+                }
+            }
+            if (hasFlag(flags, FLAG_25)) {
                 stream.writeInt32(message.mirrlyDeletedAt);
             }
-            if (hasFlag(flags, FLAG_18)) {
+            if (hasFlag(flags, FLAG_27)) {
                 stream.writeString(message.mirrlySavedAttachPath);
             }
         }
@@ -246,19 +263,49 @@ public class MessageCustomParamsHelper {
             if (hasFlag(flags, FLAG_13)) {
                 message.translatedRichMessage = TL_iv.RichMessage.TLdeserialize(stream, stream.readInt32(exception), exception);
             }
-            message.mirrlyTranslatedOpen = hasFlag(flags, FLAG_15);
-            message.mirrlyDeleted = hasFlag(flags, FLAG_16);
-            if (message.mirrlyDeleted) {
-                message.mirrlyDeletedAt = stream.readInt32(exception);
-                message.mirrlyDeletedByMe = hasFlag(flags, FLAG_17);
+            if (isV2) {
+                message.voiceTranscriptionLocal = hasFlag(flags, FLAG_15);
+                if (hasFlag(flags, FLAG_16)) {
+                    final int n = stream.readInt32(exception);
+                    message.voiceTranscriptionWords = new int[n];
+                    for (int i = 0; i < n; i++) {
+                        message.voiceTranscriptionWords[i] = stream.readInt32(exception);
+                    }
+                } else {
+                    message.voiceTranscriptionWords = null;
+                }
+                message.mirrlyTranslatedOpen = hasFlag(flags, FLAG_24);
+                message.mirrlyDeleted = hasFlag(flags, FLAG_25);
+                if (message.mirrlyDeleted) {
+                    message.mirrlyDeletedAt = stream.readInt32(exception);
+                    message.mirrlyDeletedByMe = hasFlag(flags, FLAG_26);
+                } else {
+                    message.mirrlyDeletedAt = 0;
+                    message.mirrlyDeletedByMe = false;
+                }
+                if (hasFlag(flags, FLAG_27)) {
+                    message.mirrlySavedAttachPath = stream.readString(exception);
+                    if (!android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath) && android.text.TextUtils.isEmpty(message.attachPath)) {
+                        message.attachPath = message.mirrlySavedAttachPath;
+                    }
+                }
             } else {
-                message.mirrlyDeletedAt = 0;
-                message.mirrlyDeletedByMe = false;
-            }
-            if (hasFlag(flags, FLAG_18)) {
-                message.mirrlySavedAttachPath = stream.readString(exception);
-                if (!android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath) && android.text.TextUtils.isEmpty(message.attachPath)) {
-                    message.attachPath = message.mirrlySavedAttachPath;
+                message.voiceTranscriptionLocal = false;
+                message.voiceTranscriptionWords = null;
+                message.mirrlyTranslatedOpen = hasFlag(flags, FLAG_15);
+                message.mirrlyDeleted = hasFlag(flags, FLAG_16);
+                if (message.mirrlyDeleted) {
+                    message.mirrlyDeletedAt = stream.readInt32(exception);
+                    message.mirrlyDeletedByMe = hasFlag(flags, FLAG_17);
+                } else {
+                    message.mirrlyDeletedAt = 0;
+                    message.mirrlyDeletedByMe = false;
+                }
+                if (hasFlag(flags, FLAG_18)) {
+                    message.mirrlySavedAttachPath = stream.readString(exception);
+                    if (!android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath) && android.text.TextUtils.isEmpty(message.attachPath)) {
+                        message.attachPath = message.mirrlySavedAttachPath;
+                    }
                 }
             }
         }

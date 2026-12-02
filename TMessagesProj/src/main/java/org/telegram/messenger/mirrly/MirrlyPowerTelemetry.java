@@ -87,6 +87,7 @@ public final class MirrlyPowerTelemetry {
     public static final int REC_PUSH_INTERVAL = 1;
     public static final int REC_LIQUID_EVERYWHERE = 2;
     public static final int REC_FLOWSEAL_PER_DC = 3;
+    public static final int REC_DUAL_TRANSPORT = 4;
     public static final int REC_SYSTEM_UNRESTRICTED = 5;
 
     private static final String DB_NAME = "mirrly_power_stats.db";
@@ -2748,6 +2749,15 @@ public final class MirrlyPowerTelemetry {
             @NonNull SystemPowerSnapshot sys
     ) {
         ArrayList<EcoRecommendation> list = new ArrayList<>();
+        if (MirrlyConfig.isDualTransportEnabled()) {
+            list.add(new EcoRecommendation(
+                    REC_DUAL_TRANSPORT,
+                    LocaleController.getString(R.string.MirrlyPowerRecDualTitle),
+                    LocaleController.getString(R.string.MirrlyPowerRecDualDesc),
+                    LocaleController.getString(R.string.MirrlyPowerRecDisableAction)
+            ));
+        }
+
         SharedPreferences notifPrefs = MessagesController.getGlobalNotificationsSettings();
         boolean pushSvc = notifPrefs.getBoolean("pushService", true);
 
