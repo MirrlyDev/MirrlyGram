@@ -230,12 +230,14 @@ public class DownscaleScrollableNoiseSuppressor {
 
     /** How many pixels of the screen are in a pixel of what {@link #drawInline} draws; on the grid of the screen, positions are on a 16 px one. */
     public int getDownsample(int index) {
-        if (!isLiquidGlassEnabled || rectRenderNodesCount == 0) {
+        if (rectRenderNodesCount == 0) {
             return 1;
         }
         final SourcePart sourcePart = rectRenderNodes.get(0);
-        final boolean glass = (index == DRAW_GLASS || index == DRAW_FROSTED_GLASS_NO_SATURATION) && sourcePart.renderNodesForGlass != null;
-        return glass ? sourcePart.renderNodesForGlass.scaleX : sourcePart.renderNodesForBlur.scaleX;
+        final boolean glass = isLiquidGlassEnabled
+                && (index == DRAW_GLASS || index == DRAW_FROSTED_GLASS_NO_SATURATION)
+                && sourcePart.renderNodesForGlass != null;
+        return Math.max(1, glass ? sourcePart.renderNodesForGlass.scaleX : sourcePart.renderNodesForBlur.scaleX);
     }
 
     public class DownscaledRenderNode {
@@ -609,7 +611,7 @@ public class DownscaleScrollableNoiseSuppressor {
         }
 
         private void applyGlassEffects(GlassSettings gs) {
-            final float blurScale = Math.max(0.25f, Math.min(1.45f, gs.blurScale));
+            final float blurScale = Math.max(0.25f, Math.min(2.0f, gs.blurScale));
             final RenderEffect satEffect = RenderNodeEffects.getConfiguredSaturationRenderEffect();
             final float glassBlur = Math.max(0.5f, dpf2(6f) * blurScale);
             final float frostedBlur = Math.max(1.0f, dpf2(isLiquidGlassEnabled ? (40f - 1.66f) : 40f) * blurScale);

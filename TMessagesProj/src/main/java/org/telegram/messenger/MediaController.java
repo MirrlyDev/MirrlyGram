@@ -5082,13 +5082,12 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         } else {
             audioRecorderV2Controller.finishWhenReady();
         }
-        try {
-            feedbackView.performHapticFeedback(
-                    HapticFeedbackConstants.KEYBOARD_TAP,
-                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-            );
-        } catch (Exception ignore) {
-        }
+        org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(
+                feedbackView,
+                HapticFeedbackConstants.KEYBOARD_TAP,
+                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
+                org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI
+        );
         // Posted later, like legacy: the caller resets its recording UI state right after
         // stopRecording(), and a synchronous recordStopped would be handled as a cancel.
         final int account = recordingCurrentAccount;
@@ -5418,9 +5417,12 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
         manualRecording = manual;
         requestRecordAudioFocus(true);
 
-        try {
-            feedbackView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-        } catch (Exception ignore) {}
+        org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(
+                feedbackView,
+                HapticFeedbackConstants.KEYBOARD_TAP,
+                HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
+                org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI
+        );
 
         if (audioRecorderV2Active && !releaseAudioRecorderV2ForNewRecording()) {
             // Posted later, like legacy, so the caller has entered its recording state first.
@@ -5763,9 +5765,12 @@ public class MediaController implements AudioManager.OnAudioFocusChangeListener,
             if (send == 0) {
                 stopRecordingInternal(0, false, 0, false, 0);
             }
-            try {
-                feedbackView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-            } catch (Exception ignore) {}
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(
+                    feedbackView,
+                    HapticFeedbackConstants.KEYBOARD_TAP,
+                    HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING,
+                    org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI
+            );
             AndroidUtilities.runOnUIThread(() -> NotificationCenter.getInstance(recordingCurrentAccount).postNotificationName(NotificationCenter.recordStopped, recordingGuid, send == 2 ? 1 : 0));
         });
     }

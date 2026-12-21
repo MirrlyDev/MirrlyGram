@@ -464,8 +464,11 @@ public class FileRefController extends BaseController {
         cleanupCache();
         CachedResult cachedResult = getCachedResponse(cacheKey);
         if (cachedResult != null) {
-            if (!onRequestComplete(locationKey, parentKey, cachedResult.response, null,false, true)) {
-                responseCache.remove(locationKey);
+            if (!onRequestComplete(locationKey, parentKey, cachedResult.response, null, false, true)) {
+                responseCache.remove(cacheKey);
+                if (!cacheKey.equals(locationKey)) {
+                    responseCache.remove(locationKey);
+                }
             } else {
                 return;
             }
@@ -1102,7 +1105,7 @@ public class FileRefController extends BaseController {
         if (parentKey != null) {
             ArrayList<Requester> arrayList = parentRequester.get(parentKey);
             if (arrayList != null) {
-                for (int q = 0, N = arrayList.size(); q < N; q++) {
+                for (int q = 0; q < arrayList.size(); q++) {
                     Requester requester = arrayList.get(q);
                     if (requester.completed) {
                         continue;
@@ -1110,11 +1113,17 @@ public class FileRefController extends BaseController {
                     if (onRequestComplete(requester.locationKey, null, response, error, cache && !found, fromCache)) {
                         found = true;
                     }
+                    if (fromCache && requester.completed) {
+                        arrayList.remove(q);
+                        q--;
+                    }
                 }
-                if (found) {
+                if (cache && found) {
                     putReponseToCache(cacheKey, response);
                 }
-                parentRequester.remove(parentKey);
+                if (!fromCache || arrayList.isEmpty()) {
+                    parentRequester.remove(parentKey);
+                }
             }
         }
         byte[] result = null;
@@ -1125,7 +1134,7 @@ public class FileRefController extends BaseController {
             return found;
         }
         cacheKey = locationKey;
-        for (int q = 0, N = arrayList.size(); q < N; q++) {
+        for (int q = 0; q < arrayList.size(); q++) {
             Requester requester = arrayList.get(q);
             if (requester.completed) {
                 continue;
@@ -1140,7 +1149,6 @@ public class FileRefController extends BaseController {
                 locationReplacement = new TLRPC.InputFileLocation[1];
                 needReplacement = new boolean[1];
             }
-            requester.completed = true;
             if (response instanceof StoriesController.BotPreview) {
                 StoriesController.BotPreview newStoryItem = (StoriesController.BotPreview) response;
                 if (newStoryItem.media.document != null) {
@@ -1493,14 +1501,24 @@ public class FileRefController extends BaseController {
             }
             if (result != null) {
                 if (onUpdateObjectReference(requester, result, locationReplacement != null ? locationReplacement[0] : null, fromCache)) {
+                    requester.completed = true;
                     found = true;
+                } else if (!fromCache) {
+                    requester.completed = true;
                 }
-            } else {
+            } else if (!fromCache) {
+                requester.completed = true;
                 sendErrorToObject(requester.args, 1);
             }
+            if (fromCache && requester.completed) {
+                arrayList.remove(q);
+                q--;
+            }
         }
-        locationRequester.remove(locationKey);
-        if (found) {
+        if (!fromCache || arrayList.isEmpty()) {
+            locationRequester.remove(locationKey);
+        }
+        if (cache && found) {
             putReponseToCache(cacheKey, response);
         }
         return found;
@@ -2105,13 +2123,16 @@ public class FileRefController extends BaseController {
     }
 
     private void putReponseToCache(String key, TLObject response) {
+        if (key == null || response == null) {
+            return;
+        }
         CachedResult cachedResult = responseCache.get(key);
         if (cachedResult == null) {
             cachedResult = new CachedResult();
-            cachedResult.response = response;
-            cachedResult.firstQueryTime = System.currentTimeMillis();
             responseCache.put(key, cachedResult);
         }
+        cachedResult.response = response;
+        cachedResult.firstQueryTime = System.currentTimeMillis();
     }
 
     private byte[] getFileReference(TLRPC.Document document, ArrayList<TLRPC.Document> alt_documents, TLRPC.InputFileLocation location, boolean[] needReplacement, TLRPC.InputFileLocation[] replacement) {

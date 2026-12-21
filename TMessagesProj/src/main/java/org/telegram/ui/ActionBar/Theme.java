@@ -1594,7 +1594,7 @@ public class Theme {
                     backgroundGradientOverrideColor2 == accent.backgroundGradientOverrideColor2 &&
                     backgroundGradientOverrideColor3 == accent.backgroundGradientOverrideColor3 &&
                     backgroundRotation == accent.backgroundRotation &&
-                    TextUtils.equals(patternSlug, accent.patternSlug) &&
+                    (TextUtils.equals(patternSlug, accent.patternSlug) || (TextUtils.isEmpty(patternSlug) && TextUtils.isEmpty(accent.patternSlug))) &&
                     Math.abs(patternIntensity - accent.patternIntensity) < 0.001;
         }
 
@@ -5531,12 +5531,36 @@ public class Theme {
 
     /** bumped by every theme apply: a background apply that finishes after a newer apply must not overwrite it */
     private static int applyThemeGeneration;
+    private static int activeBackgroundApplyGeneration = -1;
+    private static final Runnable checkAutoNightThemeRunnable = Theme::checkAutoNightThemeConditions;
+
+    public static boolean isApplyingThemeInBackground() {
+        return activeBackgroundApplyGeneration != -1 && activeBackgroundApplyGeneration == applyThemeGeneration;
+    }
+
+    private static void persistLastThemeKey(ThemeInfo themeInfo, boolean nightTheme) {
+        if (themeInfo == null || ApplicationLoader.applicationContext == null) {
+            return;
+        }
+        if (themeInfo.pathToFile == null && themeInfo.assetName == null) {
+            return;
+        }
+        final String key = themeInfo.getKey();
+        final boolean isDark = themeInfo.isDark();
+        SharedPreferences.Editor mainEditor = MessagesController.getGlobalMainSettings().edit();
+        mainEditor.putString(nightTheme ? "nighttheme" : "theme", key);
+        mainEditor.apply();
+        SharedPreferences.Editor themeEditor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
+        themeEditor.putString(nightTheme || isDark ? "lastDarkTheme" : "lastDayTheme", key);
+        themeEditor.apply();
+    }
 
     private static void applyTheme(ThemeInfo themeInfo, boolean save, boolean removeWallpaperOverride, final boolean nightTheme) {
         if (themeInfo == null) {
             return;
         }
         applyThemeGeneration++;
+        activeBackgroundApplyGeneration = -1;
         ThemeEditorView editorView = ThemeEditorView.getInstance();
         if (editorView != null) {
             editorView.destroy();
@@ -5641,14 +5665,21 @@ public class Theme {
             }
             if (!nightTheme && previousTheme == null) {
                 currentDayTheme = themeInfo;
-                if (isCurrentThemeNight()) {
+                if (selectedAutoNightType != AUTO_NIGHT_TYPE_NONE && isCurrentThemeNight()) {
                     switchNightThemeDelay = 2000;
                     lastDelayUpdateTime = SystemClock.elapsedRealtime();
-                    AndroidUtilities.runOnUIThread(Theme::checkAutoNightThemeConditions, 2100);
+                    AndroidUtilities.cancelRunOnUIThread(checkAutoNightThemeRunnable);
+                    AndroidUtilities.runOnUIThread(checkAutoNightThemeRunnable, 2100);
                 }
+            }
+            if (nightTheme && previousTheme == null && save && !switchingNightTheme) {
+                currentNightTheme = themeInfo;
             }
             currentTheme = themeInfo;
             refreshThemeColors();
+            if (previousTheme == null && save) {
+                persistLastThemeKey(themeInfo, nightTheme);
+            }
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -5753,14 +5784,21 @@ public class Theme {
                         }
                         if (!nightTheme && previousTheme == null) {
                             currentDayTheme = themeInfo;
-                            if (isCurrentThemeNight()) {
+                            if (selectedAutoNightType != AUTO_NIGHT_TYPE_NONE && isCurrentThemeNight()) {
                                 switchNightThemeDelay = 2000;
                                 lastDelayUpdateTime = SystemClock.elapsedRealtime();
-                                AndroidUtilities.runOnUIThread(Theme::checkAutoNightThemeConditions, 2100);
+                                AndroidUtilities.cancelRunOnUIThread(checkAutoNightThemeRunnable);
+                                AndroidUtilities.runOnUIThread(checkAutoNightThemeRunnable, 2100);
                             }
+                        }
+                        if (nightTheme && previousTheme == null && save && !switchingNightTheme) {
+                            currentNightTheme = themeInfo;
                         }
                         currentTheme = themeInfo;
                         refreshThemeColors();
+                        if (previousTheme == null && save) {
+                            persistLastThemeKey(themeInfo, nightTheme);
+                        }
                     } catch (Exception e) {
                         FileLog.e(e);
                     }
@@ -5774,6 +5812,7 @@ public class Theme {
                 // only the file is parsed in background: the theme state (color tables, current theme) is changed on
                 // the UI thread, where it is read and written everywhere else
                 final int generation = ++applyThemeGeneration;
+                activeBackgroundApplyGeneration = generation;
                 final Utilities.Callback<SparseIntArray> apply = colors -> AndroidUtilities.runOnUIThread(() -> {
                     if (generation != applyThemeGeneration) {
                         // a newer theme was applied meanwhile
@@ -5782,6 +5821,7 @@ public class Theme {
                         }
                         return;
                     }
+                    activeBackgroundApplyGeneration = -1;
                     currentColorsNoAccent = colors;
                     next.run();
                 });
@@ -5806,14 +5846,21 @@ public class Theme {
             }
             if (!nightTheme && previousTheme == null) {
                 currentDayTheme = themeInfo;
-                if (isCurrentThemeNight()) {
+                if (selectedAutoNightType != AUTO_NIGHT_TYPE_NONE && isCurrentThemeNight()) {
                     switchNightThemeDelay = 2000;
                     lastDelayUpdateTime = SystemClock.elapsedRealtime();
-                    AndroidUtilities.runOnUIThread(Theme::checkAutoNightThemeConditions, 2100);
+                    AndroidUtilities.cancelRunOnUIThread(checkAutoNightThemeRunnable);
+                    AndroidUtilities.runOnUIThread(checkAutoNightThemeRunnable, 2100);
                 }
+            }
+            if (nightTheme && previousTheme == null && save && !switchingNightTheme) {
+                currentNightTheme = themeInfo;
             }
             currentTheme = themeInfo;
             refreshThemeColors();
+            if (previousTheme == null && save) {
+                persistLastThemeKey(themeInfo, nightTheme);
+            }
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -6401,10 +6448,14 @@ public class Theme {
     };
 
     public static void setCurrentNightTheme(ThemeInfo theme) {
+        if (theme == null) {
+            return;
+        }
         boolean apply = currentTheme == currentNightTheme;
         currentNightTheme = theme;
-        if (apply) {
-            applyDayNightThemeMaybe(true);
+        saveAutoNightThemeConfig();
+        if (apply && currentTheme != theme) {
+            switchThemeWithReveal(theme, true, -1, null);
         }
     }
 
@@ -6413,6 +6464,8 @@ public class Theme {
     }
 
     public static void cancelAutoNightThemeCallbacks() {
+        AndroidUtilities.cancelRunOnUIThread(checkAutoNightThemeRunnable);
+        switchNightThemeDelay = 0;
         if (selectedAutoNightType != AUTO_NIGHT_TYPE_AUTOMATIC) {
             if (switchNightRunnableScheduled) {
                 switchNightRunnableScheduled = false;

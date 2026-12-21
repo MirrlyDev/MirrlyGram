@@ -30,4 +30,10 @@ interface PluginCellDelegate {
     fun pinPlugin(view: View)
 
     fun canOpenInExternalApp(): Boolean
+
+    fun toggleCardExpanded() {}
+
+    fun toggleDescriptionExpanded() {}
+
+    fun openSafeModeSettings() {}
 }

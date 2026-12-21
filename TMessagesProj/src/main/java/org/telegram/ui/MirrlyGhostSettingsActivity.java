@@ -84,6 +84,9 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
     private static final int ID_DONT_SAVE_DRAFTS = 83;
     private static final int ID_EXTRA_SHADOW = 84;
 
+    private static final int ID_OPEN_CONTENT_PRIVACY = 90;
+    private static final int ID_PROTECTION_SHADOW = 93;
+
     private static final int ID_STORIES_HEADER = 60;
     private static final int ID_STORY_WARNING = 61;
     private static final int ID_STORY_WARNING_SHADOW = 62;
@@ -233,13 +236,13 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
         List<Integer> activeAccounts = MirrlyGhostController.getActiveAccounts();
         if (activeAccounts.size() > 1) {
             items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyGhostScopeHeader)));
-            UItem scopeItem = UItem.asButton(
+            items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_SCOPE_PICKER,
                     R.drawable.msg_groups,
-                    LocaleController.getString(R.string.MirrlyGhostScopeRow)
-            );
-            scopeItem.subtext = getEditingScopeLabel();
-            items.add(scopeItem);
+                    LocaleController.getString(R.string.MirrlyGhostScopeRow),
+                    null,
+                    getEditingScopeLabel()
+            ));
             items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyGhostScopeHint)));
         }
 
@@ -262,42 +265,51 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
 
         // Extended Stealth Behavior (AyuGram parity)
         items.add(UItem.asHeader(ID_EXTRA_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionExtra)));
-        items.add(UItem.asCheck(ID_KEEP_LOCAL_UNREAD, LocaleController.getString(R.string.MirrlyGhostKeepLocalUnread)).setChecked(profile.keepLocalUnread));
-        items.add(UItem.asCheck(ID_DONT_SEND_UPLOAD, LocaleController.getString(R.string.MirrlyGhostDontSendUpload)).setChecked(profile.dontSendUpload));
-        items.add(UItem.asCheck(ID_DONT_SAVE_DRAFTS, LocaleController.getString(R.string.MirrlyGhostDontSaveDrafts)).setChecked(profile.dontSaveDrafts));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_KEEP_LOCAL_UNREAD, LocaleController.getString(R.string.MirrlyGhostKeepLocalUnread), profile.keepLocalUnread));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_DONT_SEND_UPLOAD, LocaleController.getString(R.string.MirrlyGhostDontSendUpload), profile.dontSendUpload));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_DONT_SAVE_DRAFTS, LocaleController.getString(R.string.MirrlyGhostDontSaveDrafts), profile.dontSaveDrafts));
         items.add(UItem.asShadow(ID_EXTRA_SHADOW, LocaleController.getString(R.string.MirrlyGhostExtraHint)));
+
+        // Content & Screen Protection lives in Content Privacy
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_OPEN_CONTENT_PRIVACY,
+                R.drawable.msg_secret,
+                LocaleController.getString(R.string.MirrlyGhostPrivacyLinkTitle),
+                LocaleController.getString(R.string.MirrlyGhostPrivacyLinkValue)
+        ));
+        items.add(UItem.asShadow(ID_PROTECTION_SHADOW, LocaleController.getString(R.string.MirrlyGhostPrivacyLinkHint)));
 
         // Module 5: Sending Behavior
         items.add(UItem.asHeader(ID_SENDING_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionSending)));
-        items.add(UItem.asCheck(ID_READ_ON_SEND, LocaleController.getString(R.string.MirrlyGhostReadOnSend)).setChecked(profile.readOnSend));
-        items.add(UItem.asCheck(ID_READ_ON_REACTION, LocaleController.getString(R.string.MirrlyGhostReadOnReaction)).setChecked(profile.readOnReaction));
-        items.add(UItem.asCheck(ID_READ_ON_POLL, LocaleController.getString(R.string.MirrlyGhostReadOnPoll)).setChecked(profile.readOnPoll));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_READ_ON_SEND, LocaleController.getString(R.string.MirrlyGhostReadOnSend), profile.readOnSend));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_READ_ON_REACTION, LocaleController.getString(R.string.MirrlyGhostReadOnReaction), profile.readOnReaction));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_READ_ON_POLL, LocaleController.getString(R.string.MirrlyGhostReadOnPoll), profile.readOnPoll));
         items.add(UItem.asShadow(ID_READ_ON_INTERACT_SHADOW, LocaleController.getString(R.string.MirrlyGhostReadOnInteractHint)));
 
-        items.add(UItem.asSettingsCell(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_SILENT_SEND_MODE,
                 R.drawable.msg_silent,
                 LocaleController.getString(R.string.MirrlyGhostSilentSend),
                 getSilentSendModeLabel(profile.silentSendMode)
         ));
-        items.add(UItem.asCheck(ID_AUTO_SCHEDULE, LocaleController.getString(R.string.MirrlyGhostAutoSchedule)).setChecked(profile.scheduleMessages));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_AUTO_SCHEDULE, LocaleController.getString(R.string.MirrlyGhostAutoSchedule), profile.scheduleMessages));
         items.add(UItem.asShadow(ID_AUTO_SCHEDULE_SHADOW, LocaleController.getString(R.string.MirrlyGhostAutoScheduleHint)));
 
         // Module 6: Stories Section
         items.add(UItem.asHeader(ID_STORIES_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionStories)));
-        items.add(UItem.asCheck(ID_STORY_WARNING, LocaleController.getString(R.string.MirrlyGhostStoryWarning)).setChecked(profile.storyOpenWarning));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(ID_STORY_WARNING, LocaleController.getString(R.string.MirrlyGhostStoryWarning), profile.storyOpenWarning));
         items.add(UItem.asShadow(ID_STORY_WARNING_SHADOW, LocaleController.getString(R.string.MirrlyGhostStoryWarningHint)));
 
         // Module 7: Per-Chat Exceptions Section
         items.add(UItem.asHeader(ID_EXCLUSIONS_HEADER, LocaleController.getString(R.string.MirrlyGhostSectionExclusions)));
-        items.add(UItem.asButton(ID_EXCLUSIONS_ADD, R.drawable.msg_addcontact, LocaleController.getString(R.string.MirrlyGhostAddExclusion)).accent());
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(ID_EXCLUSIONS_ADD, R.drawable.msg_addcontact, LocaleController.getString(R.string.MirrlyGhostAddExclusion), null).accent());
 
         List<MirrlyGhostConfig.DialogExclusion> exclusions = MirrlyGhostConfig.getDialogExclusionsList(getNotifyAccountIndex());
         for (int i = 0; i < exclusions.size(); i++) {
             MirrlyGhostConfig.DialogExclusion ex = exclusions.get(i);
             String name = resolveDialogTitle(ex.dialogId);
             String badge = buildExclusionBadge(ex);
-            UItem it = UItem.asSettingsCell(
+            UItem it = MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_EXCLUSION_ITEM_BASE + i,
                     R.drawable.mirrly_settings_ghost,
                     name,
@@ -308,18 +320,20 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
         }
 
         if (!exclusions.isEmpty()) {
-            items.add(UItem.asButton(
+            items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_EXCLUSIONS_RESET_ALL,
                     R.drawable.msg_delete,
-                    LocaleController.getString(R.string.MirrlyGhostResetAllExclusions)
+                    LocaleController.getString(R.string.MirrlyGhostResetAllExclusions),
+                    null
             ).red());
         }
         items.add(UItem.asShadow(ID_EXCLUSIONS_HINT, LocaleController.getString(R.string.MirrlyGhostExclusionsHint)));
 
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_RESET,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyGhostResetRow)
+                LocaleController.getString(R.string.MirrlyGhostResetRow),
+                null
         ).red());
     }
 
@@ -380,6 +394,10 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
         }
         if (item.id == ID_DONT_SAVE_DRAFTS) {
             handleDontSaveDraftsToggle(view);
+            return;
+        }
+        if (item.id == ID_OPEN_CONTENT_PRIVACY) {
+            presentFragment(new MirrlyPrivacyProtectionActivity());
             return;
         }
         if (item.id == ID_STORY_WARNING) {
@@ -876,6 +894,29 @@ public class MirrlyGhostSettingsActivity extends MirrlyBaseSettingsFragment
                 int opt = optCell.getBoundOption();
                 if (opt >= 0 && opt < CORE_OPTION_IDS.length) {
                     optCell.updateState(profile.isOptionEnabled(opt), profile.isOptionLocked(opt), animated);
+                }
+            } else if (child instanceof MirrlyUiKit.IconSwitchCell && listView.adapter != null) {
+                int pos = listView.getChildAdapterPosition(child);
+                UItem item = listView.adapter.getItem(pos);
+                if (item != null) {
+                    MirrlyUiKit.IconSwitchCell cell = (MirrlyUiKit.IconSwitchCell) child;
+                    if (item.id == ID_KEEP_LOCAL_UNREAD) {
+                        cell.setChecked(profile.keepLocalUnread);
+                    } else if (item.id == ID_DONT_SEND_UPLOAD) {
+                        cell.setChecked(profile.dontSendUpload);
+                    } else if (item.id == ID_DONT_SAVE_DRAFTS) {
+                        cell.setChecked(profile.dontSaveDrafts);
+                    } else if (item.id == ID_READ_ON_SEND) {
+                        cell.setChecked(profile.readOnSend);
+                    } else if (item.id == ID_READ_ON_REACTION) {
+                        cell.setChecked(profile.readOnReaction);
+                    } else if (item.id == ID_READ_ON_POLL) {
+                        cell.setChecked(profile.readOnPoll);
+                    } else if (item.id == ID_AUTO_SCHEDULE) {
+                        cell.setChecked(profile.scheduleMessages);
+                    } else if (item.id == ID_STORY_WARNING) {
+                        cell.setChecked(profile.storyOpenWarning);
+                    }
                 }
             } else if (child instanceof org.telegram.ui.Cells.TextInfoPrivacyCell && listView.adapter != null) {
                 int pos = listView.getChildAdapterPosition(child);

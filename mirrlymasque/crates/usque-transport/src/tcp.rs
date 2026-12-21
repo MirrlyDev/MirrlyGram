@@ -510,6 +510,13 @@ impl FrontendAdmission {
         self.budget.reserve_admission(16 * 16 * 1024 * 2)
     }
 
+    pub(crate) fn reserve_udp_datagram(
+        &self,
+        payload_bytes: usize,
+    ) -> Option<crate::l4::stream::BufferLease> {
+        self.budget.reserve_admission(payload_bytes + 512)
+    }
+
     pub(crate) fn reserve_udp_dns_query(
         &self,
         query_bytes: usize,

@@ -65,7 +65,9 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.mirrly.MirrlyBatteryProfiler;
 import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyPowerPolicy;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry.CollectionStatus;
@@ -112,6 +114,7 @@ import org.telegram.ui.Components.voip.CellFlickerDrawable;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
+import org.telegram.utils.glass.GlassPowerController;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -138,8 +141,10 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     private static final int ID_RING_CHART = 11;
     private static final int ID_OVERVIEW_KPI = 12;
     private static final int ID_ENGINE_DETAIL_BTN = 13;
+    private static final int ID_ENGINE_BENCHMARK_BTN = 14;
     private static final int ID_MODULE_BASE = 100;         // 100..105
     private static final int ID_MODULE_SETTING_BASE = 200; // 200 + moduleId * 20 + idx
+    private static final int ID_MODULE_TUNE_BASE = 350;    // 350 + moduleId
     private static final int ID_MODULE_ACTION_BASE = 400;  // 400 + moduleId
 
     // Tab 2 (Analytics) item IDs
@@ -147,8 +152,10 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     private static final int ID_ANALYTICS_PROGRESS = 19;
     private static final int ID_CHART_STACK_BAR = 21;
     private static final int ID_CHART_ENGINE_TRANSPORT = 22;
+    private static final int ID_CHART_COMPARISON = 23;
     private static final int ID_CHART_CLOCK_24H = 24;
     private static final int ID_SYSTEM_POWER_CARD = 25;
+    private static final int ID_CALIBRATION_BTN_ANALYTICS = 26;
     private static final int ID_COPY_REPORT_BTN = 27;
     private static final int ID_RESET_STATS_BTN = 28;
 
@@ -160,11 +167,19 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     private static final int ID_ECO_FLAG_LIQUID = 34;
     private static final int ID_ECO_FLAG_BLUR = 35;
     private static final int ID_ECO_FLAG_VIBRATION = 36;
+    private static final int ID_ECO_FLAG_GLASS_QUALITY = 39;
+    private static final int ID_ECO_FLAG_LITEMODE = 45;
 
-    private static final int ID_PUSH_INTERVAL_SEG = 40;
-    private static final int ID_PUSH_SERVICE_TOGGLE = 41;
-    private static final int ID_PUSH_CONN_TOGGLE = 42;
-    private static final int ID_PUSH_UNRESTRICTED_ROW = 43;
+    private static final int ID_PUSH_WIFI_ROW = 46;
+    private static final int ID_PUSH_MOBILE_ROW = 47;
+    private static final int ID_POWER_PROFILE_ROW = 48;
+    private static final int ID_ECO_THERMAL_ROW = 49;
+    private static final int ID_ECO_PAUSE_CHARGE_TOGGLE = 50;
+
+    private static final int ID_VIBRATION_DISABLE_ALL = 54;
+    private static final int ID_VIBRATION_CONFIGURE = 55;
+    private static final int ID_CALIBRATION_BTN_CONTROL = 59;
+
     private static final int ID_OPEN_MIRRLY_NOTIF_SETTINGS = 44;
 
     private static final int ID_OPEN_TG_LITEMODE = 60;
@@ -183,7 +198,6 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
 
     private int selectedPeriod = MirrlyPowerTelemetry.PERIOD_24H;
     private int selectedRingModuleId = -1;
-    private boolean ringShowMah = false;
     private final boolean[] expandedModules = new boolean[MirrlyPowerTelemetry.MODULE_COUNT];
 
     @Nullable
@@ -195,6 +209,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     // Cached StatisticActivity.ChartViewData instances rebuilt only when report changes
     private StatisticActivity.ChartViewData chartModulesData;
     private StatisticActivity.ChartViewData chartEngineTransportData;
+    private StatisticActivity.ChartViewData chartComparisonData;
     private StatisticActivity.ChartViewData chartClock24hData;
 
     private boolean livePollingActive = false;
@@ -205,6 +220,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             if (!livePollingActive || finishing) {
                 return;
             }
+            MirrlyPowerTelemetry.sampleIfDueAsync();
             MirrlyPowerTelemetry.refreshLiveSensorsAsync(snap -> {
                 if (!livePollingActive || finishing) {
                     return;
@@ -247,6 +263,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyGlassSettingsDidChange);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyVibrationSettingsChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyInterfaceSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
         return super.onFragmentCreate();
     }
@@ -261,6 +278,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyGlassSettingsDidChange);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyVibrationSettingsChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyInterfaceSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
@@ -502,7 +520,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 || id == NotificationCenter.mirrlyNotificationSettingsChanged
                 || id == NotificationCenter.proxySettingsChanged
                 || id == NotificationCenter.mirrlyGlassSettingsDidChange
-                || id == NotificationCenter.mirrlyVibrationSettingsChanged) {
+                || id == NotificationCenter.mirrlyVibrationSettingsChanged
+                || id == NotificationCenter.mirrlyInterfaceSettingsChanged) {
             reloadReportAsync(true);
         }
     }
@@ -536,6 +555,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 LocaleController.getString(R.string.MirrlyPowerChartEngineTransportsTitle),
                 2,
                 report.engineTransportChartJson,
+                false
+        );
+        chartComparisonData = buildChartViewData(
+                LocaleController.getString(R.string.MirrlyPowerChartComparisonTitle),
+                0,
+                report.deviceComparisonChartJson,
                 false
         );
         chartClock24hData = buildChartViewData(
@@ -646,6 +671,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             reloadReportAsync(true);
             BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPowerRefreshedToast)).show();
         });
+        options.add(R.drawable.msg_settings, LocaleController.getString(R.string.MirrlyPowerCalibrationRow), () ->
+                MirrlyPowerSheets.showTelemetryCalibrationSheet(this, getResourceProvider(), liveSystemSnapshot, currentReport, () -> reloadReportAsync(true)));
         options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyPowerMenuCopyReport), this::copyFullReport);
         options.add(R.drawable.msg_delete, LocaleController.getString(R.string.MirrlyPowerMenuReset), true, this::confirmResetStats);
         options.setBlur(true);
@@ -1090,30 +1117,6 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 ).show();
                 break;
             }
-            case MirrlyPowerTelemetry.REC_FLOWSEAL_PER_DC: {
-                MirrlyConfig.setFlowsealPerDcEnabled(false);
-                BulletinFactory.of(this).createUndoBulletin(
-                        LocaleController.getString(R.string.MirrlyPowerRecAppliedFlowseal),
-                        () -> {
-                            MirrlyConfig.setFlowsealPerDcEnabled(true);
-                            reloadReportAsync(true);
-                        },
-                        null
-                ).show();
-                break;
-            }
-            case MirrlyPowerTelemetry.REC_DUAL_TRANSPORT: {
-                MirrlyConfig.setDualTransportEnabled(false);
-                BulletinFactory.of(this).createUndoBulletin(
-                        LocaleController.getString(R.string.MirrlyPowerRecAppliedDual),
-                        () -> {
-                            MirrlyConfig.setDualTransportEnabled(true);
-                            reloadReportAsync(true);
-                        },
-                        null
-                ).show();
-                break;
-            }
             case MirrlyPowerTelemetry.REC_SYSTEM_UNRESTRICTED:
                 openBatteryOptimizationSettings();
                 break;
@@ -1273,13 +1276,14 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     }
 
     private void fillOverviewTab(ArrayList<UItem> items) {
+        int displayUnit = MirrlyConfig.getPowerDisplayUnit();
         items.add(ThreeSegmentCardCell.Factory.of(ID_PERIOD_OVERVIEW, buildPeriodSegmentSpec()));
         items.add(MirrlyPowerRingView.Factory.of(
                 ID_RING_CHART,
                 new RingSpec(
                         currentReport,
                         selectedRingModuleId,
-                        ringShowMah,
+                        displayUnit,
                         reportGeneration,
                         moduleId -> {
                             selectedRingModuleId = (selectedRingModuleId == moduleId) ? -1 : moduleId;
@@ -1289,7 +1293,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                             syncAllAdaptersWithoutNotify();
                         },
                         () -> {
-                            ringShowMah = !ringShowMah;
+                            int nextUnit = (MirrlyConfig.getPowerDisplayUnit() + 1) % 3;
+                            MirrlyConfig.setPowerDisplayUnit(nextUnit);
                             syncAllAdaptersWithoutNotify();
                         }
                 )
@@ -1297,18 +1302,19 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
 
         items.add(MirrlyPowerOverviewCell.Factory.of(
                 ID_OVERVIEW_KPI,
-                new OverviewSpec(currentReport, liveSystemSnapshot, reportGeneration)
+                new OverviewSpec(currentReport, liveSystemSnapshot, displayUnit, reportGeneration)
         ));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyPowerModulesHeader)));
         PowerReport r = currentReport;
+        int voltageMv = liveSystemSnapshot.getEffectiveEnergyVoltageMv();
         if (r != null && r.rankedModules != null) {
             for (ModuleReport mod : r.rankedModules) {
                 boolean expanded = expandedModules[mod.moduleId];
                 items.add(ModuleImpactCell.Factory.of(
                         ID_MODULE_BASE + mod.moduleId,
-                        new ModuleRowSpec(mod, expanded, reportGeneration)
+                        new ModuleRowSpec(mod, expanded, displayUnit, voltageMv, reportGeneration)
                 ));
                 if (expanded) {
                     for (int i = 0; i < mod.settings.size(); i++) {
@@ -1318,22 +1324,33 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                                 new SettingRowSpec(si.title, si.status, si.active, si.isSaving)
                         ));
                     }
+                    items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                            ID_MODULE_TUNE_BASE + mod.moduleId,
+                            R.drawable.msg_settings,
+                            LocaleController.getString(R.string.MirrlyPowerModTuneBtn),
+                            null
+                    ).accent());
+
                     if (mod.moduleId == MirrlyPowerTelemetry.MODULE_ENGINE) {
-                        UItem detailAction = UItem.asButton(
+                        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                                 ID_ENGINE_DETAIL_BTN,
                                 R.drawable.msg_stats,
-                                LocaleController.getString(R.string.MirrlyPowerEngineDetailedReportBtn)
-                        );
-                        detailAction.accent();
-                        items.add(detailAction);
+                                LocaleController.getString(R.string.MirrlyPowerEngineDetailedReportBtn),
+                                null
+                        ).accent());
+                        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                                ID_ENGINE_BENCHMARK_BTN,
+                                R.drawable.msg_speed,
+                                LocaleController.getString(R.string.MirrlyBenchTitle),
+                                null
+                        ).accent());
                     }
-                    UItem openAction = UItem.asButton(
+                    items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                             ID_MODULE_ACTION_BASE + mod.moduleId,
                             R.drawable.msg_settings,
-                            LocaleController.getString(R.string.MirrlyPowerOpenModuleSettings)
-                    );
-                    openAction.accent();
-                    items.add(openAction);
+                            LocaleController.getString(R.string.MirrlyPowerOpenModuleSettings),
+                            null
+                    ).accent());
                 }
             }
         }
@@ -1362,30 +1379,40 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 items.add(EngineTransportChartFactory.of(ID_CHART_ENGINE_TRANSPORT, new ChartSpec(chartEngineTransportData, sharedChartUi, reportGeneration)));
                 items.add(UItem.asShadow(null));
             }
+            if (chartComparisonData != null && !chartComparisonData.isEmpty) {
+                items.add(ComparisonLineChartFactory.of(ID_CHART_COMPARISON, new ChartSpec(chartComparisonData, sharedChartUi, reportGeneration)));
+                items.add(UItem.asShadow(null));
+            }
             if (chartClock24hData != null && !chartClock24hData.isEmpty) {
                 items.add(Clock24hChartFactory.of(ID_CHART_CLOCK_24H, new ChartSpec(chartClock24hData, sharedChartUi, reportGeneration)));
                 items.add(UItem.asShadow(null));
             }
         }
 
-        items.add(SystemPowerCardCell.Factory.of(ID_SYSTEM_POWER_CARD, new SystemCardSpec(liveSystemSnapshot, reportGeneration)));
+        items.add(SystemPowerCardCell.Factory.of(ID_SYSTEM_POWER_CARD, new SystemCardSpec(liveSystemSnapshot, r, reportGeneration)));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyPowerSystemFootnote)));
 
-        UItem copyBtn = UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_CALIBRATION_BTN_ANALYTICS,
+                R.drawable.msg_settings,
+                LocaleController.getString(R.string.MirrlyPowerCalibrationRow),
+                getCalibrationFactorText(),
+                getCalibrationModeTag()
+        ).accent());
+
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_COPY_REPORT_BTN,
                 R.drawable.msg_copy,
-                LocaleController.getString(R.string.MirrlyPowerMenuCopyReport)
-        );
-        copyBtn.accent();
-        items.add(copyBtn);
+                LocaleController.getString(R.string.MirrlyPowerMenuCopyReport),
+                null
+        ).accent());
 
-        UItem resetBtn = UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_RESET_STATS_BTN,
                 R.drawable.msg_delete,
-                LocaleController.getString(R.string.MirrlyPowerMenuReset)
-        );
-        resetBtn.red();
-        items.add(resetBtn);
+                LocaleController.getString(R.string.MirrlyPowerMenuReset),
+                null
+        ).red());
         items.add(UItem.asShadow(null));
     }
 
@@ -1400,11 +1427,21 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             items.add(UItem.asShadow(null));
         }
 
+        // Power Profile Preset Selector
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyPowerProfileHeader)));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_POWER_PROFILE_ROW,
+                R.drawable.settings_power,
+                LocaleController.getString(R.string.MirrlyPowerProfileRow),
+                getPowerProfileLabel()
+        ));
+        items.add(UItem.asShadow(null));
+
         final boolean ecoArmed = MirrlyPowerPolicy.isAutoEcoArmed();
         final boolean ecoActive = MirrlyPowerPolicy.isAutoEcoActive();
         lastKnownEcoActive = ecoActive;
 
-        // Auto-Eco section (rules are checkboxes, NOT live manual switches)
+        // Auto-Eco Triggers & Lossless Rules
         items.add(PowerEcoSliderCell.Factory.of(
                 ID_ECO_SLIDER,
                 new EcoSliderSpec(
@@ -1422,6 +1459,21 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 LocaleController.getString(R.string.MirrlyPowerFollowSystemSaver),
                 MirrlyConfig.isPowerFollowSystemSaver()
         ));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                    ID_ECO_THERMAL_ROW,
+                    R.drawable.msg_info,
+                    LocaleController.getString(R.string.MirrlyPowerEcoThermalRow),
+                    getThermalTriggerLabel()
+            ));
+        }
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_ECO_PAUSE_CHARGE_TOGGLE,
+                R.drawable.msg_speed,
+                LocaleController.getString(R.string.MirrlyPowerEcoPauseChargeToggle),
+                MirrlyConfig.isPowerEcoPauseOnCharge()
+        ));
+
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyPowerAutoEcoActionsHeader)));
         items.add(EcoRuleCheckCell.Factory.of(
                 ID_ECO_FLAG_PUSH,
@@ -1451,6 +1503,15 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 )
         ));
         items.add(EcoRuleCheckCell.Factory.of(
+                ID_ECO_FLAG_GLASS_QUALITY,
+                new EcoRuleSpec(
+                        LocaleController.getString(R.string.MirrlyPowerEcoRuleGlassQuality),
+                        MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY),
+                        ecoArmed,
+                        ecoActive
+                )
+        ));
+        items.add(EcoRuleCheckCell.Factory.of(
                 ID_ECO_FLAG_VIBRATION,
                 new EcoRuleSpec(
                         LocaleController.getString(R.string.MirrlyPowerEcoRuleVibration),
@@ -1459,90 +1520,62 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                         ecoActive
                 )
         ));
+        items.add(EcoRuleCheckCell.Factory.of(
+                ID_ECO_FLAG_LITEMODE,
+                new EcoRuleSpec(
+                        LocaleController.getString(R.string.MirrlyPowerEcoRuleLiteMode),
+                        MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_LITEMODE),
+                        ecoArmed,
+                        ecoActive
+                )
+        ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyPowerAutoEcoHint)));
 
-        // Background push keep-alive section (active network profile + link to full Notifications screen)
+        // Canonical Vibration & Haptics controls (moved from Chats; covers whole app including calls/notifications)
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVibrationHeader)));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_VIBRATION_DISABLE_ALL,
+                R.drawable.msg_silent,
+                LocaleController.getString(R.string.MirrlyVibrationDisableAll),
+                MirrlyConfig.isDisableAllVibrations()
+        ));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_VIBRATION_CONFIGURE,
+                R.drawable.msg_customize,
+                LocaleController.getString(R.string.MirrlyVibConfigureRow),
+                formatVibrationProfileValue(),
+                formatVibrationSubtext()
+        ));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVibrationDisableAllHint)));
+
+        // Notifications & Background push delivery link (single source of truth in Notifications screen)
         boolean onWifi = MirrlyPowerPolicy.isCurrentlyOnWifi();
-        items.add(UItem.asHeader(LocaleController.getString(
-                onWifi ? R.string.MirrlyNotifWifiHeader : R.string.MirrlyNotifMobileHeader
-        )));
-        int userMin = onWifi ? MirrlyConfig.getPowerPushWifiIntervalMinutes() : MirrlyConfig.getPowerPushMobileIntervalMinutes();
-        if (onWifi) {
-            int intervalIdx = userMin >= MirrlyConfig.POWER_PUSH_WIFI_20_MIN ? 2
-                    : (userMin >= MirrlyConfig.POWER_PUSH_WIFI_10_MIN ? 1 : 0);
-            items.add(ThreeSegmentCardCell.Factory.of(
-                    ID_PUSH_INTERVAL_SEG,
-                    new ThreeSegmentSpec(
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_WIFI_5_MIN),
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_WIFI_10_MIN),
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_WIFI_20_MIN),
-                            intervalIdx,
-                            idx -> {
-                                int target = idx == 2 ? MirrlyConfig.POWER_PUSH_WIFI_20_MIN
-                                        : (idx == 1 ? MirrlyConfig.POWER_PUSH_WIFI_10_MIN : MirrlyConfig.POWER_PUSH_WIFI_5_MIN);
-                                MirrlyConfig.setPowerPushWifiIntervalMinutes(target);
-                                syncAllAdaptersWithoutNotify();
-                            }
-                    )
-            ));
-        } else {
-            int intervalIdx = userMin >= MirrlyConfig.POWER_PUSH_MOBILE_10_MIN ? 2
-                    : (userMin >= MirrlyConfig.POWER_PUSH_MOBILE_3_MIN ? 1 : 0);
-            items.add(ThreeSegmentCardCell.Factory.of(
-                    ID_PUSH_INTERVAL_SEG,
-                    new ThreeSegmentSpec(
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_MOBILE_2_MIN),
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_MOBILE_3_MIN),
-                            LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.POWER_PUSH_MOBILE_10_MIN),
-                            intervalIdx,
-                            idx -> {
-                                int target = idx == 2 ? MirrlyConfig.POWER_PUSH_MOBILE_10_MIN
-                                        : (idx == 1 ? MirrlyConfig.POWER_PUSH_MOBILE_3_MIN : MirrlyConfig.POWER_PUSH_MOBILE_2_MIN);
-                                MirrlyConfig.setPowerPushMobileIntervalMinutes(target);
-                                syncAllAdaptersWithoutNotify();
-                            }
-                    )
-            ));
-        }
-        SharedPreferences notifPrefs = MessagesController.getGlobalNotificationsSettings();
-        boolean pushServiceOn = notifPrefs.getBoolean("pushService", true);
-        boolean pushConnOn = notifPrefs.getBoolean("pushConnection", true);
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_PUSH_SERVICE_TOGGLE,
-                R.drawable.msg_notifications,
-                LocaleController.getString(R.string.NotificationsService),
-                pushServiceOn
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_PUSH_CONN_TOGGLE,
-                R.drawable.msg_speed,
-                LocaleController.getString(R.string.NotificationsServiceConnection),
-                pushConnOn
-        ));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            items.add(UItem.asButton(
-                    ID_PUSH_UNRESTRICTED_ROW,
-                    R.drawable.msg_info,
-                    LocaleController.getString(R.string.MirrlyPowerUnrestrictedShort),
-                    liveSystemSnapshot.ignoringBatteryOptimizations
-                            ? LocaleController.getString(R.string.MirrlyPowerStateOn)
-                            : LocaleController.getString(R.string.MirrlyPowerStateOptimized)
-            ));
-        }
-        UItem openNotifSettings = UItem.asButton(
+        int wifiMin = MirrlyConfig.getPowerPushWifiIntervalMinutes();
+        int mobMin = MirrlyConfig.getPowerPushMobileIntervalMinutes();
+        int userMin = onWifi ? wifiMin : mobMin;
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyPowerPushLinkTitle)));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_OPEN_MIRRLY_NOTIF_SETTINGS,
-                R.drawable.msg_settings,
-                LocaleController.getString(R.string.MirrlySettingsNotificationsTitle)
-        );
-        openNotifSettings.accent();
-        items.add(openNotifSettings);
+                R.drawable.settings_sounds,
+                LocaleController.getString(R.string.MirrlySettingsNotificationsTitle),
+                MirrlyNotificationsSettingsActivity.getShortHubBadge(),
+                LocaleController.getString(R.string.MirrlyPowerPushLinkTitle)
+        ).accent());
         int effMin = MirrlyPowerPolicy.getEffectivePushKeepAliveMinutes();
         String pushHint = ecoActive && effMin > userMin
                 ? LocaleController.formatString(R.string.MirrlyPowerPushHintEcoOverride, effMin)
-                : LocaleController.getString(R.string.MirrlyPowerPushHint);
+                : LocaleController.getString(R.string.MirrlyPowerPushLinkHint);
         items.add(UItem.asShadow(pushHint));
 
-        // Optional shortcut to stock Telegram LiteMode
+        // Calibration & Telegram Power Saving
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_CALIBRATION_BTN_CONTROL,
+                R.drawable.msg_settings,
+                LocaleController.getString(R.string.MirrlyPowerCalibrationRow),
+                getCalibrationFactorText(),
+                getCalibrationModeTag()
+        ).accent());
+
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_TG_LITEMODE,
                 IconBackgroundColors.ORANGE_DEEP.top,
@@ -1552,6 +1585,56 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 LocaleController.getString(R.string.MirrlyPowerOpenTelegramLiteModeSub)
         ));
         items.add(UItem.asShadow(null));
+    }
+
+    @NonNull
+    private String getPowerProfileLabel() {
+        switch (MirrlyConfig.getPowerProfile()) {
+            case MirrlyConfig.POWER_PROFILE_MAX_BATTERY:
+                return LocaleController.getString(R.string.MirrlyPowerProfileMaxBattery);
+            case MirrlyConfig.POWER_PROFILE_PERFORMANCE:
+                return LocaleController.getString(R.string.MirrlyPowerProfilePerformance);
+            case MirrlyConfig.POWER_PROFILE_CUSTOM:
+                return LocaleController.getString(R.string.MirrlyPowerProfileCustom);
+            case MirrlyConfig.POWER_PROFILE_BALANCED:
+            default:
+                return LocaleController.getString(R.string.MirrlyPowerProfileBalanced);
+        }
+    }
+
+    @NonNull
+    private String getThermalTriggerLabel() {
+        switch (MirrlyConfig.getPowerEcoThermalLevel()) {
+            case MirrlyConfig.POWER_THERMAL_ECO_OFF:
+                return LocaleController.getString(R.string.MirrlyPowerEcoThermalOff);
+            case MirrlyConfig.POWER_THERMAL_ECO_LIGHT:
+                return LocaleController.getString(R.string.MirrlyPowerEcoThermalLight);
+            case MirrlyConfig.POWER_THERMAL_ECO_SEVERE:
+                return LocaleController.getString(R.string.MirrlyPowerEcoThermalSevere);
+            case MirrlyConfig.POWER_THERMAL_ECO_MODERATE:
+            default:
+                return LocaleController.getString(R.string.MirrlyPowerEcoThermalModerate);
+        }
+    }
+
+    @NonNull
+    private String getCalibrationFactorText() {
+        double autoF = MirrlyConfig.getPowerCalibrationMode() == MirrlyConfig.POWER_CALIBRATION_OEM_COULOMB
+                ? liveSystemSnapshot.calSnapshot.compositeFactor
+                : 1.0;
+        return String.format(Locale.US, "%.2fx", autoF * MirrlyConfig.getPowerCalibrationScale());
+    }
+
+    @NonNull
+    private String getCalibrationModeTag() {
+        if (MirrlyConfig.getPowerCalibrationMode() != MirrlyConfig.POWER_CALIBRATION_OEM_COULOMB) {
+            return LocaleController.getString(R.string.MirrlyPowerModeRawTag);
+        }
+        int conf = liveSystemSnapshot.calSnapshot.confidencePercent;
+        if (conf > 0) {
+            return LocaleController.formatString(R.string.MirrlyPowerModeAutoCalPctTag, conf);
+        }
+        return LocaleController.getString(R.string.MirrlyPowerModeCalibratedTag);
     }
 
     private void handleEcoStateFeedbackAndRefresh() {
@@ -1593,6 +1676,14 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             updateTabAdapter(TAB_OVERVIEW, true);
             return;
         }
+        if (id >= ID_MODULE_TUNE_BASE && id < ID_MODULE_TUNE_BASE + MirrlyPowerTelemetry.MODULE_COUNT) {
+            int moduleId = id - ID_MODULE_TUNE_BASE;
+            PowerReport r = currentReport;
+            if (r != null && r.modulesById != null && moduleId >= 0 && moduleId < r.modulesById.length) {
+                MirrlyPowerSheets.showModuleTuneSheet(this, getResourceProvider(), r.modulesById[moduleId], r, () -> reloadReportAsync(true));
+            }
+            return;
+        }
         if (id >= ID_MODULE_ACTION_BASE && id < ID_MODULE_ACTION_BASE + MirrlyPowerTelemetry.MODULE_COUNT) {
             openModuleSettings(id - ID_MODULE_ACTION_BASE);
             return;
@@ -1606,9 +1697,38 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 }
                 break;
             }
+            case ID_ENGINE_BENCHMARK_BTN: {
+                presentFragment(new MirrlyEngineBenchmarkActivity());
+                break;
+            }
 
-            case ID_PUSH_UNRESTRICTED_ROW:
-                openBatteryOptimizationSettings();
+            case ID_CALIBRATION_BTN_ANALYTICS:
+            case ID_CALIBRATION_BTN_CONTROL:
+                MirrlyPowerSheets.showTelemetryCalibrationSheet(this, getResourceProvider(), liveSystemSnapshot, currentReport, () -> reloadReportAsync(true));
+                break;
+
+            case ID_POWER_PROFILE_ROW:
+                MirrlyPowerSheets.showPowerProfileSheet(this, getResourceProvider(), () -> reloadReportAsync(true));
+                break;
+
+            case ID_ECO_THERMAL_ROW:
+                MirrlyPowerSheets.showThermalTriggerSheet(this, getResourceProvider(), this::handleEcoStateFeedbackAndRefresh);
+                break;
+
+            case ID_ECO_PAUSE_CHARGE_TOGGLE: {
+                boolean next = !MirrlyConfig.isPowerEcoPauseOnCharge();
+                MirrlyConfig.setPowerEcoPauseOnCharge(next);
+                toggleSwitchInPlace(view, next);
+                handleEcoStateFeedbackAndRefresh();
+                break;
+            }
+
+            case ID_PUSH_WIFI_ROW:
+                MirrlyNotificationsSheets.showIntervalSliderSheet(this, getResourceProvider(), true, () -> reloadReportAsync(true));
+                break;
+
+            case ID_PUSH_MOBILE_ROW:
+                MirrlyNotificationsSheets.showIntervalSliderSheet(this, getResourceProvider(), false, () -> reloadReportAsync(true));
                 break;
 
             case ID_COPY_REPORT_BTN:
@@ -1626,56 +1746,37 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 handleEcoStateFeedbackAndRefresh();
                 break;
             }
-            case ID_ECO_FLAG_PUSH: {
-                boolean next = !MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL);
-                MirrlyConfig.setPowerEcoFlag(MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL, next);
-                toggleEcoRuleInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+            case ID_ECO_FLAG_PUSH:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL);
                 break;
-            }
-            case ID_ECO_FLAG_LIQUID: {
-                boolean next = !MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE);
-                MirrlyConfig.setPowerEcoFlag(MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE, next);
-                toggleEcoRuleInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+            case ID_ECO_FLAG_LIQUID:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE);
                 break;
-            }
-            case ID_ECO_FLAG_BLUR: {
-                boolean next = !MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR);
-                MirrlyConfig.setPowerEcoFlag(MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR, next);
-                toggleEcoRuleInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+            case ID_ECO_FLAG_BLUR:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR);
                 break;
-            }
-            case ID_ECO_FLAG_VIBRATION: {
-                boolean next = !MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS);
-                MirrlyConfig.setPowerEcoFlag(MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS, next);
-                toggleEcoRuleInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+            case ID_ECO_FLAG_VIBRATION:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS);
                 break;
-            }
-            case ID_PUSH_SERVICE_TOGGLE: {
-                SharedPreferences prefs = MessagesController.getGlobalNotificationsSettings();
-                boolean next = !prefs.getBoolean("pushService", true);
-                prefs.edit().putBoolean("pushService", next).apply();
-                ApplicationLoader.startPushService();
+            case ID_ECO_FLAG_GLASS_QUALITY:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY);
+                break;
+            case ID_ECO_FLAG_LITEMODE:
+                toggleEcoFlag(view, MirrlyConfig.POWER_ECO_FLAG_LITEMODE);
+                break;
+
+            case ID_VIBRATION_DISABLE_ALL: {
+                boolean next = !MirrlyConfig.isDisableAllVibrations();
+                MirrlyConfig.setDisableAllVibrations(next);
+                MirrlyConfig.setPowerProfileCustomIfNeeded();
                 toggleSwitchInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+                updateTabAdapter(TAB_CONTROL, true);
                 break;
             }
-            case ID_PUSH_CONN_TOGGLE: {
-                SharedPreferences prefs = MessagesController.getGlobalNotificationsSettings();
-                boolean next = !prefs.getBoolean("pushConnection", true);
-                prefs.edit().putBoolean("pushConnection", next).apply();
-                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                    if (UserConfig.getInstance(a).isClientActivated()) {
-                        ConnectionsManager.getInstance(a).setPushConnectionEnabled(next);
-                    }
-                }
-                toggleSwitchInPlace(view, next);
-                syncAllAdaptersWithoutNotify();
+            case ID_VIBRATION_CONFIGURE:
+                showVibrationCategoriesSheet();
                 break;
-            }
+
             case ID_OPEN_MIRRLY_NOTIF_SETTINGS:
                 presentFragment(new MirrlyNotificationsSettingsActivity());
                 break;
@@ -1684,6 +1785,146 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 presentFragment(new LiteModeSettingsActivity());
                 break;
         }
+    }
+
+    private String formatVibrationProfileValue() {
+        if (MirrlyConfig.isDisableAllVibrations()) {
+            return LocaleController.getString(R.string.MirrlyVibProfileAllOff);
+        }
+        int mask = MirrlyConfig.getVibrationDisabledCategoriesMask();
+        if (mask == 0) {
+            return LocaleController.getString(R.string.MirrlyVibProfileAllOn);
+        }
+        int muted = countMutedVibCategories();
+        if (muted == 4 && !MirrlyConfig.isVibrationCategoryDisabled(MirrlyConfig.VIB_CAT_CALLS)) {
+            return LocaleController.getString(R.string.MirrlyVibProfileCallsOnly);
+        }
+        return LocaleController.formatString(R.string.MirrlyVibPartialStatus, muted);
+    }
+
+    private String formatVibrationSubtext() {
+        ArrayList<String> off = new ArrayList<>(5);
+        if (MirrlyConfig.isVibrationCategoryDisabled(MirrlyConfig.VIB_CAT_UI)) off.add("UI");
+        if (MirrlyConfig.isVibrationCategoryDisabled(MirrlyConfig.VIB_CAT_CALLS)) off.add(LocaleController.getString(R.string.MirrlyVibProfileCallsOnly));
+        if (MirrlyConfig.isVibrationCategoryDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) off.add(LocaleController.getString(R.string.Notifications));
+        if (off.isEmpty()) {
+            return LocaleController.getString(R.string.MirrlyVibProfileAllOn);
+        }
+        return LocaleController.getString(R.string.MirrlyVibProfileCustom);
+    }
+
+    private int countMutedVibCategories() {
+        int count = 0;
+        int[] cats = {
+                MirrlyConfig.VIB_CAT_UI,
+                MirrlyConfig.VIB_CAT_STICKERS,
+                MirrlyConfig.VIB_CAT_NOTIFICATIONS,
+                MirrlyConfig.VIB_CAT_CALLS,
+                MirrlyConfig.VIB_CAT_MINI_APPS
+        };
+        for (int cat : cats) {
+            if (MirrlyConfig.isVibrationCategoryDisabled(cat)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void showVibrationCategoriesSheet() {
+        Context context = getParentActivity();
+        if (context == null) return;
+
+        MirrlyUiKit.SheetScaffold scaffold = MirrlyUiKit.createSheetScaffold(
+                context,
+                getResourceProvider(),
+                R.drawable.msg_customize,
+                LocaleController.getString(R.string.MirrlyVibSheetTitle),
+                formatVibrationProfileValue(),
+                false
+        );
+
+        if (MirrlyPowerPolicy.isAutoEcoActive() && MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS)) {
+            TextView ecoBanner = new TextView(context);
+            ecoBanner.setText(LocaleController.getString(R.string.MirrlyVibEcoNotice));
+            ecoBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+            ecoBanner.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, getResourceProvider()));
+            ecoBanner.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+            ecoBanner.setPadding(dp(14), dp(10), dp(14), dp(10));
+            ecoBanner.setBackground(MirrlyUiKit.createTintedSurfaceDrawable(12, getResourceProvider(), false));
+            scaffold.body.addView(ecoBanner, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 16, 2, 16, 10));
+        }
+
+        final int[] categories = {
+                MirrlyConfig.VIB_CAT_UI,
+                MirrlyConfig.VIB_CAT_STICKERS,
+                MirrlyConfig.VIB_CAT_NOTIFICATIONS,
+                MirrlyConfig.VIB_CAT_CALLS,
+                MirrlyConfig.VIB_CAT_MINI_APPS
+        };
+        final int[] icons = {
+                R.drawable.msg_customize,
+                R.drawable.msg_sticker,
+                R.drawable.msg_notifications,
+                R.drawable.msg_calls,
+                R.drawable.msg_bot
+        };
+        final int[] titles = {
+                R.string.MirrlyVibCatUi,
+                R.string.MirrlyVibCatStickers,
+                R.string.MirrlyVibCatNotifications,
+                R.string.MirrlyVibCatCalls,
+                R.string.MirrlyVibCatMiniApps
+        };
+        final MirrlyUiKit.IconSwitchCell[] cells = new MirrlyUiKit.IconSwitchCell[categories.length];
+
+        Runnable syncUi = () -> {
+            for (int i = 0; i < categories.length; i++) {
+                cells[i].setChecked(!MirrlyConfig.isVibrationCategoryDisabled(categories[i]));
+            }
+            scaffold.subtitleView.setText(formatVibrationProfileValue(), true);
+            updateTabAdapter(TAB_CONTROL, true);
+        };
+
+        LinearLayout presetsRow = MirrlyUiKit.createChipsRow(context);
+        MirrlyUiKit.addPresetChip(presetsRow, getResourceProvider(), LocaleController.getString(R.string.MirrlyVibProfileAllOn), () -> {
+            MirrlyConfig.setVibrationProfile(false, 0);
+            syncUi.run();
+        });
+        MirrlyUiKit.addPresetChip(presetsRow, getResourceProvider(), LocaleController.getString(R.string.MirrlyVibProfileCallsOnly), () -> {
+            int muteOthers = MirrlyConfig.VIB_CAT_ALL & ~MirrlyConfig.VIB_CAT_CALLS;
+            MirrlyConfig.setVibrationProfile(false, muteOthers);
+            syncUi.run();
+        });
+        MirrlyUiKit.addPresetChip(presetsRow, getResourceProvider(), LocaleController.getString(R.string.MirrlyVibProfileAllOff), () -> {
+            MirrlyConfig.setVibrationProfile(true, MirrlyConfig.VIB_CAT_ALL);
+            syncUi.run();
+        });
+        scaffold.body.addView(presetsRow, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 8));
+
+        for (int i = 0; i < categories.length; i++) {
+            final int cat = categories[i];
+            cells[i] = MirrlyUiKit.addSheetSwitchRow(
+                    scaffold.body,
+                    getResourceProvider(),
+                    icons[i],
+                    LocaleController.getString(titles[i]),
+                    !MirrlyConfig.isVibrationCategoryDisabled(cat),
+                    i < categories.length - 1,
+                    enabled -> {
+                        MirrlyConfig.setVibrationCategoryDisabled(cat, !enabled);
+                        syncUi.run();
+                    }
+            );
+        }
+
+        scaffold.sheet.show();
+    }
+
+    private void toggleEcoFlag(@NonNull View view, int flag) {
+        boolean next = !MirrlyConfig.isPowerEcoFlagEnabled(flag);
+        MirrlyConfig.setPowerEcoFlag(flag, next);
+        toggleEcoRuleInPlace(view, next);
+        syncAllAdaptersWithoutNotify();
     }
 
     private void toggleSwitchInPlace(@NonNull View view, boolean checked) {
@@ -1707,6 +1948,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             }
             ModuleReport mod = r.modulesById[moduleId];
             ItemOptions options = ItemOptions.makeOptions(this, view);
+            options.add(R.drawable.msg_settings, LocaleController.getString(R.string.MirrlyPowerModTuneBtn), () ->
+                    MirrlyPowerSheets.showModuleTuneSheet(this, getResourceProvider(), mod, r, () -> reloadReportAsync(true)));
             options.add(R.drawable.msg_info, LocaleController.getString(R.string.MirrlyPowerActionDetails), () -> showModuleDetailSheet(mod));
             options.add(R.drawable.msg_settings, LocaleController.getString(R.string.MirrlyPowerOpenModuleSettings), () -> openModuleSettings(moduleId));
             options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyPowerMenuCopyReport), this::copyFullReport);
@@ -2008,7 +2251,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     static final class RingSpec {
         @Nullable final PowerReport report;
         final int selectedModuleId;
-        final boolean showMah;
+        final int displayUnit;
         final int generation;
         final Utilities.Callback<Integer> onSectorSelected;
         final Runnable onCenterToggle;
@@ -2016,14 +2259,14 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         RingSpec(
                 @Nullable PowerReport report,
                 int selectedModuleId,
-                boolean showMah,
+                int displayUnit,
                 int generation,
                 Utilities.Callback<Integer> onSectorSelected,
                 Runnable onCenterToggle
         ) {
             this.report = report;
             this.selectedModuleId = selectedModuleId;
-            this.showMah = showMah;
+            this.displayUnit = MirrlyConfig.normalizePowerDisplayUnit(displayUnit);
             this.generation = generation;
             this.onSectorSelected = onSectorSelected;
             this.onCenterToggle = onCenterToggle;
@@ -2035,13 +2278,13 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             if (!(o instanceof RingSpec)) return false;
             RingSpec that = (RingSpec) o;
             return selectedModuleId == that.selectedModuleId
-                    && showMah == that.showMah
+                    && displayUnit == that.displayUnit
                     && generation == that.generation;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(selectedModuleId, showMah, generation);
+            return Objects.hash(selectedModuleId, displayUnit, generation);
         }
     }
 
@@ -2074,7 +2317,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         @Nullable
         private PowerReport report;
         private int selectedModuleId = -1;
-        private boolean showMah = false;
+        private int displayUnit = MirrlyConfig.POWER_UNIT_PERCENT;
         private Utilities.Callback<Integer> onSectorSelected;
         private Runnable onCenterToggle;
 
@@ -2114,7 +2357,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         void bind(@NonNull RingSpec spec) {
             this.report = spec.report;
             this.selectedModuleId = spec.selectedModuleId;
-            this.showMah = spec.showMah;
+            this.displayUnit = spec.displayUnit;
             this.onSectorSelected = spec.onSectorSelected;
             this.onCenterToggle = spec.onCenterToggle;
             recomputeSectors();
@@ -2178,19 +2421,26 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 hintText.setText(LocaleController.getString(R.string.MirrlyPowerCollectingShort), animated);
                 return;
             }
+            int voltageMv = report.system != null ? report.system.getEffectiveEnergyVoltageMv() : 3850;
+            String modeTag = MirrlyConfig.getPowerCalibrationMode() == MirrlyConfig.POWER_CALIBRATION_OEM_COULOMB
+                    ? LocaleController.getString(R.string.MirrlyPowerModeCalibratedTag)
+                    : LocaleController.getString(R.string.MirrlyPowerModeRawTag);
             if (selectedModuleId >= 0 && selectedModuleId < report.modulesById.length) {
                 ModuleReport m = report.modulesById[selectedModuleId];
-                topText.setText(showMah ? MirrlyPowerTelemetry.formatMah(m.uah) : MirrlyPowerTelemetry.formatPercentCompact(m.batteryPercent), animated);
+                topText.setText(MirrlyPowerTelemetry.formatEnergyByUnit(m.uah, m.batteryPercent, voltageMv, displayUnit), animated);
                 bottomText.setText(MirrlyPowerTelemetry.getModuleShortTitle(m.moduleId), animated);
                 hintText.setText(LocaleController.formatString(R.string.MirrlyPowerRingShareOfMirrly, MirrlyPowerTelemetry.formatPercentCompact(m.sharePercent)), animated);
                 return;
             }
-            topText.setText(showMah ? MirrlyPowerTelemetry.formatMah(report.totalMirrlyUah) : MirrlyPowerTelemetry.formatPercentCompact(report.totalBatteryPercent), animated);
+            topText.setText(MirrlyPowerTelemetry.formatEnergyByUnit(report.totalMirrlyUah, report.totalBatteryPercent, voltageMv, displayUnit), animated);
             bottomText.setText(LocaleController.getString(R.string.MirrlyPowerRingTitle), animated);
             if (report.totalMirrlyUah <= 0) {
                 hintText.setText(LocaleController.getString(R.string.MirrlyPowerCollectingShort), animated);
             } else {
-                hintText.setText(showMah ? MirrlyPowerTelemetry.formatPercentCompact(report.totalBatteryPercent) : MirrlyPowerTelemetry.formatMah(report.totalMirrlyUah), animated);
+                String altStr = displayUnit == MirrlyConfig.POWER_UNIT_PERCENT
+                        ? MirrlyPowerTelemetry.formatMah(report.totalMirrlyUah)
+                        : MirrlyPowerTelemetry.formatPercentCompact(report.totalBatteryPercent);
+                hintText.setText(altStr + " • " + modeTag, animated);
             }
         }
 
@@ -2226,7 +2476,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 float outerHit = baseR + dp(26);
 
                 if (dist < innerHit) {
-                    showMah = !showMah;
+                    displayUnit = (displayUnit + 1) % 3;
                     AndroidUtilities.vibrateCursor(this);
                     updateCenterLabels(true);
                     if (onCenterToggle != null) {
@@ -2381,11 +2631,13 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     static final class OverviewSpec {
         @Nullable final PowerReport report;
         @NonNull final SystemPowerSnapshot liveSnap;
+        final int displayUnit;
         final int generation;
 
-        OverviewSpec(@Nullable PowerReport report, @NonNull SystemPowerSnapshot liveSnap, int generation) {
+        OverviewSpec(@Nullable PowerReport report, @NonNull SystemPowerSnapshot liveSnap, int displayUnit, int generation) {
             this.report = report;
             this.liveSnap = liveSnap;
+            this.displayUnit = MirrlyConfig.normalizePowerDisplayUnit(displayUnit);
             this.generation = generation;
         }
 
@@ -2394,12 +2646,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             if (this == o) return true;
             if (!(o instanceof OverviewSpec)) return false;
             OverviewSpec that = (OverviewSpec) o;
-            return generation == that.generation && liveSnap.timestampMs == that.liveSnap.timestampMs;
+            return generation == that.generation && displayUnit == that.displayUnit && liveSnap.timestampMs == that.liveSnap.timestampMs;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(generation, liveSnap.timestampMs);
+            return Objects.hash(generation, displayUnit, liveSnap.timestampMs);
         }
     }
 
@@ -2444,7 +2696,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                     primary[idx] = pTv;
 
                     AnimatedTextView bTv = new AnimatedTextView(context, true, true, false);
-                    bTv.setTextSize(dp(12.5f));
+                    bTv.setTextSize(dp(11f));
                     bTv.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
                     bTv.setEllipsizeByGradient(true);
                     bTv.setAnimationProperties(0.4f, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
@@ -2474,9 +2726,9 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             }
 
             caption[0].setText(LocaleController.getString(R.string.MirrlyPowerKpiImpact));
-            caption[1].setText(LocaleController.getString(R.string.MirrlyPowerKpiRate));
+            caption[1].setText(LocaleController.getString(R.string.MirrlyPowerKpiDeviceReal));
             caption[2].setText(LocaleController.getString(R.string.MirrlyPowerKpiBatteryNow));
-            caption[3].setText(LocaleController.getString(R.string.MirrlyPowerKpiPushWakeups));
+            caption[3].setText(LocaleController.getString(R.string.MirrlyPowerKpiCpuApp));
 
             savingsBanner = new TextView(context);
             savingsBanner.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
@@ -2491,15 +2743,21 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         void bind(@NonNull OverviewSpec spec) {
             PowerReport r = spec.report;
             boolean anim = isAttachedToWindow();
+            int unit = spec.displayUnit;
             if (r != null) {
+                int voltageMv = r.system != null ? r.system.getEffectiveEnergyVoltageMv() : 3850;
                 if (r.startWallMs > 0 && r.endWallMs >= r.startWallMs) {
                     headerView.showDate(true);
                     headerView.setDates(r.startWallMs, r.endWallMs);
                 } else {
                     headerView.showDate(false);
                 }
-                primary[0].setText(MirrlyPowerTelemetry.formatPercentCompact(r.totalBatteryPercent), anim);
-                if (r.hasPrevComparison && Math.abs(r.deltaBatteryPercent) >= 0.05) {
+
+                primary[0].setText(MirrlyPowerTelemetry.formatEnergyByUnit(r.totalMirrlyUah, r.totalBatteryPercent, voltageMv, unit), anim);
+                if (r.totalDeviceDrainUah > 0L && r.mirrlyShareOfDevicePct > 0.05) {
+                    badge[0].setText(LocaleController.formatString(R.string.MirrlyPowerRatePerHourShort, String.format(Locale.US, "%.2f", r.drainRatePctPerHour)), anim);
+                    badge[0].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+                } else if (r.hasPrevComparison && Math.abs(r.deltaBatteryPercent) >= 0.05) {
                     boolean better = r.deltaBatteryPercent < 0;
                     badge[0].setText((better ? "" : "+") + String.format(Locale.US, "%.1f%%", r.deltaBatteryPercent), anim);
                     badge[0].setTextColor(Theme.getColor(better ? Theme.key_statisticChartLine_green : Theme.key_statisticChartLine_red, resourcesProvider));
@@ -2508,15 +2766,32 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                     badge[0].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
                 }
 
-                primary[1].setText(LocaleController.formatString(
-                        R.string.MirrlyPowerRatePerHourShort,
-                        String.format(Locale.US, "%.2f", r.drainRatePctPerHour)
-                ), anim);
-                badge[1].setText(Math.round(r.avgMirrlyMa) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMa), anim);
-                badge[1].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+                // KPI 1: Honest Phone Total (OS) drain + sensor badge
+                if (r.totalDeviceDrainUah > 0L) {
+                    primary[1].setText(MirrlyPowerTelemetry.formatEnergyByUnit(r.totalDeviceDrainUah, r.deviceBatteryPercent, voltageMv, unit), anim);
+                    String srcTag = r.deviceDrainSource == MirrlyPowerTelemetry.DRAIN_SRC_COULOMB
+                            ? LocaleController.getString(R.string.MirrlyPowerSensorCoulomb)
+                            : LocaleController.getString(R.string.MirrlyPowerSensorOsLevel);
+                    if (r.deviceDrainRatePctPerHour >= 0.05) {
+                        badge[1].setText(LocaleController.formatString(R.string.MirrlyPowerRatePerHourShort, String.format(Locale.US, "%.1f", r.deviceDrainRatePctPerHour)), anim);
+                    } else {
+                        badge[1].setText(srcTag, anim);
+                    }
+                    badge[1].setTextColor(Theme.getColor(
+                            r.deviceDrainSource == MirrlyPowerTelemetry.DRAIN_SRC_COULOMB
+                                    ? Theme.key_statisticChartLine_green
+                                    : Theme.key_windowBackgroundWhiteBlueText4,
+                            resourcesProvider
+                    ));
+                } else {
+                    primary[1].setText("0%", anim);
+                    badge[1].setText(LocaleController.getString(R.string.MirrlyPowerSensorNone), anim);
+                    badge[1].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+                }
 
-                primary[3].setText(String.valueOf(r.pushWakeups), anim);
-                badge[3].setText(MirrlyPowerTelemetry.formatShortMs(r.pushWakeLockMs), anim);
+                // KPI 3: Real Kernel App CPU + Wakeups / UID Net
+                primary[3].setText(MirrlyPowerTelemetry.formatCpuDuration(r.totalAppCpuMs), anim);
+                badge[3].setText(AndroidUtilities.formatFileSize(r.totalUidNetBytes) + "·" + r.pushWakeups + "w", anim);
                 badge[3].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
 
                 if (r.totalSavedUah >= 100L) {
@@ -2532,9 +2807,9 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                 headerView.showDate(false);
                 primary[0].setText("0%", false);
                 badge[0].setText("", false);
-                primary[1].setText("0%/h", false);
+                primary[1].setText("0%", false);
                 badge[1].setText("", false);
-                primary[3].setText("0", false);
+                primary[3].setText("0 ms", false);
                 badge[3].setText("", false);
                 savingsBanner.setVisibility(GONE);
             }
@@ -2629,11 +2904,15 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
     static final class ModuleRowSpec {
         @NonNull final ModuleReport report;
         final boolean expanded;
+        final int displayUnit;
+        final int voltageMv;
         final int generation;
 
-        ModuleRowSpec(@NonNull ModuleReport report, boolean expanded, int generation) {
+        ModuleRowSpec(@NonNull ModuleReport report, boolean expanded, int displayUnit, int voltageMv, int generation) {
             this.report = report;
             this.expanded = expanded;
+            this.displayUnit = MirrlyConfig.normalizePowerDisplayUnit(displayUnit);
+            this.voltageMv = voltageMv;
             this.generation = generation;
         }
 
@@ -2644,12 +2923,13 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             ModuleRowSpec that = (ModuleRowSpec) o;
             return report.moduleId == that.report.moduleId
                     && expanded == that.expanded
+                    && displayUnit == that.displayUnit
                     && generation == that.generation;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(report.moduleId, expanded, generation);
+            return Objects.hash(report.moduleId, expanded, displayUnit, generation);
         }
     }
 
@@ -2694,7 +2974,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
 
             subtitleView = new TextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-            subtitleView.setSingleLine(true);
+            subtitleView.setSingleLine(false);
+            subtitleView.setMaxLines(2);
             subtitleView.setEllipsize(TextUtils.TruncateAt.END);
             subtitleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
             centerCol.addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
@@ -2766,8 +3047,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             iconView.setImageResource(getModuleIconRes(m.moduleId));
             titleView.setText(MirrlyPowerTelemetry.getModuleTitle(m.moduleId));
             subtitleView.setText(m.telemetryLine);
-            pctView.setText(MirrlyPowerTelemetry.formatPercentCompact(m.batteryPercent), isAttachedToWindow());
-            mahView.setText(MirrlyPowerTelemetry.formatMah(m.uah));
+            pctView.setText(MirrlyPowerTelemetry.formatEnergyByUnit(m.uah, m.batteryPercent, spec.voltageMv, spec.displayUnit), isAttachedToWindow());
+            if (spec.displayUnit == MirrlyConfig.POWER_UNIT_PERCENT) {
+                mahView.setText(MirrlyPowerTelemetry.formatMah(m.uah));
+            } else {
+                mahView.setText(MirrlyPowerTelemetry.formatPercentCompact(m.batteryPercent));
+            }
 
             boolean targetExp = spec.expanded;
             if (expanded != targetExp) {
@@ -3163,6 +3448,23 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         }
     }
 
+    public static class ComparisonLineChartFactory extends BasePowerChartFactory {
+        static {
+            setup(new ComparisonLineChartFactory());
+        }
+
+        public ComparisonLineChartFactory() {
+            super(0);
+        }
+
+        public static UItem of(int id, ChartSpec spec) {
+            UItem item = UItem.ofFactory(ComparisonLineChartFactory.class);
+            item.id = id;
+            item.object = spec;
+            return item;
+        }
+    }
+
     public static class Clock24hChartFactory extends BasePowerChartFactory {
         static {
             setup(new Clock24hChartFactory());
@@ -3186,10 +3488,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
 
     static final class SystemCardSpec {
         @NonNull final SystemPowerSnapshot snapshot;
+        @Nullable final PowerReport report;
         final int generation;
 
-        SystemCardSpec(@NonNull SystemPowerSnapshot snapshot, int generation) {
+        SystemCardSpec(@NonNull SystemPowerSnapshot snapshot, @Nullable PowerReport report, int generation) {
             this.snapshot = snapshot;
+            this.report = report;
             this.generation = generation;
         }
 
@@ -3209,7 +3513,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
 
     static class SystemPowerCardCell extends LinearLayout implements Theme.Colorable {
 
-        private static final int ROW_COUNT = 7;
+        private static final int ROW_COUNT = 13;
 
         private final Theme.ResourcesProvider resourcesProvider;
         private final ChartHeaderView headerView;
@@ -3218,6 +3522,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         private final AnimatedTextView[] vals = new AnimatedTextView[ROW_COUNT];
         @Nullable
         private SystemPowerSnapshot lastSnapshot;
+        @Nullable
+        private PowerReport lastReport;
 
         SystemPowerCardCell(Context context, Theme.ResourcesProvider resourcesProvider) {
             super(context);
@@ -3234,9 +3540,15 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                     R.string.MirrlyPowerSysLevelStatus,
                     R.string.MirrlyPowerSysCurrentPower,
                     R.string.MirrlyPowerSysVoltageTemp,
+                    R.string.MirrlyPowerSysBatteryType,
+                    R.string.MirrlyPowerSysBatteryHealth,
                     R.string.MirrlyPowerSysThermal,
                     R.string.MirrlyPowerSysSaverDoze,
                     R.string.MirrlyPowerSysCapacity,
+                    R.string.MirrlyPowerSysHardware,
+                    R.string.MirrlyPowerSysAppCpuNet,
+                    R.string.MirrlyPowerSysCoulombEnergy,
+                    R.string.MirrlyPowerSysCalibRow,
                     R.string.MirrlyPowerUnrestrictedShort
             };
 
@@ -3269,7 +3581,7 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
                     row.addView(k, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 10, 0));
                     row.addView(v, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 22, Gravity.CENTER_VERTICAL));
                 }
-                if (i == 6 && Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                if (i == 12 && Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
                     row.setVisibility(GONE);
                 }
                 addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
@@ -3279,7 +3591,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
         }
 
         void updateSnapshot(@NonNull SystemPowerSnapshot s, boolean anim) {
+            updateSnapshot(s, lastReport, anim);
+        }
+
+        void updateSnapshot(@NonNull SystemPowerSnapshot s, @Nullable PowerReport r, boolean anim) {
             this.lastSnapshot = s;
+            this.lastReport = r;
             String lvl = s.batteryLevel >= 0 ? (s.batteryLevel + "%") : "—";
             String stateStr;
             if (s.isCharging) {
@@ -3298,35 +3615,120 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             String mwUnit = LocaleController.getString(R.string.MirrlyPowerUnitMw);
             int curMa = Math.round(s.currentNowMa);
             String curPrefix = curMa == 0 ? "" : (s.isCharging ? "+" : "-");
-            vals[1].setText(curPrefix + Math.abs(curMa) + " " + maUnit + " • " + s.systemPowerMw + " " + mwUnit, anim);
+            String avgSuffix = (r != null && r.avgHardwareCurrentMa > 0) ? (" (avg -" + r.avgHardwareCurrentMa + ")") : "";
+            vals[1].setText(curPrefix + Math.abs(curMa) + " " + maUnit + " • " + s.systemPowerMw + " " + mwUnit + avgSuffix, anim);
 
-            String voltStr = s.voltageMv > 0 ? String.format(Locale.US, "%.2f %s", s.voltageMv / 1000.0, LocaleController.getString(R.string.MirrlyPowerUnitV)) : "—";
+            String voltUnit = LocaleController.getString(R.string.MirrlyPowerUnitV);
+            String voltStr;
+            if (s.voltageMv > 0) {
+                String baseV = String.format(Locale.US, "%.2f %s", s.voltageMv / 1000.0, voltUnit);
+                voltStr = s.batteryInfo.cellCount == 2 ? (baseV + " (2S)") : baseV;
+            } else {
+                voltStr = "—";
+            }
             String tempStr = s.tempTenthsC > 0 ? String.format(Locale.US, "%.1f °C", s.getTempCelsius()) : "—";
             vals[2].setText(voltStr + " • " + tempStr, anim);
 
-            vals[3].setText(MirrlyPowerTelemetry.formatThermalLabel(s.thermalStatus), anim);
+            // Row 3: Battery Chemistry & Cell Topology (1S vs 2S)
+            String tech = TextUtils.isEmpty(s.batteryInfo.technology) ? "—" : s.batteryInfo.technology;
+            String cellTag = s.batteryInfo.cellCount == 2
+                    ? LocaleController.formatString(R.string.MirrlyPowerCellTopology2S, String.format(Locale.US, "%.2f", s.batteryInfo.cellVoltageMv / 1000.0))
+                    : (s.batteryInfo.topology == MirrlyBatteryProfiler.TOPOLOGY_1S
+                    ? LocaleController.getString(R.string.MirrlyPowerCellTopology1S)
+                    : "1S");
+            vals[3].setText(tech + " • " + cellTag, anim);
+
+            // Row 4: Battery Health (SoH) & Cycle Count
+            String sohText;
+            if (s.batteryInfo.sohPercent > 0f) {
+                sohText = Math.round(s.batteryInfo.sohPercent) + "% • " + Math.round(s.batteryInfo.estimatedFullMah) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMah);
+                vals[4].setTextColor(Theme.getColor(
+                        s.batteryInfo.sohPercent >= 85f ? Theme.key_statisticChartLine_green
+                                : (s.batteryInfo.sohPercent >= 70f ? Theme.key_statisticChartLine_orange : Theme.key_statisticChartLine_red),
+                        resourcesProvider
+                ));
+            } else {
+                sohText = LocaleController.getString(R.string.MirrlyPowerSohEstimating);
+                vals[4].setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
+            }
+            if (s.batteryInfo.cycleCount >= 0) {
+                sohText += " • " + LocaleController.formatString(R.string.MirrlyPowerCyclesShort, s.batteryInfo.cycleCount);
+            }
+            vals[4].setText(sohText, anim);
+
+            // Row 5: Thermal state
+            vals[5].setText(MirrlyPowerTelemetry.formatThermalLabel(s.thermalStatus), anim);
             int thermalColor = s.thermalStatus >= 3
                     ? Theme.getColor(Theme.key_statisticChartLine_red, resourcesProvider)
                     : (s.thermalStatus >= 2 ? Theme.getColor(Theme.key_statisticChartLine_orange, resourcesProvider)
                     : Theme.getColor(Theme.key_statisticChartLine_green, resourcesProvider));
-            vals[3].setTextColor(thermalColor);
+            vals[5].setTextColor(thermalColor);
 
+            // Row 6: Saver & Doze
             String saverStr = s.systemPowerSaveMode
                     ? LocaleController.getString(R.string.MirrlyPowerStateOn)
                     : LocaleController.getString(R.string.MirrlyPowerStateOff);
             String dozeStr = s.deviceIdleMode ? "Doze" : LocaleController.getString(R.string.MirrlyPowerStateActive);
-            vals[4].setText(saverStr + " • " + dozeStr, anim);
+            String bucketStr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && s.standbyBucket >= 0
+                    ? (" • " + MirrlyPowerTelemetry.formatAppStandbyBucket(s.standbyBucket))
+                    : "";
+            vals[6].setText(saverStr + " • " + dozeStr + bucketStr, anim);
 
-            vals[5].setText(Math.round(s.effectiveCapacityMah) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMah), anim);
+            // Row 7: Capacity
+            vals[7].setText(Math.round(s.effectiveCapacityMah) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMah)
+                    + " • " + MirrlyPowerTelemetry.formatCapacitySource(s.capacitySource), anim);
 
+            // Row 8: Hardware CPU clusters & display Hz
+            String hwSummary = LocaleController.formatString(
+                    R.string.MirrlyPowerHardwareSummaryShort,
+                    s.hardwareProfile.cpuClusterCount,
+                    s.hardwareProfile.cpuCoreCount,
+                    Math.round(s.liveHardware.displayRefreshHz)
+            );
+            if (s.liveHardware.avgClusterFreqMhz > 0) {
+                hwSummary += " • " + s.liveHardware.avgClusterFreqMhz + " MHz";
+            }
+            vals[8].setText(hwSummary, anim);
+
+            // Row 9: App CPU & UID traffic
+            long cpuMs = r != null ? r.totalAppCpuMs : s.sessionAppCpuMs;
+            long netBytes = r != null ? r.totalUidNetBytes : s.sessionUidNetBytes;
+            vals[9].setText(MirrlyPowerTelemetry.formatCpuDuration(cpuMs) + " • " + AndroidUtilities.formatFileSize(netBytes), anim);
+
+            // Row 10: Hardware Coulomb / Energy sensor
+            String hwSensorVal;
+            if (s.chargeCounterUah > 0) {
+                hwSensorVal = Math.round(s.chargeCounterUah / 1000.0) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMah);
+                if (s.energyCounterNwh > 0) {
+                    hwSensorVal += " • " + Math.round(s.energyCounterNwh / 1_000_000.0) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMwh);
+                }
+            } else if (s.energyCounterNwh > 0) {
+                hwSensorVal = Math.round(s.energyCounterNwh / 1_000_000.0) + " " + LocaleController.getString(R.string.MirrlyPowerUnitMwh);
+            } else {
+                hwSensorVal = LocaleController.getString(R.string.MirrlyPowerSensorUnsupported);
+            }
+            vals[10].setText(hwSensorVal, anim);
+
+            // Row 11: Auto-calibration confidence, multiplier & share
+            double calF = r != null ? r.calibrationAppliedFactor : (s.calSnapshot.compositeFactor * MirrlyConfig.getPowerCalibrationScale());
+            String calPrefix = s.calSnapshot.confidencePercent > 0
+                    ? LocaleController.formatString(R.string.MirrlyPowerAutoCalStatusShort, s.calSnapshot.confidencePercent)
+                    : LocaleController.getString(R.string.MirrlyPowerAutoCalLearningShort);
+            String calStr = calPrefix + " • " + String.format(Locale.US, "%.2fx", calF);
+            if (r != null && r.totalDeviceDrainUah > 0L) {
+                calStr += " • " + Math.round(r.mirrlyShareOfDevicePct) + "%";
+            }
+            vals[11].setText(calStr, anim);
+
+            // Row 12: Unrestricted battery
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                vals[6].setText(
+                vals[12].setText(
                         s.ignoringBatteryOptimizations
                                 ? LocaleController.getString(R.string.MirrlyPowerStateOn)
                                 : LocaleController.getString(R.string.MirrlyPowerStateOptimized),
                         anim
                 );
-                vals[6].setTextColor(Theme.getColor(
+                vals[12].setTextColor(Theme.getColor(
                         s.ignoringBatteryOptimizations ? Theme.key_statisticChartLine_green : Theme.key_windowBackgroundWhiteGrayText,
                         resourcesProvider
                 ));
@@ -3348,12 +3750,12 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             int black = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider);
             for (int i = 0; i < ROW_COUNT; i++) {
                 keys[i].setTextColor(gray);
-                if (i != 3 && i != 6) {
+                if (i != 4 && i != 5 && i != 12) {
                     vals[i].setTextColor(black);
                 }
             }
             if (lastSnapshot != null) {
-                updateSnapshot(lastSnapshot, false);
+                updateSnapshot(lastSnapshot, lastReport, false);
             }
         }
 
@@ -3370,7 +3772,8 @@ public class MirrlyPowerActivity extends BaseFragment implements NotificationCen
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 if (item.object instanceof SystemCardSpec) {
-                    ((SystemPowerCardCell) view).updateSnapshot(((SystemCardSpec) item.object).snapshot, false);
+                    SystemCardSpec spec = (SystemCardSpec) item.object;
+                    ((SystemPowerCardCell) view).updateSnapshot(spec.snapshot, spec.report, false);
                 }
             }
 

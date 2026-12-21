@@ -3731,6 +3731,9 @@ public class SharedMediaLayout extends FrameLayout implements Theme.Colorable, N
         }
     }
     private boolean hasNoforwardsMessage() {
+        if (profileActivity != null && org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(profileActivity.getCurrentAccount())) {
+            return false;
+        }
         boolean hasNoforwardsMessage = false;
         for (int a = 1; a >= 0; a--) {
             ArrayList<Integer> ids = new ArrayList<>();

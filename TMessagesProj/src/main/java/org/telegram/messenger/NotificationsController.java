@@ -68,6 +68,7 @@ import com.google.common.collect.Lists;
 
 import org.telegram.messenger.support.LongSparseIntArray;
 import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyHaptics;
 import org.telegram.messenger.utils.tlutils.TLKeyboardHelper;
 import org.telegram.messenger.utils.tlutils.TlUtils;
 import org.telegram.messenger.voip.VoIPGroupNotification;
@@ -153,6 +154,7 @@ public class NotificationsController extends BaseController implements Notificat
     private long lastSoundPlay;
     private long lastSoundOutPlay;
     private SoundPool soundPool;
+    private int mirrlySoundPoolStream = -1;
     private int soundIn;
     private int soundOut;
     private int soundRecord;
@@ -169,12 +171,102 @@ public class NotificationsController extends BaseController implements Notificat
 
     private final java.util.Set<String> mirrlyDeletedPushMessageKeys = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private volatile boolean mirrlySilentRefresh = false;
+    private static final String MIRRLY_DELETED_PUSH_KEYS_PREF = "mirrly_deleted_push_keys_v1";
 
     private static String makeMirrlyPushMsgKey(MessageObject msg) {
         if (msg == null) {
             return "";
         }
         return msg.getDialogId() + ":" + msg.getId();
+    }
+
+    private void loadMirrlyDeletedPushKeys() {
+        try {
+            SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
+            java.util.Set<String> saved = preferences.getStringSet(MIRRLY_DELETED_PUSH_KEYS_PREF, null);
+            if (saved != null && !saved.isEmpty()) {
+                mirrlyDeletedPushMessageKeys.addAll(saved);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private void persistMirrlyDeletedPushKeys() {
+        try {
+            SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
+            java.util.HashSet<String> copy;
+            synchronized (mirrlyDeletedPushMessageKeys) {
+                if (mirrlyDeletedPushMessageKeys.isEmpty()) {
+                    preferences.edit().remove(MIRRLY_DELETED_PUSH_KEYS_PREF).apply();
+                    return;
+                }
+                copy = new java.util.HashSet<>();
+                int limit = 200;
+                for (String s : mirrlyDeletedPushMessageKeys) {
+                    if (s != null) {
+                        copy.add(s);
+                        if (--limit <= 0) {
+                            break;
+                        }
+                    }
+                }
+            }
+            preferences.edit().putStringSet(MIRRLY_DELETED_PUSH_KEYS_PREF, copy).apply();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private boolean shouldMirrlyKeepDeletedForMessage(MessageObject messageObject) {
+        if (messageObject == null
+                || !MirrlyConfig.isKeepDeletedInNotifications()
+                || messageObject.isReactionPush
+                || messageObject.isStoryReactionPush
+                || messageObject.isStoryPush) {
+            return false;
+        }
+        int scope = MirrlyConfig.getNotifKeepDeletedScope();
+        if (scope == MirrlyConfig.NOTIF_DELETED_SCOPE_ALL) {
+            return true;
+        }
+        long did = messageObject.getDialogId();
+        if (scope == MirrlyConfig.NOTIF_DELETED_SCOPE_PRIVATE) {
+            return DialogObject.isUserDialog(did);
+        }
+        if (DialogObject.isChatDialog(did)) {
+            TLRPC.Chat chat = getMessagesController().getChat(-did);
+            return chat == null || !ChatObject.isChannelAndNotMegaGroup(chat);
+        }
+        return true;
+    }
+
+    public static String resolveMirrlyDeletedPrefix() {
+        int mode = MirrlyConfig.getNotifDeletedPrefixMode();
+        if (mode == MirrlyConfig.NOTIF_DELETED_PREFIX_COMPACT) {
+            return "[×]";
+        }
+        if (mode == MirrlyConfig.NOTIF_DELETED_PREFIX_CUSTOM) {
+            String custom = MirrlyConfig.getNotifDeletedCustomPrefix();
+            if (!TextUtils.isEmpty(custom)) {
+                return custom;
+            }
+        }
+        return LocaleController.getString(R.string.MirrlyNotifDeletedPrefix);
+    }
+
+    public static String getMirrlyMuteActionLabel(int muteMinutes) {
+        int normalized = MirrlyConfig.normalizeNotifMuteMinutes(muteMinutes);
+        if (normalized == 15) {
+            return LocaleController.formatString(R.string.MirrlyNotifActionMuteFormat, LocaleController.getString(R.string.MirrlyNotifMute15m));
+        }
+        if (normalized == 480) {
+            return LocaleController.formatString(R.string.MirrlyNotifActionMuteFormat, LocaleController.getString(R.string.MirrlyNotifMute8h));
+        }
+        if (normalized == 1440) {
+            return LocaleController.formatString(R.string.MirrlyNotifActionMuteFormat, LocaleController.getString(R.string.MirrlyNotifMute24h));
+        }
+        return LocaleController.getString(R.string.MirrlyNotifActionMute1h);
     }
 
     private String applyMirrlyDeletedPrefixIfNeeded(MessageObject msg, String text, boolean hiddenByPasscode) {
@@ -184,11 +276,263 @@ public class NotificationsController extends BaseController implements Notificat
         if (!mirrlyDeletedPushMessageKeys.contains(makeMirrlyPushMsgKey(msg))) {
             return text;
         }
-        String prefix = LocaleController.getString(R.string.MirrlyNotifDeletedPrefix);
+        String prefix = resolveMirrlyDeletedPrefix();
         if (TextUtils.isEmpty(prefix) || text.startsWith(prefix)) {
             return text;
         }
         return prefix + " " + text;
+    }
+
+    private int countActiveMirrlyDeletedMessages() {
+        if (mirrlyDeletedPushMessageKeys.isEmpty() || pushMessages.isEmpty()) {
+            return 0;
+        }
+        int cnt = 0;
+        for (int i = 0; i < pushMessages.size(); i++) {
+            MessageObject m = pushMessages.get(i);
+            if (m != null && mirrlyDeletedPushMessageKeys.contains(makeMirrlyPushMsgKey(m))) {
+                cnt++;
+            }
+        }
+        return cnt;
+    }
+
+    private int countDialogsOnlyDeletedInShade() {
+        if (mirrlyDeletedPushMessageKeys.isEmpty() || pushMessages.isEmpty()) {
+            return 0;
+        }
+        LongSparseArray<Boolean> hasLive = new LongSparseArray<>();
+        LongSparseArray<Boolean> hasDeleted = new LongSparseArray<>();
+        for (int i = 0; i < pushMessages.size(); i++) {
+            MessageObject m = pushMessages.get(i);
+            if (m == null) {
+                continue;
+            }
+            long did = m.getDialogId();
+            if (mirrlyDeletedPushMessageKeys.contains(makeMirrlyPushMsgKey(m))) {
+                hasDeleted.put(did, Boolean.TRUE);
+            } else {
+                hasLive.put(did, Boolean.TRUE);
+            }
+        }
+        int onlyDeletedDialogs = 0;
+        for (int i = 0; i < hasDeleted.size(); i++) {
+            if (hasLive.get(hasDeleted.keyAt(i)) == null) {
+                onlyDeletedDialogs++;
+            }
+        }
+        return onlyDeletedDialogs;
+    }
+
+    public int getMirrlyDeletedShadeCount() {
+        return countActiveMirrlyDeletedMessages();
+    }
+
+    public static int getTotalMirrlyDeletedShadeCount() {
+        int total = 0;
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                total += getInstance(a).getMirrlyDeletedShadeCount();
+            }
+        }
+        return total;
+    }
+
+    public static void refreshAllMirrlyShades() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                getInstance(a).refreshMirrlyShadeIfActive();
+            }
+        }
+    }
+
+    public static void refreshAllMirrlyBadges() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                getInstance(a).updateBadge();
+                break;
+            }
+        }
+    }
+
+    public static void clearAllMirrlyDeletedShadeMessages() {
+        for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+            if (UserConfig.getInstance(a).isClientActivated()) {
+                getInstance(a).clearDeletedShadeMessages();
+            }
+        }
+    }
+
+    public void refreshMirrlyShadeIfActive() {
+        notificationsQueue.postRunnable(() -> {
+            if (pushMessages.isEmpty()) {
+                return;
+            }
+            mirrlySilentRefresh = true;
+            try {
+                showOrUpdateNotification(false);
+            } finally {
+                mirrlySilentRefresh = false;
+            }
+        });
+    }
+
+    public void onMirrlyDismissedDialog(long dialogId) {
+        notificationsQueue.postRunnable(() -> {
+            if (mirrlyDeletedPushMessageKeys.isEmpty()) {
+                return;
+            }
+            boolean changed = false;
+            if (dialogId == 0L) {
+                mirrlyDeletedPushMessageKeys.clear();
+                changed = true;
+            } else {
+                String prefix = dialogId + ":";
+                synchronized (mirrlyDeletedPushMessageKeys) {
+                    java.util.Iterator<String> it = mirrlyDeletedPushMessageKeys.iterator();
+                    while (it.hasNext()) {
+                        String key = it.next();
+                        if (key != null && key.startsWith(prefix)) {
+                            it.remove();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if (changed) {
+                persistMirrlyDeletedPushKeys();
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged)
+                );
+            }
+        });
+    }
+
+    public void clearDeletedShadeMessages() {
+        notificationsQueue.postRunnable(() -> {
+            if (mirrlyDeletedPushMessageKeys.isEmpty() && pushMessages.isEmpty()) {
+                return;
+            }
+            int oldUnread = total_unread_count;
+            boolean removedAny = false;
+            for (int i = pushMessages.size() - 1; i >= 0; i--) {
+                MessageObject messageObject = pushMessages.get(i);
+                if (messageObject == null) {
+                    continue;
+                }
+                String msgKey = makeMirrlyPushMsgKey(messageObject);
+                if (!mirrlyDeletedPushMessageKeys.remove(msgKey)) {
+                    continue;
+                }
+                removedAny = true;
+                long dialogId = messageObject.getDialogId();
+                Integer currentCount = pushDialogs.get(dialogId);
+                if (currentCount != null) {
+                    int nextCount = Math.max(0, currentCount - 1);
+                    if (nextCount != currentCount) {
+                        if (getMessagesController().isForum(dialogId)) {
+                            total_unread_count -= currentCount > 0 ? 1 : 0;
+                            total_unread_count += nextCount > 0 ? 1 : 0;
+                        } else if (!getMessagesController().isCommunity(dialogId)) {
+                            total_unread_count -= currentCount;
+                            total_unread_count += nextCount;
+                        }
+                        if (nextCount == 0) {
+                            pushDialogs.remove(dialogId);
+                            pushDialogsOverrideMention.remove(dialogId);
+                            smartNotificationsDialogs.remove(dialogId);
+                        } else {
+                            pushDialogs.put(dialogId, nextCount);
+                        }
+                    }
+                }
+                SparseArray<MessageObject> sparseArray = pushMessagesDict.get(dialogId);
+                if (sparseArray != null) {
+                    sparseArray.remove(messageObject.getId());
+                    if (sparseArray.size() == 0) {
+                        pushMessagesDict.remove(dialogId);
+                    }
+                }
+                if (isPersonalMessage(messageObject)) {
+                    personalCount = Math.max(0, personalCount - 1);
+                }
+                delayedPushMessages.remove(messageObject);
+                pushMessages.remove(i);
+            }
+            mirrlyDeletedPushMessageKeys.clear();
+            persistMirrlyDeletedPushKeys();
+            if (removedAny || oldUnread != total_unread_count) {
+                mirrlySilentRefresh = true;
+                try {
+                    showOrUpdateNotification(false);
+                } finally {
+                    mirrlySilentRefresh = false;
+                }
+            }
+            if (showBadgeNumber) {
+                setBadge(getTotalAllUnreadCount());
+            }
+            AndroidUtilities.runOnUIThread(() ->
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged)
+            );
+        });
+    }
+
+    public void dismissLocalDialogNotificationOnly(long dialogId) {
+        if (dialogId == 0L) {
+            return;
+        }
+        notificationsQueue.postRunnable(() -> {
+            int oldUnread = total_unread_count;
+            boolean removed = false;
+            Integer currentCount = pushDialogs.get(dialogId);
+            if (currentCount != null) {
+                if (getMessagesController().isForum(dialogId)) {
+                    total_unread_count -= currentCount > 0 ? 1 : 0;
+                } else if (!getMessagesController().isCommunity(dialogId)) {
+                    total_unread_count = Math.max(0, total_unread_count - currentCount);
+                }
+                pushDialogs.remove(dialogId);
+                pushDialogsOverrideMention.remove(dialogId);
+                smartNotificationsDialogs.remove(dialogId);
+                removed = true;
+            }
+            for (int i = pushMessages.size() - 1; i >= 0; i--) {
+                MessageObject msg = pushMessages.get(i);
+                if (msg != null && msg.getDialogId() == dialogId && !msg.isStoryReactionPush) {
+                    removed = true;
+                    mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(msg));
+                    if (isPersonalMessage(msg)) {
+                        personalCount = Math.max(0, personalCount - 1);
+                    }
+                    delayedPushMessages.remove(msg);
+                    pushMessages.remove(i);
+                }
+            }
+            SparseArray<MessageObject> sparseArray = pushMessagesDict.get(dialogId);
+            if (sparseArray != null) {
+                pushMessagesDict.remove(dialogId);
+                removed = true;
+            }
+            lastWearNotifiedMessageId.remove(dialogId);
+            Integer wearId = wearNotificationsIds.get(dialogId);
+            if (wearId != null) {
+                notificationManager.cancel(wearId);
+                wearNotificationsIds.remove(dialogId);
+            }
+            persistMirrlyDeletedPushKeys();
+            if (removed || oldUnread != total_unread_count) {
+                mirrlySilentRefresh = true;
+                try {
+                    showOrUpdateNotification(false);
+                } finally {
+                    mirrlySilentRefresh = false;
+                }
+            }
+            if (showBadgeNumber) {
+                setBadge(getTotalAllUnreadCount());
+            }
+        });
     }
 
     public static final int SETTING_SOUND_ON = 0;
@@ -277,7 +621,10 @@ public class NotificationsController extends BaseController implements Notificat
 
         dialogsNotificationsFacade = new NotificationsSettingsFacade(currentAccount);
 
-        notificationsQueue.postRunnable(this::runMirrlyNotificationRepairMigrationIfNeeded);
+        notificationsQueue.postRunnable(() -> {
+            loadMirrlyDeletedPushKeys();
+            runMirrlyNotificationRepairMigrationIfNeeded();
+        });
 
         AndroidUtilities.runOnUIThread(() -> {
             getNotificationCenter().addObserver(this, NotificationCenter.fileLoaded);
@@ -414,7 +761,7 @@ public class NotificationsController extends BaseController implements Notificat
                 return;
             }
             try {
-                final boolean disableVibration = MirrlyConfig.isDisableAllVibrations();
+                final boolean disableVibration = MirrlyHaptics.isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS);
                 String channelId = (disableVibration ? "wallet_tonconnect_nv_" : "wallet_tonconnect_") + currentAccount;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     NotificationChannel channel = new NotificationChannel(
@@ -540,6 +887,19 @@ public class NotificationsController extends BaseController implements Notificat
         inChatSoundEnabled = value;
     }
 
+    public boolean isInChatSoundEnabledSetting() {
+        return inChatSoundEnabled;
+    }
+
+    public void enableInChatSoundFromMirrly() {
+        inChatSoundEnabled = true;
+        try {
+            getAccountInstance().getNotificationsSettings().edit().putBoolean("EnableInChatSound", true).apply();
+        } catch (Throwable ignore) {
+        }
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyChatsSettingsChanged);
+    }
+
     public void setOpenedDialogId(long dialog_id, long topicId) {
         notificationsQueue.postRunnable(() -> {
             openedDialogId = dialog_id;
@@ -622,8 +982,8 @@ public class NotificationsController extends BaseController implements Notificat
         ArrayList<MessageObject> popupArrayRemove = new ArrayList<>(0);
         notificationsQueue.postRunnable(() -> {
             int old_unread_count = total_unread_count;
-            boolean keepDeleted = !isReactions && org.telegram.messenger.mirrly.MirrlyConfig.isKeepDeletedInNotifications();
             boolean markedDeleted = false;
+            boolean keysChanged = false;
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
             for (int a = 0; a < deletedMessages.size(); a++) {
                 long key = deletedMessages.keyAt(a);
@@ -641,13 +1001,16 @@ public class NotificationsController extends BaseController implements Notificat
                         if (isReactions && !messageObject.isReactionPush) {
                             continue;
                         }
-                        if (keepDeleted && !messageObject.isReactionPush && !messageObject.isStoryPush) {
+                        if (!isReactions && shouldMirrlyKeepDeletedForMessage(messageObject)) {
                             if (mirrlyDeletedPushMessageKeys.add(makeMirrlyPushMsgKey(messageObject))) {
                                 markedDeleted = true;
+                                keysChanged = true;
                             }
                             continue;
                         }
-                        mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
+                        if (mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject))) {
+                            keysChanged = true;
+                        }
                         long dialogId = messageObject.getDialogId();
                         Integer currentCount = pushDialogs.get(dialogId);
                         if (currentCount == null) {
@@ -688,6 +1051,9 @@ public class NotificationsController extends BaseController implements Notificat
                     pushMessagesDict.remove(key);
                 }
             }
+            if (keysChanged) {
+                persistMirrlyDeletedPushKeys();
+            }
             if (!popupArrayRemove.isEmpty()) {
                 AndroidUtilities.runOnUIThread(() -> {
                     for (int a = 0, size = popupArrayRemove.size(); a < size; a++) {
@@ -709,12 +1075,15 @@ public class NotificationsController extends BaseController implements Notificat
                     getNotificationCenter().postNotificationName(NotificationCenter.dialogsUnreadCounterChanged, pushDialogsCount);
                 });
             } else if (markedDeleted) {
-                mirrlySilentRefresh = true;
+                mirrlySilentRefresh = MirrlyConfig.isNotifKeepDeletedSilentUpdate();
                 try {
-                    showOrUpdateNotification(false);
+                    showOrUpdateNotification(!mirrlySilentRefresh);
                 } finally {
                     mirrlySilentRefresh = false;
                 }
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged)
+                );
             }
             notifyCheck = false;
             if (showBadgeNumber) {
@@ -727,8 +1096,8 @@ public class NotificationsController extends BaseController implements Notificat
         ArrayList<MessageObject> popupArrayRemove = new ArrayList<>(0);
         notificationsQueue.postRunnable(() -> {
             int old_unread_count = total_unread_count;
-            boolean keepDeleted = org.telegram.messenger.mirrly.MirrlyConfig.isKeepDeletedInNotifications();
             boolean markedDeleted = false;
+            boolean keysChanged = false;
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
 
             for (int a = 0; a < deletedMessages.size(); a++) {
@@ -744,13 +1113,16 @@ public class NotificationsController extends BaseController implements Notificat
                 for (int c = 0; c < pushMessages.size(); c++) {
                     MessageObject messageObject = pushMessages.get(c);
                     if (messageObject.getDialogId() == dialogId && messageObject.getId() <= id) {
-                        if (keepDeleted && !messageObject.isReactionPush && !messageObject.isStoryReactionPush && !messageObject.isStoryPush) {
+                        if (shouldMirrlyKeepDeletedForMessage(messageObject)) {
                             if (mirrlyDeletedPushMessageKeys.add(makeMirrlyPushMsgKey(messageObject))) {
                                 markedDeleted = true;
+                                keysChanged = true;
                             }
                             continue;
                         }
-                        mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject));
+                        if (mirrlyDeletedPushMessageKeys.remove(makeMirrlyPushMsgKey(messageObject))) {
+                            keysChanged = true;
+                        }
                         SparseArray<MessageObject> sparseArray = pushMessagesDict.get(dialogId);
                         if (sparseArray != null) {
                             sparseArray.remove(messageObject.getId());
@@ -790,6 +1162,9 @@ public class NotificationsController extends BaseController implements Notificat
                     pushDialogsOverrideMention.remove(dialogId);
                 }
             }
+            if (keysChanged) {
+                persistMirrlyDeletedPushKeys();
+            }
             if (popupArrayRemove.isEmpty()) {
                 AndroidUtilities.runOnUIThread(() -> {
                     for (int a = 0, size = popupArrayRemove.size(); a < size; a++) {
@@ -811,12 +1186,15 @@ public class NotificationsController extends BaseController implements Notificat
                     getNotificationCenter().postNotificationName(NotificationCenter.dialogsUnreadCounterChanged, pushDialogsCount);
                 });
             } else if (markedDeleted) {
-                mirrlySilentRefresh = true;
+                mirrlySilentRefresh = MirrlyConfig.isNotifKeepDeletedSilentUpdate();
                 try {
-                    showOrUpdateNotification(false);
+                    showOrUpdateNotification(!mirrlySilentRefresh);
                 } finally {
                     mirrlySilentRefresh = false;
                 }
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged)
+                );
             }
             notifyCheck = false;
             if (showBadgeNumber) {
@@ -1901,7 +2279,11 @@ public class NotificationsController extends BaseController implements Notificat
                         FileLog.e(e);
                     }
                 } else {
-                    count += controller.total_unread_count;
+                    int add = controller.total_unread_count;
+                    if (!MirrlyConfig.isNotifCountDeletedInBadge()) {
+                        add = Math.max(0, add - controller.countActiveMirrlyDeletedMessages());
+                    }
+                    count += add;
                 }
             } else {
                 if (controller.showBadgeMuted) {
@@ -1923,7 +2305,11 @@ public class NotificationsController extends BaseController implements Notificat
                         FileLog.e(e, false);
                     }
                 } else {
-                    count += controller.pushDialogs.size();
+                    int add = controller.pushDialogs.size();
+                    if (!MirrlyConfig.isNotifCountDeletedInBadge()) {
+                        add = Math.max(0, add - controller.countDialogsOnlyDeletedInShade());
+                    }
+                    count += add;
                 }
             }
         }
@@ -3442,6 +3828,7 @@ public class NotificationsController extends BaseController implements Notificat
             pushMessages.clear();
             pushMessagesDict.clear();
             mirrlyDeletedPushMessageKeys.clear();
+            persistMirrlyDeletedPushKeys();
             lastWearNotifiedMessageId.clear();
             for (int a = 0; a < wearNotificationsIds.size(); a++) {
                 long did = wearNotificationsIds.keyAt(a);
@@ -3477,57 +3864,121 @@ public class NotificationsController extends BaseController implements Notificat
         }
     }
 
+    private static int resolveMirrlyAudioStream() {
+        int streamMode = MirrlyConfig.getInChatSoundStream();
+        if (streamMode == MirrlyConfig.CHAT_SOUND_STREAM_MUSIC) {
+            return AudioManager.STREAM_MUSIC;
+        }
+        if (streamMode == MirrlyConfig.CHAT_SOUND_STREAM_NOTIFICATION) {
+            return AudioManager.STREAM_NOTIFICATION;
+        }
+        return AudioManager.STREAM_SYSTEM;
+    }
+
+    private void playMirrlyChatSoundInternal(boolean outgoing, boolean ignoreCooldown) {
+        final int desiredStream = resolveMirrlyAudioStream();
+        if (desiredStream != AudioManager.STREAM_MUSIC) {
+            try {
+                if (audioManager.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
+                    return;
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
+        notificationsQueue.postRunnable(() -> {
+            final long now = SystemClock.elapsedRealtime();
+            if (!ignoreCooldown) {
+                if (outgoing) {
+                    int outCooldown = Math.min(300, MirrlyConfig.getInChatSoundCooldownMs());
+                    if (Math.abs(now - lastSoundOutPlay) <= outCooldown) {
+                        return;
+                    }
+                } else {
+                    int inCooldown = MirrlyConfig.getInChatSoundCooldownMs();
+                    if (Math.abs(now - lastSoundPlay) <= inCooldown) {
+                        return;
+                    }
+                }
+            }
+            if (outgoing) {
+                lastSoundOutPlay = now;
+            } else {
+                lastSoundPlay = now;
+            }
+            try {
+                if (soundPool == null || mirrlySoundPoolStream != desiredStream) {
+                    if (soundPool != null) {
+                        try {
+                            soundPool.release();
+                        } catch (Throwable ignore) {
+                        }
+                    }
+                    soundIn = 0;
+                    soundOut = 0;
+                    soundRecord = 0;
+                    soundInLoaded = false;
+                    soundOutLoaded = false;
+                    soundRecordLoaded = false;
+                    mirrlySoundPoolStream = desiredStream;
+                    soundPool = new SoundPool(3, desiredStream, 0);
+                    soundPool.setOnLoadCompleteListener((sp, sampleId, status) -> {
+                        if (status == 0) {
+                            try {
+                                final float vol = MirrlyConfig.getInChatSoundVolumeFactor();
+                                sp.play(sampleId, vol, vol, 1, 0, 1.0f);
+                            } catch (Exception e) {
+                                FileLog.e(e);
+                            }
+                        }
+                    });
+                }
+                int sampleId = outgoing ? soundOut : soundIn;
+                boolean loadedFlag = outgoing ? soundOutLoaded : soundInLoaded;
+                if (sampleId == 0 && !loadedFlag) {
+                    if (outgoing) {
+                        soundOutLoaded = true;
+                        soundOut = soundPool.load(ApplicationLoader.applicationContext, R.raw.sound_out, 1);
+                        sampleId = soundOut;
+                    } else {
+                        soundInLoaded = true;
+                        soundIn = soundPool.load(ApplicationLoader.applicationContext, R.raw.sound_in, 1);
+                        sampleId = soundIn;
+                    }
+                }
+                if (sampleId != 0) {
+                    try {
+                        final float vol = MirrlyConfig.getInChatSoundVolumeFactor();
+                        soundPool.play(sampleId, vol, vol, 1, 0, 1.0f);
+                        org.telegram.messenger.mirrly.MirrlyPowerTelemetry.recordChatSound();
+                    } catch (Exception e) {
+                        FileLog.e(e);
+                    }
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        });
+    }
+
+    public void playMirrlyTestChatSound() {
+        playMirrlyChatSoundInternal(false, true);
+    }
+
     private void playInChatSound() {
         if (!inChatSoundEnabled || !org.telegram.messenger.mirrly.MirrlyConfig.isInChatReceiveSoundEnabled() || MediaController.getInstance().isRecordingAudio()) {
             return;
         }
-        try {
-            if (audioManager.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
-                return;
-            }
-        } catch (Exception e) {
-            FileLog.e(e);
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isInChatReceiveOnlyPrivate() && !DialogObject.isUserDialog(openedDialogId)) {
+            return;
         }
-
         try {
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
             int notifyOverride = getNotifyOverride(preferences, openedDialogId, openedTopicId);
             if (notifyOverride == 2) {
                 return;
             }
-            notificationsQueue.postRunnable(() -> {
-                if (Math.abs(SystemClock.elapsedRealtime() - lastSoundPlay) <= 500) {
-                    return;
-                }
-                try {
-                    if (soundPool == null) {
-                        soundPool = new SoundPool(3, AudioManager.STREAM_SYSTEM, 0);
-                        soundPool.setOnLoadCompleteListener((soundPool, sampleId, status) -> {
-                            if (status == 0) {
-                                try {
-                                    soundPool.play(sampleId, 1.0f, 1.0f, 1, 0, 1.0f);
-                                } catch (Exception e) {
-                                    FileLog.e(e);
-                                }
-                            }
-                        });
-                    }
-                    if (soundIn == 0 && !soundInLoaded) {
-                        soundInLoaded = true;
-                        soundIn = soundPool.load(ApplicationLoader.applicationContext, R.raw.sound_in, 1);
-                    }
-                    if (soundIn != 0) {
-                        try {
-                            soundPool.play(soundIn, 1.0f, 1.0f, 1, 0, 1.0f);
-                            org.telegram.messenger.mirrly.MirrlyPowerTelemetry.recordChatSound();
-                        } catch (Exception e) {
-                            FileLog.e(e);
-                        }
-                    }
-                } catch (Exception e) {
-                    FileLog.e(e);
-                }
-            });
+            playMirrlyChatSoundInternal(false, false);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -3907,6 +4358,164 @@ public class NotificationsController extends BaseController implements Notificat
         }
     }
 
+    private static void restoreCategorySoundIfNoSound(SharedPreferences prefs, SharedPreferences.Editor editor, String nameKey, String pathKey, String defaultSoundName, String defaultPath) {
+        if ("NoSound".equalsIgnoreCase(prefs.getString(pathKey, null))) {
+            editor.putString(nameKey, defaultSoundName);
+            editor.putString(pathKey, defaultPath);
+        }
+    }
+
+    /**
+     * Repairs only missing or OS-blocked / min-importance chat notification channels without
+     * wiping custom user ringtones on healthy channels. Calls back on the UI thread with the
+     * number of repaired categories.
+     */
+    public void repairBrokenNotificationChannelsOnly(Utilities.Callback<Integer> onDoneUi) {
+        notificationsQueue.postRunnable(() -> {
+            int repairedCount = 0;
+            try {
+                if (Build.VERSION.SDK_INT >= 26 && systemNotificationManager != null) {
+                    SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
+                    Map<String, ?> allPrefs = preferences.getAll();
+                    SharedPreferences.Editor editor = preferences.edit();
+
+                    String defaultPath = Settings.System.DEFAULT_NOTIFICATION_URI != null
+                            ? Settings.System.DEFAULT_NOTIFICATION_URI.getPath()
+                            : "Default";
+                    String defaultSoundName = LocaleController.getString(R.string.SoundDefault);
+
+                    boolean fixedPrivate = false;
+                    boolean fixedGroups = false;
+                    boolean fixedChannels = false;
+                    boolean fixedStories = false;
+                    boolean fixedReactions = false;
+                    boolean fixedOther = false;
+
+                    List<NotificationChannel> existing = systemNotificationManager.getNotificationChannels();
+                    java.util.HashSet<String> brokenChannelIds = new java.util.HashSet<>();
+                    String accSuffix = String.valueOf(currentAccount);
+
+                    for (int i = 0; i < existing.size(); i++) {
+                        NotificationChannel ch = existing.get(i);
+                        if (ch == null) {
+                            continue;
+                        }
+                        String chId = ch.getId();
+                        if (TextUtils.isEmpty(chId)
+                                || chId.contains("_ia_")
+                                || org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.SERVICE_CHANNEL_ID.equals(chId)) {
+                            continue;
+                        }
+                        String grp = ch.getGroup();
+                        boolean belongsToAccount = (grp != null && grp.endsWith(accSuffix))
+                                || chId.startsWith(currentAccount + "channel")
+                                || TextUtils.equals(chId, OTHER_NOTIFICATIONS_CHANNEL);
+                        if (!belongsToAccount) {
+                            continue;
+                        }
+                        int imp = ch.getImportance();
+                        boolean isReactions = ("reactions" + currentAccount).equals(grp) || chId.contains("_reactions_");
+                        boolean isOther = TextUtils.equals(chId, OTHER_NOTIFICATIONS_CHANNEL);
+                        boolean isBroken = imp == NotificationManager.IMPORTANCE_NONE
+                                || (!isReactions && !isOther && imp == NotificationManager.IMPORTANCE_MIN);
+                        if (!isBroken) {
+                            continue;
+                        }
+
+                        brokenChannelIds.add(chId);
+                        try {
+                            systemNotificationManager.deleteNotificationChannel(chId);
+                        } catch (Exception ignore) {
+                        }
+
+                        if (isOther) {
+                            fixedOther = true;
+                        } else if (("private" + currentAccount).equals(grp) || chId.contains("_private_")) {
+                            fixedPrivate = true;
+                        } else if (("groups" + currentAccount).equals(grp) || chId.contains("_groups_")) {
+                            fixedGroups = true;
+                        } else if (("channels" + currentAccount).equals(grp) || chId.contains("_channels_")) {
+                            fixedChannels = true;
+                        } else if (("stories" + currentAccount).equals(grp) || chId.contains("_stories_")) {
+                            fixedStories = true;
+                        } else if (isReactions) {
+                            fixedReactions = true;
+                        }
+                    }
+
+                    if (!brokenChannelIds.isEmpty()) {
+                        for (Map.Entry<String, ?> entry : allPrefs.entrySet()) {
+                            String key = entry.getKey();
+                            if (key != null && !key.endsWith("_s") && entry.getValue() instanceof String) {
+                                String val = (String) entry.getValue();
+                                if (brokenChannelIds.contains(val)) {
+                                    editor.remove(key);
+                                    editor.remove(key + "_s");
+                                }
+                            }
+                        }
+                    }
+
+                    if (fixedPrivate) {
+                        repairedCount++;
+                        editor.remove("overwrite_private");
+                        editor.putInt("priority_messages", 1);
+                        restoreCategorySoundIfNoSound(preferences, editor, "GlobalSound", "GlobalSoundPath", defaultSoundName, defaultPath);
+                    }
+                    if (fixedGroups) {
+                        repairedCount++;
+                        editor.remove("overwrite_group");
+                        editor.putInt("priority_group", 1);
+                        restoreCategorySoundIfNoSound(preferences, editor, "GroupSound", "GroupSoundPath", defaultSoundName, defaultPath);
+                    }
+                    if (fixedChannels) {
+                        repairedCount++;
+                        editor.remove("overwrite_channel");
+                        editor.putInt("priority_channel", 1);
+                        restoreCategorySoundIfNoSound(preferences, editor, "ChannelSound", "ChannelSoundPath", defaultSoundName, defaultPath);
+                    }
+                    if (fixedStories) {
+                        repairedCount++;
+                        editor.remove("overwrite_stories");
+                        editor.putInt("priority_stories", 1);
+                        restoreCategorySoundIfNoSound(preferences, editor, "StoriesSound", "StoriesSoundPath", defaultSoundName, defaultPath);
+                    }
+                    if (fixedReactions) {
+                        repairedCount++;
+                        editor.remove("overwrite_reactions");
+                        editor.putInt("priority_react", 1);
+                        restoreCategorySoundIfNoSound(preferences, editor, "ReactionSound", "ReactionSoundPath", defaultSoundName, defaultPath);
+                    }
+                    if (fixedOther) {
+                        repairedCount++;
+                        OTHER_NOTIFICATIONS_CHANNEL = null;
+                        ApplicationLoader.applicationContext
+                                .getSharedPreferences("Notifications", Activity.MODE_PRIVATE)
+                                .edit()
+                                .remove("OtherKey")
+                                .commit();
+                    }
+
+                    editor.commit();
+                    checkOtherNotificationsChannel();
+                    ensureGroupsCreated();
+                    if (repairedCount > 0) {
+                        AndroidUtilities.runOnUIThread(() -> {
+                            getNotificationCenter().postNotificationName(NotificationCenter.notificationsSettingsUpdated);
+                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyNotificationSettingsChanged);
+                        });
+                    }
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+            final int totalRepaired = repairedCount;
+            if (onDoneUi != null) {
+                AndroidUtilities.runOnUIThread(() -> onDoneUi.run(totalRepaired));
+            }
+        });
+    }
+
     public void forceRepairAllNotificationChannels() {
         notificationsQueue.postRunnable(() -> {
             try {
@@ -4254,7 +4863,7 @@ public class NotificationsController extends BaseController implements Notificat
             key = (isInApp ? "org.telegram.keyia" : "org.telegram.key") + dialogId + "_" + topicId;
         }
         key += "_" + soundHash;
-        final boolean mirrlyDisableVibration = MirrlyConfig.isDisableAllVibrations();
+        final boolean mirrlyDisableVibration = MirrlyHaptics.isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS);
         if (mirrlyDisableVibration) {
             vibrationPattern = new long[]{0, 0};
             key += "_nv";
@@ -4935,7 +5544,7 @@ public class NotificationsController extends BaseController implements Notificat
                 }
             }
 
-            if (MirrlyConfig.isDisableAllVibrations()) {
+            if (MirrlyHaptics.isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
                 vibrate = 2;
                 vibrateOnlyIfSilent = false;
             }
@@ -5987,26 +6596,54 @@ public class NotificationsController extends BaseController implements Notificat
                     .setShowsUserInterface(false)
                     .build();
 
+            boolean passcodeLocked = waitingForPasscode || SharedConfig.isWaitingForPasscodeEnter;
+            boolean allowLockscreenSafe = !passcodeLocked || MirrlyConfig.isNotifLockscreenSafeActions();
+
             NotificationCompat.Action mute1hAction = null;
-            if (!waitingForPasscode && !SharedConfig.isWaitingForPasscodeEnter && !dialogKey.story && selfUserId != dialogId
+            if (allowLockscreenSafe && !dialogKey.story && selfUserId != dialogId
                     && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)
-                    && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionMute1hEnabled()) {
+                    && MirrlyConfig.isNotifActionMute1hEnabled()) {
+                int muteMinutes = MirrlyConfig.getNotifActionMuteMinutes();
                 Intent muteIntent = new Intent(ApplicationLoader.applicationContext, org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.class);
-                muteIntent.setAction(org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.ACTION_MUTE_1H);
+                muteIntent.setAction(org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.ACTION_MUTE_CUSTOM);
                 muteIntent.setPackage(ApplicationLoader.applicationContext.getPackageName());
                 muteIntent.putExtra("dialog_id", dialogId);
                 muteIntent.putExtra("topic_id", topicId);
                 muteIntent.putExtra("currentAccount", currentAccount);
+                muteIntent.putExtra("mute_minutes", muteMinutes);
                 PendingIntent mutePendingIntent = PendingIntent.getBroadcast(
                         ApplicationLoader.applicationContext,
-                        internalId,
+                        (internalId & 0x0FFFFFFF) * 4 + 1,
                         muteIntent,
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
                 );
                 mute1hAction = new NotificationCompat.Action.Builder(
                         R.drawable.msg_mute_1h,
-                        LocaleController.getString(R.string.MirrlyNotifActionMute1h),
+                        getMirrlyMuteActionLabel(muteMinutes),
                         mutePendingIntent
+                ).setShowsUserInterface(false).build();
+            }
+
+            NotificationCompat.Action dismissLocalAction = null;
+            if (allowLockscreenSafe && !dialogKey.story
+                    && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)
+                    && MirrlyConfig.isNotifActionDismissEnabled()) {
+                Intent dismissIntent = new Intent(ApplicationLoader.applicationContext, org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.class);
+                dismissIntent.setAction(org.telegram.messenger.mirrly.MirrlyNotificationActionReceiver.ACTION_DISMISS_LOCAL);
+                dismissIntent.setPackage(ApplicationLoader.applicationContext.getPackageName());
+                dismissIntent.putExtra("dialog_id", dialogId);
+                dismissIntent.putExtra("topic_id", topicId);
+                dismissIntent.putExtra("currentAccount", currentAccount);
+                PendingIntent dismissPendingIntent = PendingIntent.getBroadcast(
+                        ApplicationLoader.applicationContext,
+                        (internalId & 0x0FFFFFFF) * 4 + 2,
+                        dismissIntent,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                );
+                dismissLocalAction = new NotificationCompat.Action.Builder(
+                        R.drawable.msg_clear,
+                        LocaleController.getString(R.string.MirrlyNotifActionDismiss),
+                        dismissPendingIntent
                 ).setShowsUserInterface(false).build();
             }
 
@@ -6142,15 +6779,18 @@ public class NotificationsController extends BaseController implements Notificat
                 builder.addAction(copyAction);
             }
             if (dialogKey.dialogId != UserObject.VERIFY && dialogKey.dialogId != UserObject.OAUTH) {
-                if (wearReplyAction != null && org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionReplyEnabled()) {
+                if (!passcodeLocked && wearReplyAction != null && MirrlyConfig.isNotifActionReplyEnabled()) {
                     builder.addAction(wearReplyAction);
                 }
-                if (!waitingForPasscode && !dialogKey.story && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)) {
-                    if (org.telegram.messenger.mirrly.MirrlyConfig.isNotifActionMarkReadEnabled()) {
+                if (!dialogKey.story && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)) {
+                    if (!passcodeLocked && MirrlyConfig.isNotifActionMarkReadEnabled()) {
                         builder.addAction(readAction);
                     }
                     if (mute1hAction != null) {
                         builder.addAction(mute1hAction);
+                    }
+                    if (dismissLocalAction != null) {
+                        builder.addAction(dismissLocalAction);
                     }
                 }
             }
@@ -6432,47 +7072,7 @@ public class NotificationsController extends BaseController implements Notificat
         if (!inChatSoundEnabled || !org.telegram.messenger.mirrly.MirrlyConfig.isInChatSendSoundEnabled() || MediaController.getInstance().isRecordingAudio()) {
             return;
         }
-        try {
-            if (audioManager.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
-                return;
-            }
-        } catch (Exception e) {
-            FileLog.e(e);
-        }
-        notificationsQueue.postRunnable(() -> {
-            try {
-                if (Math.abs(SystemClock.elapsedRealtime() - lastSoundOutPlay) <= 100) {
-                    return;
-                }
-                lastSoundOutPlay = SystemClock.elapsedRealtime();
-                if (soundPool == null) {
-                    soundPool = new SoundPool(3, AudioManager.STREAM_SYSTEM, 0);
-                    soundPool.setOnLoadCompleteListener((soundPool, sampleId, status) -> {
-                        if (status == 0) {
-                            try {
-                                soundPool.play(sampleId, 1.0f, 1.0f, 1, 0, 1.0f);
-                            } catch (Exception e) {
-                                FileLog.e(e);
-                            }
-                        }
-                    });
-                }
-                if (soundOut == 0 && !soundOutLoaded) {
-                    soundOutLoaded = true;
-                    soundOut = soundPool.load(ApplicationLoader.applicationContext, R.raw.sound_out, 1);
-                }
-                if (soundOut != 0) {
-                    try {
-                        soundPool.play(soundOut, 1.0f, 1.0f, 1, 0, 1.0f);
-                        org.telegram.messenger.mirrly.MirrlyPowerTelemetry.recordChatSound();
-                    } catch (Exception e) {
-                        FileLog.e(e);
-                    }
-                }
-            } catch (Exception e) {
-                FileLog.e(e);
-            }
-        });
+        playMirrlyChatSoundInternal(true, false);
     }
 
     public static final int SETTING_MUTE_HOUR = 0;

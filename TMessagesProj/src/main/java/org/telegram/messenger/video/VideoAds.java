@@ -196,7 +196,7 @@ public static VideoAds make(
     private void load() {
         if (loading || loaded) return;
 
-        if (org.telegram.messenger.mirrly.MirrlyConfig.isHideSponsoredMessagesEnabled() || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isHideVideoAdsEnabled() || UserConfig.getInstance(currentAccount).isPremium() && MessagesController.getInstance(currentAccount).isSponsoredDisabled()) {
             return;
         }
 

@@ -1399,6 +1399,14 @@ public class SharedConfig {
         editor.apply();
     }
 
+    public static void toggleUseSystemEmoji() {
+        useSystemEmoji = !useSystemEmoji;
+        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
+        SharedPreferences.Editor editor = preferences.edit();
+        editor.putBoolean("useSystemEmoji", useSystemEmoji);
+        editor.apply();
+    }
+
     public static void toggleChatBlur() {
         LiteMode.toggleFlag(LiteMode.FLAG_CHAT_BLUR);
     }

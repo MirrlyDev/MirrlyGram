@@ -3320,6 +3320,45 @@ public class ImageLoader {
                     if (cacheType == 2) {
                         img.encryptionKeyPath = new File(FileLoader.getInternalCacheDir(), url + ".enc.key");
                     }
+                    if ((cacheFile == null || (!cacheFileExists && !cacheFile.exists())) && parentObject instanceof MessageObject) {
+                        MessageObject parentMsg = (MessageObject) parentObject;
+                        if (parentMsg.isMirrlyDeleted()) {
+                            FileLoader fl = FileLoader.getInstance(currentAccount);
+                            File resolved = null;
+                            if (imageLocation.document != null) {
+                                resolved = fl.getPathToAttach(imageLocation.document, null, false, false);
+                                if (resolved == null || !resolved.exists() || resolved.length() <= 0) {
+                                    resolved = fl.getPathToAttach(imageLocation.document, null, true, false);
+                                }
+                            } else if (imageLocation.photoSize != null) {
+                                resolved = fl.getPathToAttach(imageLocation.photoSize, null, false, false);
+                                if (resolved == null || !resolved.exists() || resolved.length() <= 0) {
+                                    resolved = fl.getPathToAttach(imageLocation.photoSize, null, true, false);
+                                }
+                            } else if (imageLocation.location != null) {
+                                resolved = fl.getPathToAttach(imageLocation.location, ext, false);
+                            }
+                            if (resolved != null && resolved.exists() && resolved.length() > 0
+                                    && !org.telegram.messenger.mirrly.MirrlyDeletedStorage.isTempDownloadFile(resolved)) {
+                                cacheFile = resolved;
+                                cacheFileExists = true;
+                                onlyCache = true;
+                            } else if (thumb == 0 && parentMsg.hasLocalSavedAttachFile()) {
+                                boolean allowAttachFallback = (parentMsg.type == MessageObject.TYPE_PHOTO
+                                        && (imageLocation.photoSize != null || imageLocation.photo != null || imageLocation.location != null))
+                                        || ((parentMsg.isVideo() || parentMsg.isRoundVideo() || parentMsg.isGif()) && imageLocation.document != null);
+                                if (allowAttachFallback) {
+                                    File attachF = new File(parentMsg.messageOwner.attachPath);
+                                    if (attachF.exists() && attachF.length() > 0
+                                            && !org.telegram.messenger.mirrly.MirrlyDeletedStorage.isTempDownloadFile(attachF)) {
+                                        cacheFile = attachF;
+                                        cacheFileExists = true;
+                                        onlyCache = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     img.addImageReceiver(imageReceiver, key, filter, type, guid);
 
                     if (onlyCache || cacheFileExists || cacheFile.exists()) {

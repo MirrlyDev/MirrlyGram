@@ -1396,7 +1396,7 @@ void ConnectionsManager::processServerResponse(TLObject *message, int64_t messag
                                 request->failedByFloodWait = 2;
                                 request->startTime = 0;
                                 request->startTimeMillis = 0;
-                                request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000 + 2);
+                                request->minStartTime = (int32_t) ((getCurrentTimeMonotonicMillis() + 999) / 1000 + 2);
                             } else if (
                                 (failServerErrors || exceptFloodWait) &&
                                 error->error_code == 420 && (request->requestFlags & RequestFlagIgnoreFloodWait) == 0 &&
@@ -1407,6 +1407,7 @@ void ConnectionsManager::processServerResponse(TLObject *message, int64_t messag
                                 static std::string premiumFloodWait = "FLOOD_PREMIUM_WAIT_";
                                 static std::string slowmodeWait = "SLOWMODE_WAIT_";
                                 bool isPremiumFloodWait = false;
+                                bool isSlowmodeWait = false;
                                 discardResponse = true;
                                 if (error->error_message.find(premiumFloodWait) != std::string::npos) {
                                     isPremiumFloodWait = true;
@@ -1427,13 +1428,18 @@ void ConnectionsManager::processServerResponse(TLObject *message, int64_t messag
                                     if (waitTime <= 0) {
                                         waitTime = 2;
                                     }
+                                    isSlowmodeWait = true;
+                                    discardResponse = false;
+                                }
+                                request->floodWaitCount++;
+                                if ((request->requestFlags & RequestFlagFailOnRepeatedFloodWait) != 0 && !isPremiumFloodWait && !isSlowmodeWait && (waitTime > 120 || request->floodWaitCount >= 3)) {
                                     discardResponse = false;
                                 }
                                 request->premiumFloodWait = isPremiumFloodWait;
                                 request->failedByFloodWait = waitTime;
                                 request->startTime = 0;
                                 request->startTimeMillis = 0;
-                                request->minStartTime = (int32_t) (getCurrentTimeMonotonicMillis() / 1000 + waitTime);
+                                request->minStartTime = (int32_t) ((getCurrentTimeMonotonicMillis() + 999) / 1000 + waitTime);
                                 if (isPremiumFloodWait && delegate != nullptr) {
                                     delegate->onPremiumFloodWait(instanceNum, request->requestToken, (request->connectionType & ConnectionTypeUpload) != 0);
                                 }
@@ -2685,6 +2691,9 @@ void ConnectionsManager::processRequestQueue(uint32_t connectionTypes, uint32_t 
         // Salt/session recovery calls without a socket still apply to the whole DC.
         bool forceThisRequest = (connectionTypes & requestConnectionType) && requestDatacenter->getDatacenterId() == dc &&
                                 (connectedDownload == nullptr || connection == connectedDownload);
+        if (request->failedByFloodWait != 0 && currentTime < request->minStartTime && (request->minStartTime - currentTime) <= (request->failedByFloodWait + 2)) {
+            forceThisRequest = false;
+        }
 
         if (typeInfo == typeid(TL_get_future_salts)) {
             if (request->messageId != 0) {
@@ -2697,7 +2706,7 @@ void ConnectionsManager::processRequestQueue(uint32_t connectionTypes, uint32_t 
         bool failedButTimeToTryAgain = (
             abs(currentTime - request->startTime) > maxTimeout && (
                 currentTime >= request->minStartTime ||
-                (request->failedByFloodWait != 0 && (request->minStartTime - currentTime) > request->failedByFloodWait) ||
+                (request->failedByFloodWait != 0 && (request->minStartTime - currentTime) > (request->failedByFloodWait + 2)) ||
                 (request->failedByFloodWait == 0 && abs(currentTime - request->minStartTime) >= 60)
             )
         );

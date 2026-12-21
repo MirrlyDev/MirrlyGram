@@ -897,12 +897,18 @@ public class MediaDataController extends BaseController {
     }
 
     public void checkFeaturedStickers() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return;
+        }
         if (!loadingFeaturedStickers[0] && (!featuredStickersLoaded[0] || Math.abs(System.currentTimeMillis() / 1000 - loadFeaturedDate[0]) >= 60 * 60)) {
             loadFeaturedStickers(false, true);
         }
     }
 
     public void checkFeaturedEmoji() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return;
+        }
         if (!loadingFeaturedStickers[1] && (!featuredStickersLoaded[1] || Math.abs(System.currentTimeMillis() / 1000 - loadFeaturedDate[1]) >= 60 * 60)) {
             loadFeaturedStickers(true, true);
         }

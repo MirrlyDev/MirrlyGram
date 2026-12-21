@@ -31,8 +31,9 @@ final class RoundVideoGlProcessor {
     private static final int GPU_TIMING_SAMPLE_INTERVAL = 30;
     private static final int OUTPUT_SIZE_CHECK_INTERVAL = 60;
     private static final long FRAME_GAP_SIZE_CHECK_NS = 50_000_000L;
-    private static final long SWITCH_FRAME_DELAY_MS = 33L;
-    private static final long SWITCH_LIVE_FALLBACK_DELAY_MS = 70L;
+    private static final long SWITCH_FRAME_DELAY_MS = 16L;
+    private static final long SWITCH_LIVE_FALLBACK_DELAY_MS = 33L;
+    private static final float ZOOM_SMOOTH_TAU_SECONDS = 0.042f;
     private static final float SWITCH_OVERDUE_BLUR_GROWTH = 0.35f;
     private static final int SWITCH_MIN_REVEAL_MS = 210;
     private static final int SWITCH_MAX_REVEAL_MS = 300;
@@ -104,6 +105,9 @@ final class RoundVideoGlProcessor {
     private float switchOldBlurRadiusPx;
     private RoundVideoSession.CameraFacing switchFromFacing;
     private RoundVideoSession.CameraFacing switchToFacing;
+    private float switchFromOpticalScale = 1f;
+    private float switchToOpticalScale = 1f;
+    private boolean switchRenderToPreview;
     private int swapTimingFrames;
     private long swapTimingTotalNs;
     private long swapTimingMaxNs;
@@ -123,6 +127,9 @@ final class RoundVideoGlProcessor {
     private volatile boolean started;
     /** Display rotation applied to the camera quad; see RoundVideoOverlayRenderer. */
     private volatile int displayRotation;
+    private volatile float digitalZoomScale = 1f;
+    private float renderedDigitalZoomScale = 1f;
+    private long lastZoomStepNs;
     private volatile boolean recordingStarted;
     private volatile Runnable firstFrameListener;
     private Runnable dualSwitchFrameListener;
@@ -321,6 +328,28 @@ final class RoundVideoGlProcessor {
             @NonNull RoundVideoSession.CameraFacing from,
             @NonNull RoundVideoSession.CameraFacing to
     ) {
+        beginCameraSwitch(from, to, 1f, 1f, 1f, false);
+    }
+
+    public void beginCameraSwitch(
+            @NonNull RoundVideoSession.CameraFacing from,
+            @NonNull RoundVideoSession.CameraFacing to,
+            float targetDigitalZoomScale,
+            boolean renderToPreview
+    ) {
+        beginCameraSwitch(from, to, targetDigitalZoomScale, 1f, 1f, renderToPreview);
+    }
+
+    public void beginCameraSwitch(
+            @NonNull RoundVideoSession.CameraFacing from,
+            @NonNull RoundVideoSession.CameraFacing to,
+            float targetDigitalZoomScale,
+            float fromOpticalScale,
+            float toOpticalScale,
+            boolean renderToPreview
+    ) {
+        float clampedTargetZoom = Math.max(1f, Math.min(10f, targetDigitalZoomScale));
+        digitalZoomScale = clampedTargetZoom;
         Handler currentHandler = handler;
         if (!started || currentHandler == null) {
             return;
@@ -330,9 +359,16 @@ final class RoundVideoGlProcessor {
                 return;
             }
             overlayRenderer.captureSwitchFrame(textureId, textureMatrix, false);
+            renderedDigitalZoomScale = clampedTargetZoom;
+            lastZoomStepNs = SystemClock.elapsedRealtimeNanos();
+            overlayRenderer.setDigitalZoom(renderedDigitalZoomScale);
+            setInputTextureFilter();
             hasNewCameraFrame = false;
             newCameraSessionReady = false;
             switchOldBlurRadiusPx = 0f;
+            switchRenderToPreview = renderToPreview;
+            switchFromOpticalScale = Math.max(0.35f, fromOpticalScale);
+            switchToOpticalScale = Math.max(0.35f, toOpticalScale);
             switchState = SWITCH_BLUR_OLD;
             cameraSwitchStartNs = switchStageStartNs = SystemClock.elapsedRealtimeNanos();
             switchFromFacing = from;
@@ -340,6 +376,8 @@ final class RoundVideoGlProcessor {
             configureSwitchTiming(RoundVideoSwitchTimingStore.getAverageMs(from, to));
             diagnostics.log("synthetic camera switch started: from=" + from
                     + ", to=" + to
+                    + ", renderToPreview=" + renderToPreview
+                    + ", opticalBridge=" + switchFromOpticalScale + "->" + switchToOpticalScale
                     + ", expectedWaitMs=" + switchExpectedWaitMs
                     + ", targetBlurRadiusPx=" + overlayRenderer.getSwitchTargetBlurRadiusPx()
                     + ", overdueBlurGrowth=" + SWITCH_OVERDUE_BLUR_GROWTH
@@ -451,6 +489,61 @@ final class RoundVideoGlProcessor {
         currentHandler.post(() -> {
             if (overlayRenderer != null) overlayRenderer.setDisplayRotation(degrees);
         });
+    }
+
+    /** Updates target digital GL zoom crop (>= 1.0f), interpolated smoothly per frame. */
+    public void setDigitalZoom(float scale) {
+        digitalZoomScale = Math.max(1f, Math.min(10f, scale));
+    }
+
+    /** Snaps digital GL zoom immediately without smoothing (e.g. synchronous HAL handoff). */
+    public void setDigitalZoomImmediate(float scale) {
+        float clamped = Math.max(1f, Math.min(10f, scale));
+        digitalZoomScale = clamped;
+        Handler currentHandler = handler;
+        if (!started || currentHandler == null) {
+            return;
+        }
+        currentHandler.post(() -> {
+            renderedDigitalZoomScale = clamped;
+            lastZoomStepNs = SystemClock.elapsedRealtimeNanos();
+            if (overlayRenderer != null) {
+                overlayRenderer.setDigitalZoom(renderedDigitalZoomScale);
+                setInputTextureFilter();
+            }
+        });
+    }
+
+    private void advanceSmoothedDigitalZoom(long nowNs) {
+        float target = digitalZoomScale;
+        if (Math.abs(renderedDigitalZoomScale - target) < 0.0002f) {
+            if (renderedDigitalZoomScale != target) {
+                renderedDigitalZoomScale = target;
+                if (overlayRenderer != null) {
+                    overlayRenderer.setDigitalZoom(renderedDigitalZoomScale);
+                    setInputTextureFilter();
+                }
+            }
+            lastZoomStepNs = nowNs;
+            return;
+        }
+        float dtSeconds = lastZoomStepNs == 0L
+                ? (1f / 60f)
+                : Math.max(0.001f, (nowNs - lastZoomStepNs) / 1_000_000_000f);
+        lastZoomStepNs = nowNs;
+        float next = RoundVideoZoomMath.stepSmoothedZoom(
+                renderedDigitalZoomScale,
+                target,
+                dtSeconds,
+                ZOOM_SMOOTH_TAU_SECONDS
+        );
+        if (Math.abs(next - renderedDigitalZoomScale) >= 0.00015f) {
+            renderedDigitalZoomScale = next;
+            if (overlayRenderer != null) {
+                overlayRenderer.setDigitalZoom(renderedDigitalZoomScale);
+                setInputTextureFilter();
+            }
+        }
     }
 
     public void configureSecondaryInput(
@@ -582,6 +675,9 @@ final class RoundVideoGlProcessor {
                 compositionEnabled
         );
         overlayRenderer.setDisplayRotation(displayRotation);
+        renderedDigitalZoomScale = digitalZoomScale;
+        lastZoomStepNs = SystemClock.elapsedRealtimeNanos();
+        overlayRenderer.setDigitalZoom(renderedDigitalZoomScale);
         GLES20.glViewport(0, 0, outputSize, outputSize);
     }
 
@@ -638,7 +734,9 @@ final class RoundVideoGlProcessor {
 
     private void setInputTextureFilter(int id, int cropSize) {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, id);
-        int filter = cropSize == outputSize ? GLES20.GL_NEAREST : GLES20.GL_LINEAR;
+        int filter = (cropSize == outputSize && renderedDigitalZoomScale <= 1.001f)
+                ? GLES20.GL_NEAREST
+                : GLES20.GL_LINEAR;
         GLES20.glTexParameteri(
                 GLES11Ext.GL_TEXTURE_EXTERNAL_OES,
                 GLES20.GL_TEXTURE_MIN_FILTER,
@@ -677,6 +775,8 @@ final class RoundVideoGlProcessor {
                         + ", elapsedMs=" + elapsedMs(glStartedNs));
             }
             if (secondary != secondaryInputActive) return;
+            long frameTime = SystemClock.elapsedRealtimeNanos();
+            advanceSmoothedDigitalZoom(frameTime);
             if (!recordingStarted) {
                 renderPreviewAndNotify(cameraTexture, matrix);
                 Runnable listener = firstFrameListener;
@@ -695,7 +795,6 @@ final class RoundVideoGlProcessor {
                 }
                 return;
             }
-            long frameTime = SystemClock.elapsedRealtimeNanos();
             if (lastFrameTime != 0) {
                 long gapNs = frameTime - lastFrameTime;
                 maximumFrameGapNs = Math.max(maximumFrameGapNs, gapNs);
@@ -708,7 +807,15 @@ final class RoundVideoGlProcessor {
             }
             lastFrameTime = frameTime;
             if (switchState != SWITCH_NONE) {
-                renderPreviewAndNotify(cameraTexture, matrix);
+                if (!switchRenderToPreview) {
+                    renderPreviewAndNotify(cameraTexture, matrix);
+                } else {
+                    Runnable selectedFrameListener = dualSwitchFrameListener;
+                    if (selectedFrameListener != null) {
+                        dualSwitchFrameListener = null;
+                        selectedFrameListener.run();
+                    }
+                }
                 if (!newCameraSessionReady) {
                     return;
                 }
@@ -860,22 +967,61 @@ final class RoundVideoGlProcessor {
                 }
             }
 
+            long revealDurationNs = Math.max(1L, switchCrossfadeDurationNs + switchUnblurDurationNs);
+            float oldUvScale = 1f;
+            float newUvScale = 1f;
+            if (switchState == SWITCH_CROSSFADE || switchState == SWITCH_UNBLUR_NEW) {
+                float revealProgress = clamp01(elapsed / (float) revealDurationNs);
+                RoundVideoZoomMath.SwitchScalePair scalePair =
+                        RoundVideoZoomMath.computeOpticalSwitchScales(
+                                switchFromOpticalScale,
+                                switchToOpticalScale,
+                                revealProgress
+                        );
+                oldUvScale = scalePair.oldScale;
+                newUvScale = scalePair.newScale;
+            }
+
             overlayRenderer.renderSwitch(
                     switchOldBlurRadiusPx,
                     newBlur,
                     mix,
+                    oldUvScale,
+                    newUvScale,
                     outputWidth,
-                    outputHeight
+                    outputHeight,
+                    true
             );
             syntheticFrames++;
             long presentationTime = getRealtimePresentationTime();
             if (presentationTime < presentationTimeLimitNs) {
                 submitFrame(presentationTime);
             }
-            long revealDurationNs = switchCrossfadeDurationNs + switchUnblurDurationNs;
+            if (switchRenderToPreview && previewEglSurface != EGL14.EGL_NO_SURFACE) {
+                if (EGL14.eglMakeCurrent(
+                        eglDisplay,
+                        previewEglSurface,
+                        previewEglSurface,
+                        eglContext
+                )) {
+                    overlayRenderer.renderSwitch(
+                            switchOldBlurRadiusPx,
+                            newBlur,
+                            mix,
+                            oldUvScale,
+                            newUvScale,
+                            previewOutputWidth,
+                            previewOutputHeight,
+                            false
+                    );
+                    EGL14.eglSwapBuffers(eglDisplay, previewEglSurface);
+                    makeCurrent();
+                }
+            }
             if (switchState == SWITCH_UNBLUR_NEW && elapsed >= revealDurationNs) {
                 overlayRenderer.finishCameraSwitch(now);
                 switchState = SWITCH_NONE;
+                switchRenderToPreview = false;
                 diagnostics.log("synthetic camera switch completed: elapsedMs="
                         + (now - cameraSwitchStartNs) / 1_000_000f
                         + ", syntheticFrames=" + syntheticFrames);

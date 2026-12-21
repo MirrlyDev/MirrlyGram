@@ -126,6 +126,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.AuthTokensHelper;
 import org.telegram.messenger.BillingController;
+import org.telegram.messenger.BotWebViewVibrationEffect;
 import org.telegram.messenger.BuildConfig;
 import org.telegram.messenger.BuildVars;
 import org.telegram.messenger.CallReceiver;
@@ -146,7 +147,9 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SRPHelper;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
+import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.mirrly.MirrlyBotSessionHelper;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.RequestDelegate;
 import org.telegram.tgnet.SerializedData;
@@ -267,7 +270,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             VIEW_CODE_FRAGMENT_SMS = 15,
             VIEW_CODE_WORD = 16,
             VIEW_CODE_PHRASE = 17,
-            VIEW_PAY = 18;
+            VIEW_PAY = 18,
+            VIEW_BOT_TOKEN = 19;
 
     public final static int COUNTRY_STATE_NOT_SET_OR_VALID = 0,
             COUNTRY_STATE_EMPTY = 1,
@@ -315,7 +319,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             VIEW_CODE_FRAGMENT_SMS,
             VIEW_CODE_WORD,
             VIEW_CODE_PHRASE,
-            VIEW_PAY
+            VIEW_PAY,
+            VIEW_BOT_TOKEN
     })
     private @interface ViewNumber {}
 
@@ -328,7 +333,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
     @ViewNumber
     private int currentViewNum;
-    private final SlideView[] views = new SlideView[19];
+    private final SlideView[] views = new SlideView[20];
     private CustomPhoneKeyboardView keyboardView;
     private ValueAnimator keyboardAnimator;
     private boolean paid;
@@ -713,6 +718,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         views[VIEW_CODE_WORD] = new LoginActivityPhraseView(context, AUTH_TYPE_WORD);
         views[VIEW_CODE_PHRASE] = new LoginActivityPhraseView(context, AUTH_TYPE_PHRASE);
         views[VIEW_PAY] = new LoginPayView(context);
+        views[VIEW_BOT_TOKEN] = new LoginActivityBotTokenView(context);
 
         for (int a = 0; a < views.length; a++) {
             views[a].setVisibility(a == 0 ? View.VISIBLE : View.GONE);
@@ -840,7 +846,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 currentDoneType = DONE_TYPE_FLOATING;
                 boolean needFloatingButton = a == VIEW_PHONE_INPUT || a == VIEW_REGISTER ||
                         a == VIEW_PASSWORD || a == VIEW_NEW_PASSWORD_STAGE_1 || a == VIEW_NEW_PASSWORD_STAGE_2 ||
-                        a == VIEW_ADD_EMAIL;
+                        a == VIEW_ADD_EMAIL || a == VIEW_BOT_TOKEN;
                 showDoneButton(needFloatingButton, false);
                 if (a == VIEW_CODE_MESSAGE || a == VIEW_CODE_SMS || a == VIEW_CODE_FLASH_CALL || a == VIEW_CODE_CALL) {
                     currentDoneType = DONE_TYPE_ACTION;
@@ -1534,7 +1540,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
 
     public void setPage(@ViewNumber int page, boolean animated, Bundle params, boolean back) {
         boolean needFloatingButton = page == VIEW_PHONE_INPUT || page == VIEW_REGISTER || page == VIEW_PASSWORD ||
-                page == VIEW_NEW_PASSWORD_STAGE_1 || page == VIEW_NEW_PASSWORD_STAGE_2 || page == VIEW_ADD_EMAIL || page == VIEW_CODE_PHRASE || page == VIEW_CODE_WORD;
+                page == VIEW_NEW_PASSWORD_STAGE_1 || page == VIEW_NEW_PASSWORD_STAGE_2 || page == VIEW_ADD_EMAIL || page == VIEW_CODE_PHRASE || page == VIEW_CODE_WORD || page == VIEW_BOT_TOKEN;
         if (page == currentViewNum) {
             animated = false;
         }
@@ -1683,12 +1689,23 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
     private boolean pendingSwitchingAccount;
 
     private void onAuthSuccess(TLRPC.TL_auth_authorization res, boolean afterSignup) {
+        if (res == null || res.user == null) {
+            return;
+        }
+        final boolean isBot = MirrlyBotSessionHelper.isBotAuthorization(res.user);
         MessagesController.getInstance(currentAccount).cleanup();
         ConnectionsManager.getInstance(currentAccount).setUserId(res.user.id);
         UserConfig.getInstance(currentAccount).clearConfig();
         MessagesController.getInstance(currentAccount).cleanup();
-        UserConfig.getInstance(currentAccount).syncContacts = syncContacts;
+        UserConfig.getInstance(currentAccount).syncContacts = !isBot && syncContacts;
         UserConfig.getInstance(currentAccount).setCurrentUser(res.user);
+        if (isBot) {
+            UserConfig.getInstance(currentAccount).setDialogsLoadOffset(0, Integer.MAX_VALUE, 0, 0, 0, 0, 0);
+            UserConfig.getInstance(currentAccount).unreadDialogsLoaded = true;
+            UserConfig.getInstance(currentAccount).notificationsSettingsLoaded = true;
+            UserConfig.getInstance(currentAccount).filtersLoaded = true;
+            UserConfig.getInstance(currentAccount).setPinnedDialogsLoaded(0, true);
+        }
         UserConfig.getInstance(currentAccount).saveConfig(true);
         MessagesStorage.getInstance(currentAccount).cleanup(true);
         ArrayList<TLRPC.User> users = new ArrayList<>();
@@ -1696,10 +1713,16 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         MessagesStorage.getInstance(currentAccount).putUsersAndChats(users, null, true, true);
         MessagesController.getInstance(currentAccount).putUser(res.user, false);
         ContactsController.getInstance(currentAccount).checkAppAccount();
-        MessagesController.getInstance(currentAccount).checkPromoInfo(true);
+        if (isBot) {
+            MessagesController.getInstance(currentAccount).onBotSessionAuthorized();
+        } else {
+            MessagesController.getInstance(currentAccount).checkPromoInfo(true);
+        }
         ConnectionsManager.getInstance(currentAccount).updateDcSettings();
         MessagesController.getInstance(currentAccount).loadAppConfig();
-        MessagesController.getInstance(currentAccount).loadWebBrowserConfig();
+        if (!isBot) {
+            MessagesController.getInstance(currentAccount).loadWebBrowserConfig();
+        }
         MessagesController.getInstance(currentAccount).checkPeerColors(false);
 
         if (res.future_auth_token != null) {
@@ -1708,12 +1731,12 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             FileLog.d("onAuthSuccess future_auth_token is empty");
         }
 
-        if (afterSignup) {
+        if (afterSignup && !isBot) {
             MessagesController.getInstance(currentAccount).putDialogsEndReachedAfterRegistration();
         }
         MediaDataController.getInstance(currentAccount).loadStickersByEmojiOrName(AndroidUtilities.STICKERS_PLACEHOLDER_PACK_NAME, false, true);
 
-        needFinishActivity(afterSignup, res.setup_password_required, res.otherwise_relogin_days);
+        needFinishActivity(!isBot && afterSignup, !isBot && res.setup_password_required, res.otherwise_relogin_days);
     }
 
     private void fillNextCodeParams(Bundle params, TL_account.sentEmailCode res) {
@@ -2014,6 +2037,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         private int chevronRightFilterColor, chevronRightSelectorColor;
         private CheckBoxCell syncContactsBox;
         private CheckBoxCell testBackendCheckBox;
+        private TextView botTokenLoginButton;
 
         @CountryState
         private int countryState = COUNTRY_STATE_NOT_SET_OR_VALID;
@@ -2544,6 +2568,27 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                 });
             }
 
+            if (activityMode == MODE_LOGIN) {
+                botTokenLoginButton = new TextView(context);
+                botTokenLoginButton.setText(getString(R.string.MirrlyLoginWithBotToken));
+                botTokenLoginButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14.5f);
+                botTokenLoginButton.setTypeface(AndroidUtilities.bold());
+                botTokenLoginButton.setGravity(Gravity.CENTER);
+                botTokenLoginButton.setSingleLine(true);
+                botTokenLoginButton.setEllipsize(TextUtils.TruncateAt.END);
+                botTokenLoginButton.setPadding(dp(16), dp(10), dp(16), dp(10));
+                ScaleStateListAnimator.apply(botTokenLoginButton, 0.03f, 1.4f);
+                botTokenLoginButton.setOnClickListener(v -> {
+                    if (nextPressed || radialProgressView.getTag() != null) {
+                        return;
+                    }
+                    AndroidUtilities.vibrateCursor(v);
+                    setPage(VIEW_BOT_TOKEN, true, null, false);
+                });
+                addView(botTokenLoginButton, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 48, 8, 48, 0));
+                bottomMargin = Math.max(12, bottomMargin - 36);
+            }
+
             if (bottomMargin > 0 && !AndroidUtilities.isSmallScreen()) {
                 Space bottomSpacer = new Space(context);
                 bottomSpacer.setMinimumHeight(AndroidUtilities.dp(bottomMargin));
@@ -2747,6 +2792,10 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             if (testBackendCheckBox != null) {
                 testBackendCheckBox.setSquareCheckBoxColor(Theme.key_checkboxSquareUnchecked, Theme.key_checkboxSquareBackground, Theme.key_checkboxSquareCheck);
                 testBackendCheckBox.updateTextColor();
+            }
+            if (botTokenLoginButton != null) {
+                botTokenLoginButton.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+                botTokenLoginButton.setBackground(Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_listSelector), 10, 10));
             }
 
             phoneOutlineView.updateColor();
@@ -3106,8 +3155,8 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
                         if (!userConfig.isClientActivated()) {
                             continue;
                         }
-                        String userPhone = userConfig.getCurrentUser().phone;
-                        if (PhoneNumberUtils.compare(phone, userPhone) && ConnectionsManager.getInstance(a).isTestBackend() == testBackend) {
+                        String userPhone = userConfig.getCurrentUser() != null ? userConfig.getCurrentUser().phone : null;
+                        if (!TextUtils.isEmpty(userPhone) && PhoneNumberUtils.compare(phone, userPhone) && ConnectionsManager.getInstance(a).isTestBackend() == testBackend) {
                             final int num = a;
                             AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
                             builder.setTitle(getString(R.string.AppName));
@@ -10698,6 +10747,284 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
         public void onHide() {
             super.onHide();
             stopPoll();
+        }
+    }
+
+    public class LoginActivityBotTokenView extends SlideView {
+
+        private final RLottieImageView botImageView;
+        private final TextView titleView;
+        private final TextView subtitleView;
+        private final OutlineTextContainerView outlineTokenField;
+        private final EditTextBoldCursor tokenField;
+        private final TextView pasteButton;
+        private final TextView historyNoteView;
+
+        private boolean nextPressed;
+        private int activeRequestId;
+
+        public LoginActivityBotTokenView(Context context) {
+            super(context);
+
+            setOrientation(VERTICAL);
+
+            FrameLayout iconFrame = new FrameLayout(context);
+            botImageView = new RLottieImageView(context);
+            botImageView.setAnimation(R.raw.utyan_private, 108, 108);
+            botImageView.setAutoRepeat(false);
+            iconFrame.addView(botImageView, LayoutHelper.createFrame(108, 108, Gravity.CENTER_HORIZONTAL));
+            iconFrame.setVisibility(AndroidUtilities.isSmallScreen() || (AndroidUtilities.displaySize.x > AndroidUtilities.displaySize.y && !AndroidUtilities.isTablet()) ? GONE : VISIBLE);
+            addView(iconFrame, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 0, 8, 0, 0));
+
+            titleView = new TextView(context);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+            titleView.setTypeface(AndroidUtilities.bold());
+            titleView.setText(getString(R.string.MirrlyBotLoginTitle));
+            titleView.setGravity(Gravity.CENTER);
+            titleView.setLineSpacing(dp(2), 1.0f);
+            addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 32, 14, 32, 0));
+
+            subtitleView = new TextView(context);
+            subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            subtitleView.setGravity(Gravity.CENTER);
+            subtitleView.setLineSpacing(dp(2), 1.0f);
+            subtitleView.setText(getString(R.string.MirrlyBotLoginSubtitle));
+            addView(subtitleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 24, 8, 24, 0));
+
+            outlineTokenField = new OutlineTextContainerView(context);
+            outlineTokenField.setText(getString(R.string.MirrlyBotTokenFieldLabel));
+
+            tokenField = new EditTextBoldCursor(context);
+            tokenField.setCursorSize(dp(20));
+            tokenField.setCursorWidth(1.5f);
+            tokenField.setBackground(null);
+            tokenField.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            tokenField.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+            tokenField.setMinLines(1);
+            tokenField.setMaxLines(3);
+            int padding = dp(16);
+            tokenField.setPadding(padding, padding, padding, padding);
+            tokenField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            tokenField.setHorizontallyScrolling(false);
+            tokenField.setTypeface(Typeface.MONOSPACE);
+            tokenField.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            tokenField.setTextDirection(View.TEXT_DIRECTION_LTR);
+            tokenField.setHint(getString(R.string.MirrlyBotTokenHint));
+            tokenField.setOnFocusChangeListener((v, hasFocus) -> outlineTokenField.animateSelection(hasFocus ? 1f : 0f));
+            tokenField.addTextChangedListener(new TextWatcher() {
+                @Override
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+                }
+
+                @Override
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    outlineTokenField.animateError(0f);
+                }
+
+                @Override
+                public void afterTextChanged(Editable s) {
+                }
+            });
+            tokenField.setOnEditorActionListener((textView, i, keyEvent) -> {
+                if (i == EditorInfo.IME_ACTION_DONE || i == EditorInfo.IME_ACTION_NEXT) {
+                    onNextPressed(null);
+                    return true;
+                }
+                return false;
+            });
+            outlineTokenField.attachEditText(tokenField);
+            outlineTokenField.addView(tokenField, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
+            addView(outlineTokenField, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL, 16, 26, 16, 0));
+
+            pasteButton = new TextView(context);
+            pasteButton.setText(getString(R.string.MirrlyBotTokenPaste));
+            pasteButton.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
+            pasteButton.setTypeface(AndroidUtilities.bold());
+            pasteButton.setGravity(Gravity.CENTER);
+            pasteButton.setPadding(dp(14), dp(8), dp(14), dp(8));
+            ScaleStateListAnimator.apply(pasteButton, 0.03f, 1.4f);
+            pasteButton.setOnClickListener(v -> {
+                AndroidUtilities.vibrateCursor(v);
+                ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                CharSequence clipText = null;
+                if (clipboard != null && clipboard.hasPrimaryClip() && clipboard.getPrimaryClip() != null && clipboard.getPrimaryClip().getItemCount() > 0) {
+                    clipText = clipboard.getPrimaryClip().getItemAt(0).coerceToText(context);
+                }
+                String trimmed = clipText != null ? clipText.toString().trim() : "";
+                if (TextUtils.isEmpty(trimmed)) {
+                    BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    BulletinFactory.of(slideViewsContainer, null).createSimpleBulletin(R.raw.info, getString(R.string.MirrlyBotClipboardEmpty)).show();
+                    return;
+                }
+                tokenField.setText(trimmed);
+                tokenField.setSelection(trimmed.length());
+                outlineTokenField.animateError(0f);
+            });
+            addView(pasteButton, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.TOP, 14, 6, 14, 0));
+
+            historyNoteView = new TextView(context);
+            historyNoteView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
+            historyNoteView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+            historyNoteView.setLineSpacing(dp(2), 1.0f);
+            historyNoteView.setText(getString(R.string.MirrlyBotLoginHistoryNote) + "\n\n" + getString(R.string.MirrlyBotLoginAntiAbuseNote));
+            addView(historyNoteView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP, 20, 12, 20, 76));
+
+            updateColors();
+        }
+
+        @Override
+        public String getHeaderName() {
+            return getString(R.string.MirrlyBotLoginTitle);
+        }
+
+        @Override
+        public boolean needBackButton() {
+            return true;
+        }
+
+        @Override
+        public boolean hasCustomKeyboard() {
+            return false;
+        }
+
+        @Override
+        public void updateColors() {
+            titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText6));
+            historyNoteView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText4));
+            tokenField.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+            tokenField.setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated));
+            tokenField.setHintTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteHintText));
+            pasteButton.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4));
+            pasteButton.setBackground(Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_listSelector), 10, 10));
+            outlineTokenField.updateColor();
+        }
+
+        @Override
+        public void onShow() {
+            super.onShow();
+            if (botImageView != null && botImageView.getVisibility() == VISIBLE) {
+                botImageView.setProgress(0f);
+                botImageView.playAnimation();
+            }
+            AndroidUtilities.runOnUIThread(() -> {
+                if (tokenField != null && currentViewNum == VIEW_BOT_TOKEN) {
+                    tokenField.requestFocus();
+                    tokenField.setSelection(tokenField.length());
+                    AndroidUtilities.showKeyboard(tokenField);
+                }
+            }, SHOW_DELAY);
+        }
+
+        @Override
+        public void onHide() {
+            super.onHide();
+            if (botImageView != null) {
+                botImageView.stopAnimation();
+            }
+        }
+
+        @Override
+        public void onCancelPressed() {
+            if (activeRequestId != 0) {
+                ConnectionsManager.getInstance(currentAccount).cancelRequest(activeRequestId, true);
+                activeRequestId = 0;
+            }
+            nextPressed = false;
+        }
+
+        @Override
+        public boolean onBackPressed(boolean force) {
+            onCancelPressed();
+            AndroidUtilities.hideKeyboard(tokenField);
+            return true;
+        }
+
+        @Override
+        public void onDestroyActivity() {
+            super.onDestroyActivity();
+            onCancelPressed();
+            if (tokenField != null) {
+                tokenField.setText("");
+            }
+        }
+
+        @Override
+        public void onNextPressed(String code) {
+            if (getParentActivity() == null || nextPressed) {
+                return;
+            }
+            String raw = tokenField.getText() != null ? tokenField.getText().toString() : "";
+            MirrlyBotSessionHelper.ParsedBotToken parsed = MirrlyBotSessionHelper.parseToken(raw);
+            if (parsed == null) {
+                onFieldError(outlineTokenField, true);
+                BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                BulletinFactory.of(slideViewsContainer, null).createErrorBulletin(getString(R.string.MirrlyBotTokenInvalidFormat)).show();
+                return;
+            }
+
+            if (getParentActivity() instanceof LaunchActivity) {
+                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    UserConfig userConfig = UserConfig.getInstance(a);
+                    if (!userConfig.isClientActivated()) {
+                        continue;
+                    }
+                    if (userConfig.getClientUserId() == parsed.botId && ConnectionsManager.getInstance(a).isTestBackend() == testBackend) {
+                        final int existingAccount = a;
+                        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+                        builder.setTitle(getString(R.string.AppName));
+                        builder.setMessage(getString(R.string.AccountAlreadyLoggedIn));
+                        builder.setPositiveButton(getString(R.string.AccountSwitch), (dialog, which) -> {
+                            if (UserConfig.selectedAccount != existingAccount) {
+                                ((LaunchActivity) getParentActivity()).switchToAccount(existingAccount, true);
+                            }
+                            finishFragment();
+                        });
+                        builder.setNegativeButton(getString(R.string.OK), null);
+                        showDialog(builder.create());
+                        return;
+                    }
+                }
+            }
+
+            nextPressed = true;
+            ConnectionsManager.getInstance(currentAccount).cleanup(false);
+
+            TLRPC.TL_auth_importBotAuthorization req = new TLRPC.TL_auth_importBotAuthorization();
+            req.flags = 0;
+            req.api_id = BuildVars.APP_ID;
+            req.api_hash = BuildVars.APP_HASH;
+            req.bot_auth_token = parsed.token;
+
+            int reqId = ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+                activeRequestId = 0;
+                nextPressed = false;
+                needHideProgress(false);
+
+                if (error == null && response instanceof TLRPC.TL_auth_authorization) {
+                    syncContacts = false;
+                    tokenField.setText("");
+                    AndroidUtilities.hideKeyboard(tokenField);
+                    onAuthSuccess((TLRPC.TL_auth_authorization) response, false);
+                } else {
+                    onFieldError(outlineTokenField, true);
+                    BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    if (error == null || error.text == null || error.code == -1000) {
+                        needShowAlert(getString(R.string.RestorePasswordNoEmailTitle), LocaleController.getString(R.string.WaitingForNetwork));
+                    } else if (error.text.contains("ACCESS_TOKEN_INVALID") || error.text.contains("ACCESS_TOKEN_EXPIRED")) {
+                        BulletinFactory.of(slideViewsContainer, null).createErrorBulletin(getString(R.string.MirrlyBotTokenRejected)).show();
+                    } else if (error.text.startsWith("FLOOD_WAIT")) {
+                        needShowAlert(getString(R.string.RestorePasswordNoEmailTitle), getString(R.string.FloodWait));
+                    } else {
+                        Dialog dlg = AlertsCreator.processError(currentAccount, error, LoginActivity.this, req);
+                        if (dlg == null) {
+                            needShowAlert(getString(R.string.RestorePasswordNoEmailTitle), error.text);
+                        }
+                    }
+                }
+            }), ConnectionsManager.RequestFlagFailOnServerErrors | ConnectionsManager.RequestFlagWithoutLogin | ConnectionsManager.RequestFlagTryDifferentDc | ConnectionsManager.RequestFlagEnableUnauthorized);
+            activeRequestId = reqId;
+            needShowProgress(reqId);
         }
     }
 

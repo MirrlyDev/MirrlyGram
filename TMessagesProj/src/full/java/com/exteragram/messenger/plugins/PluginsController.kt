@@ -489,7 +489,7 @@ class PluginsController private constructor() : PluginsHooks {
         showInstallDialog(fragment, InstallPluginBottomSheet.PluginInstallParams.untrusted(filePath))
     }
 
-    private fun showInstallDialog(
+    fun showInstallDialog(
         fragment: BaseFragment?,
         params: InstallPluginBottomSheet.PluginInstallParams?
     ) {
@@ -505,7 +505,7 @@ class PluginsController private constructor() : PluginsHooks {
                     LocaleController.formatString(R.string.PluginNotEnabled, file.getName()),
                     LocaleController.getString(R.string.Enable),
                     Bulletin.DURATION_LONG,
-                ) { fragment.presentFragment(PluginsActivity()) }
+                ) { fragment.presentFragment(PluginsActivity(highlightEngine = true)) }
                 .show()
             return
         }
@@ -1424,7 +1424,7 @@ class PluginsController private constructor() : PluginsHooks {
                         LocaleController.formatString(R.string.PluginEngineNotEnabled, pluginId),
                         LocaleController.getString(R.string.Enable),
                         Bulletin.DURATION_LONG,
-                    ) { fragment.presentFragment(PluginsActivity()) }
+                    ) { fragment.presentFragment(PluginsActivity(highlightEngine = true)) }
                     .show()
                 return
             }

@@ -12,12 +12,11 @@ import androidx.annotation.NonNull;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.MediaController;
 
-import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Locale;
@@ -29,7 +28,7 @@ import java.util.Locale;
 public final class MirrlyAudioDecoder {
 
     public static final int TARGET_SAMPLE_RATE = 16_000;
-    private static final int MAX_PCM_BYTES = 16_000 * 2 * 360; // cap at 6 minutes mono 16kHz (~11.5 MB)
+    private static final long MAX_PCM_BYTES = 16_000L * 2L * 3600L; // cap at 60 minutes mono 16kHz
 
     private MirrlyAudioDecoder() {
     }
@@ -61,10 +60,25 @@ public final class MirrlyAudioDecoder {
     }
 
     public static boolean wrapPcmAsWav(@NonNull File srcPcmFile, @NonNull File dstWavFile, int sampleRate) {
+        return wrapPcmSliceAsWav(srcPcmFile, 0L, srcPcmFile.length(), dstWavFile, sampleRate);
+    }
+
+    public static boolean wrapPcmSliceAsWav(
+            @NonNull File srcPcmFile,
+            long offsetBytes,
+            long lengthBytes,
+            @NonNull File dstWavFile,
+            int sampleRate
+    ) {
         if (!srcPcmFile.exists() || srcPcmFile.length() == 0) {
             return false;
         }
-        long dataLen = Math.min(srcPcmFile.length(), 0x7FFF_0000L);
+        long safeOffset = Math.max(0L, Math.min(offsetBytes, srcPcmFile.length()));
+        long available = Math.max(0L, srcPcmFile.length() - safeOffset);
+        long dataLen = Math.min(Math.min(Math.max(0L, lengthBytes), available), 0x7FFF_0000L);
+        if (dataLen <= 0) {
+            return false;
+        }
         byte[] header = new byte[44];
         long byteRate = (long) sampleRate * 2L;
         long totalDataLen = dataLen + 36L;
@@ -83,13 +97,14 @@ public final class MirrlyAudioDecoder {
         header[36] = 'd'; header[37] = 'a'; header[38] = 't'; header[39] = 'a';
         writeIntLE(header, 40, (int) dataLen);
 
-        try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(srcPcmFile));
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(srcPcmFile, "r");
              BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(dstWavFile))) {
+            raf.seek(safeOffset);
             out.write(header);
             byte[] buf = new byte[8192];
             long remaining = dataLen;
             int read;
-            while (remaining > 0 && (read = in.read(buf, 0, (int) Math.min(buf.length, remaining))) > 0) {
+            while (remaining > 0 && (read = raf.read(buf, 0, (int) Math.min(buf.length, remaining))) > 0) {
                 out.write(buf, 0, read);
                 remaining -= read;
             }
@@ -146,7 +161,7 @@ public final class MirrlyAudioDecoder {
             boolean sawInputEOS = false;
             boolean sawOutputEOS = false;
             int idleOutputLoopsAfterEos = 0;
-            int totalBytesWritten = 0;
+            long totalBytesWritten = 0L;
 
             double step = (double) Math.max(1, inSampleRate) / (double) Math.max(1, targetSampleRate);
             double accum = 0.0;

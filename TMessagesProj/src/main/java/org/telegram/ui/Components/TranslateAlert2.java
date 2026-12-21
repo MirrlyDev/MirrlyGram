@@ -1036,10 +1036,12 @@ public class TranslateAlert2 extends BottomSheet implements NotificationCenter.N
     }
 
     public void setNoforwards(boolean noforwards) {
+        boolean allowSelect = !noforwards || org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
+        boolean blockScreenshots = noforwards && !org.telegram.messenger.mirrly.MirrlyGhostConfig.isDisableScreenshotProtection(currentAccount);
         if (textView != null) {
-            textView.setTextIsSelectable(!noforwards);
+            textView.setTextIsSelectable(allowSelect);
         }
-        if (noforwards) {
+        if (blockScreenshots) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             AndroidUtilities.logFlagSecure();
         } else {

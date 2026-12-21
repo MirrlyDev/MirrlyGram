@@ -455,7 +455,7 @@ public class MessageObject {
         return getTopicId(message.currentAccount, message.messageOwner, false);
     }
 
-    private static long getTopicId(int currentAccount, TLRPC.Message message) {
+    public static long getTopicId(int currentAccount, TLRPC.Message message) {
         return getTopicId(currentAccount, message, false);
     }
 
@@ -740,6 +740,12 @@ public class MessageObject {
         if (messageOwner.reactions == null || messageOwner.reactions.recent_reactions == null) {
             return;
         }
+        org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.recordSeenMessageReactions(
+                currentAccount,
+                messageOwner.dialog_id,
+                messageOwner.id,
+                messageOwner.reactions
+        );
         boolean changed = false;
         for (int i = 0; i < messageOwner.reactions.recent_reactions.size(); i++) {
             if (messageOwner.reactions.recent_reactions.get(i).unread) {
@@ -3687,6 +3693,15 @@ public class MessageObject {
         if (messageText == null) {
             messageText = "";
         }
+        if (messageOwner != null && !TextUtils.isEmpty(messageOwner.mirrlyMediaMissingKind)) {
+            String missingBanner = org.telegram.messenger.mirrly.MirrlyDeletedStorage.formatMissingMediaBanner(messageOwner.mirrlyMediaMissingKind);
+            if (!TextUtils.isEmpty(missingBanner)) {
+                String body = messageText.toString();
+                mirrlyMissingPrefixLen = missingBanner.length();
+                messageText = TextUtils.isEmpty(body) ? missingBanner : (missingBanner + "\n" + body);
+                messageOwner.mirrlyMissingNoticeApplied = true;
+            }
+        }
 
         TextPaint paint;
         if (getMedia(messageOwner) instanceof TLRPC.TL_messageMediaGame) {
@@ -4817,6 +4832,7 @@ public class MessageObject {
     }
 
     private void updateMessageText(AbstractMap<Long, TLRPC.User> users, AbstractMap<Long, TLRPC.Chat> chats, LongSparseArray<TLRPC.User> sUsers, LongSparseArray<TLRPC.Chat> sChats) {
+        mirrlyMissingPrefixLen = 0;
         TLRPC.User fromUser = null;
         TLRPC.Chat fromChat = null;
         if (messageOwner.from_id instanceof TLRPC.TL_peerUser) {
@@ -6365,6 +6381,15 @@ public class MessageObject {
 
         if (messageText == null) {
             messageText = "";
+        }
+        if (messageOwner != null && !TextUtils.isEmpty(messageOwner.mirrlyMediaMissingKind)) {
+            String missingBanner = org.telegram.messenger.mirrly.MirrlyDeletedStorage.formatMissingMediaBanner(messageOwner.mirrlyMediaMissingKind);
+            if (!TextUtils.isEmpty(missingBanner)) {
+                String body = messageText.toString();
+                mirrlyMissingPrefixLen = missingBanner.length();
+                messageText = TextUtils.isEmpty(body) ? missingBanner : (missingBanner + "\n" + body);
+                messageOwner.mirrlyMissingNoticeApplied = true;
+            }
         }
 
         isEmbedVideoCached = null;
@@ -8235,7 +8260,7 @@ public class MessageObject {
             entities.add(entityItalic);
             return addEntitiesToText(text, entities, isOutOwner(), true, photoViewer, useManualParse);
         } else {
-            return addEntitiesToText(text, getEntities(), isOutOwner(), true, photoViewer, useManualParse);
+            return addEntitiesToText(text, getMirrlyDisplayEntities(getEntities()), isOutOwner(), true, photoViewer, useManualParse);
         }
     }
 
@@ -8291,7 +8316,7 @@ public class MessageObject {
     }
 
     public Spannable replaceAnimatedEmoji(CharSequence text, Paint.FontMetricsInt fontMetricsInt) {
-        return replaceAnimatedEmoji(text, getEntities(), fontMetricsInt, false);
+        return replaceAnimatedEmoji(text, getMirrlyDisplayEntities(getEntities()), fontMetricsInt, false);
     }
 
     public static Spannable replaceAnimatedEmoji(CharSequence text, ArrayList<TLRPC.MessageEntity> entities, Paint.FontMetricsInt fontMetricsInt) {
@@ -8886,9 +8911,9 @@ public class MessageObject {
 
         boolean hasEntities;
         if (messageOwner.send_state != MESSAGE_SEND_STATE_SENT) {
-            hasEntities = false;
+            hasEntities = !getMirrlyDisplayEntities(null).isEmpty();
         } else {
-            hasEntities = !getEntities().isEmpty();
+            hasEntities = !getMirrlyDisplayEntities(getEntities()).isEmpty();
         }
 
         boolean useManualParse = !hasEntities && (
@@ -9026,7 +9051,7 @@ public class MessageObject {
             return;
         }
         boolean hasUrls = applyEntities();
-        boolean noforwards = messageOwner != null && messageOwner.noforwards;
+        boolean noforwards = !org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount) && messageOwner != null && messageOwner.noforwards;
         if (!noforwards) {
             final long dialogId = getDialogId();
             noforwards = MessagesController.getInstance(currentAccount).isPeerNoForwards(dialogId);
@@ -9529,7 +9554,7 @@ public class MessageObject {
         public TextLayoutBlocks(MessageObject messageObject, @NonNull CharSequence text, TextPaint textPaint, int width) {
             this.text = text;
             textWidth = 0;
-            boolean noforwards = messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.noforwards;
+            boolean noforwards = messageObject != null && !org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(messageObject.currentAccount) && messageObject.messageOwner != null && messageObject.messageOwner.noforwards;
             if (messageObject != null && !noforwards) {
                 final long dialogId = messageObject.getDialogId();
                 noforwards = MessagesController.getInstance(messageObject.currentAccount).isPeerNoForwards(dialogId);
@@ -10434,6 +10459,76 @@ public class MessageObject {
 
     public static boolean isOut(TLRPC.Message message) {
         return message.out;
+    }
+
+    private transient int mirrlyMissingPrefixLen = 0;
+
+    @NonNull
+    private ArrayList<TLRPC.MessageEntity> getMirrlyDisplayEntities(ArrayList<TLRPC.MessageEntity> baseEntities) {
+        if (mirrlyMissingPrefixLen <= 0) {
+            return baseEntities != null ? baseEntities : new ArrayList<>();
+        }
+        int baseSize = baseEntities != null ? baseEntities.size() : 0;
+        ArrayList<TLRPC.MessageEntity> combined = new ArrayList<>(baseSize + 1);
+        TLRPC.TL_messageEntityBlockquote bannerQuote = new TLRPC.TL_messageEntityBlockquote();
+        bannerQuote.offset = 0;
+        bannerQuote.length = mirrlyMissingPrefixLen;
+        combined.add(bannerQuote);
+        if (baseEntities != null && !baseEntities.isEmpty()) {
+            int shift = mirrlyMissingPrefixLen + 1;
+            for (int i = 0; i < baseEntities.size(); i++) {
+                TLRPC.MessageEntity src = baseEntities.get(i);
+                if (src == null) {
+                    continue;
+                }
+                TLRPC.MessageEntity copy = null;
+                org.telegram.tgnet.SerializedData writeBuf = new org.telegram.tgnet.SerializedData();
+                org.telegram.tgnet.SerializedData readBuf = null;
+                try {
+                    src.serializeToStream(writeBuf);
+                    byte[] raw = writeBuf.toByteArray();
+                    if (raw != null && raw.length > 0) {
+                        readBuf = new org.telegram.tgnet.SerializedData(raw);
+                        int ctor = readBuf.readInt32(false);
+                        copy = TLRPC.MessageEntity.TLdeserialize(readBuf, ctor, false);
+                    }
+                } catch (Throwable ignore) {
+                } finally {
+                    writeBuf.cleanup();
+                    if (readBuf != null) {
+                        readBuf.cleanup();
+                    }
+                }
+                if (copy == null) {
+                    copy = src;
+                }
+                copy.offset += shift;
+                combined.add(copy);
+            }
+        }
+        return combined;
+    }
+
+    public void applyMirrlyMissingMediaNotice() {
+        caption = null;
+        attachPathExists = false;
+        mediaExists = false;
+        photoThumbs = null;
+        photoThumbs2 = null;
+        photoThumbsObject = null;
+        photoThumbsObject2 = null;
+        updateMessageText();
+        setType();
+        generateCaption();
+        TextPaint paint = getMedia(messageOwner) instanceof TLRPC.TL_messageMediaGame ? Theme.chat_msgGameTextPaint : Theme.chat_msgTextPaint;
+        if (paint != null && messageText != null) {
+            messageText = Emoji.replaceEmoji(messageText, paint.getFontMetricsInt(), false, null);
+            messageText = replaceAnimatedEmoji(messageText, paint.getFontMetricsInt());
+        }
+        emojiOnlyCount = 0;
+        layoutCreated = true;
+        generateLayout(null);
+        forceUpdate = true;
     }
 
     public boolean isMirrlyDeleted() {
@@ -12043,7 +12138,7 @@ public class MessageObject {
     public boolean canForwardMessage() {
         if (isQuickReply()) return false;
         if (type == TYPE_GIFT_STARS || type == TYPE_GIFT_THEME_UPDATE || type == TYPE_SUGGEST_BIRTHDAY || type == TYPE_GIFT_OFFER || type == TYPE_SHARING_OFFER || type == TYPE_COMMUNITY_CHANGED) return false;
-        return !(messageOwner instanceof TLRPC.TL_message_secret) && !needDrawBluredPreview() && !isLiveLocation() && type != MessageObject.TYPE_PHONE_CALL && !isSponsored() && !messageOwner.noforwards;
+        return !(messageOwner instanceof TLRPC.TL_message_secret) && !needDrawBluredPreview() && !isLiveLocation() && type != MessageObject.TYPE_PHONE_CALL && !isSponsored() && (!messageOwner.noforwards || org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount));
     }
 
     public boolean canEditMedia() {

@@ -97,8 +97,10 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         getNotificationCenter().addWeakObserver(this, NotificationCenter.updateInterfaces);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.updatedChatbot);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyPhonePrivacyChanged);
-        getContactsController().loadPrivacySettings();
-        BusinessChatbotController.getInstance(currentAccount).load(null);
+        if (!org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            getContactsController().loadPrivacySettings();
+            BusinessChatbotController.getInstance(currentAccount).load(null);
+        }
         return super.onFragmentCreate();
     }
 
@@ -128,7 +130,7 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         } else {
             final ArrayList<TLRPC.PrivacyRule> bioRules = getContactsController().getPrivacyRules(ContactsController.PRIVACY_RULES_TYPE_BIO);
             if (bioRules == null) {
-                bioInfo = getString(R.string.Loading);
+                bioInfo = getString(org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount) ? R.string.EditProfileBioInfo2 : R.string.Loading);
                 bioInfoHash = Objects.hash(1);
             } else {
                 int type = -1, currentType = -1;
@@ -366,16 +368,27 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         items.add(UItem.asHeader(getString(R.string.EditAccountInfoHeader)));
         if (user != null) {
             numberRow = items.size();
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, ownPhoneTempRevealed);
-            boolean showEye = MirrlyPhonePrivacyManager.isOwnHidden(currentAccount);
+            MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, ownPhoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            boolean showEye = baseResolved.canEyeToggle;
+            boolean effectiveRevealed = MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, ownPhoneTempRevealed);
             UItem phoneItem = PhoneInfoFactory.of(
                     INFO_PHONE,
                     resolved.plainDisplayText,
                     getString(R.string.TapToChangePhone),
                     showEye,
-                    ownPhoneTempRevealed,
+                    effectiveRevealed,
                     () -> {
                         ownPhoneTempRevealed = !ownPhoneTempRevealed;
+                        if (ownPhoneTempRevealed) {
+                            MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+                        } else {
+                            MirrlyPhonePrivacyManager.revokeTempReveal(currentAccount);
+                        }
                         if (listView != null && listView.adapter != null) {
                             listView.adapter.update(true);
                         }
@@ -570,7 +583,48 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
         } else if (item.id == BUTTON_AI) {
             presentFragment(new ChatbotsActivity());
         } else if (item.id == INFO_PHONE) {
-            presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
+            TLRPC.User user = getUserConfig().getCurrentUser();
+            MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, ownPhoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            if (baseResolved.isCustomRule || baseResolved.hiddenLabel || baseResolved.spoilered || baseResolved.masked || baseResolved.spoofed) {
+                ItemOptions o = ItemOptions.makeOptions(this, view);
+                if (listView != null) {
+                    o.setScrimViewBackground(listView.getClipBackground(view));
+                }
+                if (baseResolved.canEyeToggle) {
+                    boolean isShown = MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, ownPhoneTempRevealed);
+                    o.add(isShown ? R.drawable.msg_spoiler : R.drawable.msg_spoiler_off,
+                            LocaleController.getString(isShown ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc), () -> {
+                                ownPhoneTempRevealed = !isShown;
+                                if (ownPhoneTempRevealed) {
+                                    MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+                                } else {
+                                    MirrlyPhonePrivacyManager.revokeTempReveal(currentAccount);
+                                }
+                                if (listView != null && listView.adapter != null) {
+                                    listView.adapter.update(true);
+                                }
+                            });
+                }
+                o.add(R.drawable.msg_spoiler, LocaleController.getString(R.string.MirrlyPhoneActionOpenPrivacy), () -> {
+                    presentFragment(new MirrlyProfileSettingsActivity());
+                });
+                o.add(R.drawable.menu_storage_path, getString(R.string.ProfilePhoneEdit), () -> {
+                    presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
+                });
+                if (resolved.canCopy) {
+                    o.add(R.drawable.msg_copy, getString(R.string.Copy), () -> {
+                        MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
+                    });
+                }
+                o.show();
+            } else {
+                presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
+            }
         } else if (item.id == INFO_USERNAME) {
             presentFragment(new ChangeUsernameActivity());
         } else if (item.id == BUTTON_LOGOUT) {
@@ -582,16 +636,20 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
     protected boolean onLongClick(UItem item, View view, int position, float x, float y) {
         if (item != null && item.id == INFO_PHONE) {
             TLRPC.User user = getUserConfig().getCurrentUser();
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, ownPhoneTempRevealed);
-            if (!resolved.canCopy) {
-                return false;
-            }
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, ownPhoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
             ItemOptions o = ItemOptions.makeOptions(this, view);
             if (listView != null) {
                 o.setScrimViewBackground(listView.getClipBackground(view));
             }
-            o.add(R.drawable.msg_copy, getString(R.string.Copy), () -> {
-                MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
+            if (resolved.canCopy) {
+                o.add(R.drawable.msg_copy, getString(R.string.Copy), () -> {
+                    MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
+                });
+            }
+            o.add(R.drawable.msg_spoiler, LocaleController.getString(R.string.MirrlyPhoneActionOpenPrivacy), () -> {
+                presentFragment(new MirrlyProfileSettingsActivity());
             });
             o.add(R.drawable.menu_storage_path, getString(R.string.ProfilePhoneEdit), () -> {
                 presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
@@ -622,7 +680,11 @@ public class UserInfoActivity extends UniversalFragment implements NotificationC
                 listView.adapter.update(true);
             }
         } else if (id == NotificationCenter.mirrlyPhonePrivacyChanged) {
-            if (!MirrlyPhonePrivacyManager.isOwnHidden(currentAccount)) {
+            int reason = args != null && args.length > 1 && args[1] instanceof Integer
+                    ? (Integer) args[1]
+                    : MirrlyPhonePrivacyManager.REASON_SETTINGS_CHANGED;
+            if (reason == MirrlyPhonePrivacyManager.REASON_TEMP_REVEAL_EXPIRED
+                    || !MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, ownPhoneTempRevealed)) {
                 ownPhoneTempRevealed = false;
             }
             if (listView != null) {

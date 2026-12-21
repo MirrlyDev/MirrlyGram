@@ -7,6 +7,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.os.Build;
 import android.os.Vibrator;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -24,7 +25,7 @@ import org.telegram.ui.LaunchActivity;
 import java.util.ArrayList;
 
 /**
- * Central vibration and haptic gatekeeper (kept <= API 23 class references for pre-Oreo ART/Dalvik verification).
+ * Central vibration and haptic gatekeeper supporting full mute as well as per-category filtering.
  */
 public final class MirrlyHaptics {
 
@@ -37,6 +38,10 @@ public final class MirrlyHaptics {
 
     public static boolean isDisabled() {
         return MirrlyConfig.isDisableAllVibrations();
+    }
+
+    public static boolean isDisabled(int category) {
+        return MirrlyConfig.isVibrationCategoryDisabled(category);
     }
 
     public static void cancelActiveVibration() {
@@ -57,9 +62,11 @@ public final class MirrlyHaptics {
     }
 
     public static void onDisableAllVibrationsChanged(boolean disabled) {
-        if (disabled) {
+        if (disabled || isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS) || isDisabled(MirrlyConfig.VIB_CAT_CALLS)) {
             cancelActiveVibration();
         }
+        final boolean uiDisabled = isDisabled(MirrlyConfig.VIB_CAT_UI);
+        final boolean notifDisabled = isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS);
         AndroidUtilities.runOnUIThread(() -> {
             if (LaunchActivity.instance != null) {
                 syncWindowHaptics(LaunchActivity.instance.getWindow());
@@ -68,7 +75,7 @@ public final class MirrlyHaptics {
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             try {
                 if (UserConfig.getInstance(a).isClientActivated()) {
-                    NotificationsController.getInstance(a).onMirrlyVibrationPolicyChanged(disabled);
+                    NotificationsController.getInstance(a).onMirrlyVibrationPolicyChanged(notifDisabled || uiDisabled && disabled);
                 }
             } catch (Throwable ignore) {
             }
@@ -104,7 +111,7 @@ public final class MirrlyHaptics {
         if (root == null) {
             return;
         }
-        final boolean disabled = isDisabled();
+        final boolean disabled = isDisabled(MirrlyConfig.VIB_CAT_UI);
         if (!disabled && !everDisabledViewTree) {
             return;
         }
@@ -144,33 +151,44 @@ public final class MirrlyHaptics {
         }
     }
 
-    public static boolean performHapticFeedback(View view, int feedbackConstant) {
-        if (view == null || isDisabled()) {
-            return false;
-        }
-        boolean performed = view.performHapticFeedback(feedbackConstant);
-        if (performed) {
-            MirrlyPowerTelemetry.recordHapticPulse(14L);
-        }
-        return performed;
+    public static boolean performHapticFeedback(@Nullable View view, int feedbackConstant) {
+        return performHapticFeedback(view, feedbackConstant, 0, MirrlyConfig.VIB_CAT_UI);
     }
 
-    public static boolean performHapticFeedback(View view, int feedbackConstant, int flags) {
-        if (view == null || isDisabled()) {
+    public static boolean performHapticFeedback(@Nullable View view, int feedbackConstant, int flags) {
+        return performHapticFeedback(view, feedbackConstant, flags, MirrlyConfig.VIB_CAT_UI);
+    }
+
+    public static boolean performHapticFeedback(@Nullable View view, int feedbackConstant, int flags, int category) {
+        if (view == null || isDisabled(category)) {
             return false;
         }
-        boolean performed = view.performHapticFeedback(feedbackConstant, flags);
-        if (performed) {
-            MirrlyPowerTelemetry.recordHapticPulse(14L);
+        try {
+            boolean performed = flags == 0
+                    ? view.performHapticFeedback(feedbackConstant)
+                    : view.performHapticFeedback(feedbackConstant, flags);
+            if (performed) {
+                MirrlyPowerTelemetry.recordHapticPulse(14L);
+            }
+            return performed;
+        } catch (Throwable ignore) {
+            return false;
         }
-        return performed;
+    }
+
+    public static boolean performKeyboardTap(@Nullable View view) {
+        return performHapticFeedback(view, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, MirrlyConfig.VIB_CAT_UI);
+    }
+
+    public static boolean performLongPress(@Nullable View view) {
+        return performHapticFeedback(view, HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, MirrlyConfig.VIB_CAT_UI);
     }
 
     public static void setHapticFeedbackEnabled(View view, boolean enabled) {
         if (view == null) {
             return;
         }
-        if (isDisabled()) {
+        if (isDisabled(MirrlyConfig.VIB_CAT_UI)) {
             everDisabledViewTree = true;
             view.setTag(R.id.mirrly_haptic_prev_tag, enabled);
             view.setHapticFeedbackEnabled(false);
@@ -181,7 +199,7 @@ public final class MirrlyHaptics {
     }
 
     public static void vibrate(Vibrator vibrator, long milliseconds) {
-        if (vibrator == null || isDisabled()) {
+        if (vibrator == null || isDisabled(MirrlyConfig.VIB_CAT_UI)) {
             return;
         }
         try {
@@ -193,7 +211,7 @@ public final class MirrlyHaptics {
 
     @TargetApi(21)
     public static void vibrate(Vibrator vibrator, long milliseconds, AudioAttributes attributes) {
-        if (vibrator == null || isDisabled()) {
+        if (vibrator == null || isDisabled(MirrlyConfig.VIB_CAT_UI)) {
             return;
         }
         try {
@@ -208,7 +226,7 @@ public final class MirrlyHaptics {
     }
 
     public static void vibrate(Vibrator vibrator, long[] pattern, int repeat) {
-        if (vibrator == null || pattern == null || isDisabled()) {
+        if (vibrator == null || pattern == null || isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
             return;
         }
         try {
@@ -220,7 +238,7 @@ public final class MirrlyHaptics {
 
     @TargetApi(21)
     public static void vibrate(Vibrator vibrator, long[] pattern, int repeat, AudioAttributes attributes) {
-        if (vibrator == null || pattern == null || isDisabled()) {
+        if (vibrator == null || pattern == null || isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
             return;
         }
         try {
@@ -248,21 +266,21 @@ public final class MirrlyHaptics {
         if (builder == null) {
             return null;
         }
-        return builder.setVibrate(isDisabled() ? EMPTY_VIBRATION : pattern);
+        return builder.setVibrate(isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS) ? EMPTY_VIBRATION : pattern);
     }
 
     public static Notification.Builder setVibrate(Notification.Builder builder, long[] pattern) {
         if (builder == null) {
             return null;
         }
-        return builder.setVibrate(isDisabled() ? EMPTY_VIBRATION : pattern);
+        return builder.setVibrate(isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS) ? EMPTY_VIBRATION : pattern);
     }
 
     public static NotificationCompat.Builder setDefaults(NotificationCompat.Builder builder, int defaults) {
         if (builder == null) {
             return null;
         }
-        if (isDisabled()) {
+        if (isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
             defaults &= ~NotificationCompat.DEFAULT_VIBRATE;
             builder.setVibrate(EMPTY_VIBRATION);
         }
@@ -273,7 +291,7 @@ public final class MirrlyHaptics {
         if (builder == null) {
             return null;
         }
-        if (isDisabled()) {
+        if (isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
             defaults &= ~Notification.DEFAULT_VIBRATE;
             builder.setVibrate(EMPTY_VIBRATION);
         }

@@ -876,6 +876,7 @@ public final class MirrlyGhostController {
         if (!UserConfig.isValidAccount(account) || maxId <= 0) {
             return;
         }
+        MirrlyGhostReadStateStore.onServerHistoryReadSynced(account, dialogId, maxId, threadId);
         grantLocalReadPermit(account, dialogId);
         grantDialogReadPermit(account, dialogId, maxId, threadId != 0);
         MessagesController mc = MessagesController.getInstance(account);
@@ -909,6 +910,8 @@ public final class MirrlyGhostController {
     private static void executeServerRead(int account, long dialogId, int topMessage, int maxDate) {
         MessagesController mc = MessagesController.getInstance(account);
         int resolvedDate = maxDate > 0 ? maxDate : (int) (System.currentTimeMillis() / 1000);
+        MirrlyGhostReadStateStore.onServerHistoryReadSynced(account, dialogId, topMessage, 0L);
+        MirrlyGhostReadStateStore.onServerReactionsSynced(account, dialogId, 0L);
         grantLocalReadPermit(account, dialogId);
         grantDialogReadPermit(account, dialogId, topMessage > 0 ? topMessage : 0, true);
         runWithReadPermit(() -> {
@@ -928,6 +931,8 @@ public final class MirrlyGhostController {
 
     private static void sendFallbackServerReadZero(int account, long dialogId) {
         MessagesController mc = MessagesController.getInstance(account);
+        MirrlyGhostReadStateStore.onServerHistoryReadSynced(account, dialogId, 0, 0L);
+        MirrlyGhostReadStateStore.onServerReactionsSynced(account, dialogId, 0L);
         runWithReadPermit(() -> {
             mc.markMentionsAsRead(dialogId, 0);
             mc.markReactionsAsRead(dialogId, 0);

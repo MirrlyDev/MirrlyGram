@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class MiniAppsProxyController {
 
-    private static final long READY_TIMEOUT_MS = 1_600L;
+    private static final long READY_TIMEOUT_MS = 2_800L;
     private static final Executor DIRECT_EXECUTOR = Runnable::run;
 
     private static volatile boolean initialized;
@@ -37,7 +37,7 @@ public final class MiniAppsProxyController {
     }
 
     private static void syncOverrideWithMasqueState() {
-        if (!MirrlyConfig.isMiniAppsProxyEnabled() || !isProxyOverrideSupported()) {
+        if (!MirrlyConfig.isMiniAppsProxyEffective() || !isProxyOverrideSupported()) {
             if (appliedHttpPort > 0 || appliedSocksPort > 0) {
                 clearOverrideOnUiThread(null);
             }
@@ -57,14 +57,14 @@ public final class MiniAppsProxyController {
     public static void onContainerAttached() {
         attachedContainers.incrementAndGet();
         Context appCtx = resolveContext(null);
-        if (appCtx != null && MirrlyConfig.isMiniAppsProxyEnabled()) {
-            MasqueProxyController.setMiniAppsLease(appCtx, true, null);
+        if (appCtx != null && MirrlyConfig.isMiniAppsProxyEffective()) {
+            MasqueProxyController.setMiniAppsLease(appCtx, true, true, null);
         }
     }
 
     public static void onContainerDetached(@Nullable Context context) {
         int remaining = attachedContainers.updateAndGet(cur -> cur > 0 ? cur - 1 : 0);
-        if (remaining == 0 && !MirrlyConfig.isMasqueKeepWarm()) {
+        if (remaining == 0 && !MirrlyConfig.isMasqueAlwaysActive()) {
             Context appCtx = resolveContext(context);
             if (appCtx != null) {
                 MasqueProxyController.setMiniAppsLease(appCtx, false, null);
@@ -89,15 +89,15 @@ public final class MiniAppsProxyController {
         if (appCtx == null) {
             return;
         }
-        if (!MirrlyConfig.isMiniAppsProxyEnabled()) {
+        if (!MirrlyConfig.isMiniAppsProxyEffective()) {
             MasqueProxyController.setMiniAppsLease(appCtx, false, null);
             clearOverrideOnUiThread(null);
             return;
         }
-        boolean wantLease = attachedContainers.get() > 0 || MirrlyConfig.isMasqueKeepWarm();
+        boolean wantLease = attachedContainers.get() > 0 || MirrlyConfig.isMasqueAlwaysActive();
         if (wantLease) {
             MasqueProxyController.setMiniAppsLease(appCtx, true, () -> {
-                if (MirrlyConfig.isMiniAppsProxyEnabled() && MasqueProxyController.isRunning()) {
+                if (MirrlyConfig.isMiniAppsProxyEffective() && MasqueProxyController.isRunning()) {
                     applyOverrideOnUiThread(MasqueProxyController.getHttpPort(), MasqueProxyController.getSocksPort(), null);
                 }
             });
@@ -113,21 +113,11 @@ public final class MiniAppsProxyController {
         if (!initialized) {
             init(context);
         }
-        if (!MirrlyConfig.isMiniAppsProxyEnabled() || !isProxyOverrideSupported()) {
+        if (!MirrlyConfig.isMiniAppsProxyEffective() || !isProxyOverrideSupported()) {
             clearOverrideOnUiThread(onProceed);
             return;
         }
         Context appCtx = resolveContext(context);
-        int curHttp = MasqueProxyController.getHttpPort();
-        int curSocks = MasqueProxyController.getSocksPort();
-        if (MasqueProxyController.isRunning()
-                && ((curHttp > 0 && curHttp == appliedHttpPort) || (curSocks > 0 && curSocks == appliedSocksPort))) {
-            if (appCtx != null) {
-                MasqueProxyController.setMiniAppsLease(appCtx, true, null);
-            }
-            AndroidUtilities.runOnUIThread(onProceed);
-            return;
-        }
 
         final AtomicBoolean fired = new AtomicBoolean(false);
         final Runnable[] timeoutRef = new Runnable[1];
@@ -148,8 +138,8 @@ public final class MiniAppsProxyController {
             return;
         }
 
-        MasqueProxyController.setMiniAppsLease(appCtx, true, () -> {
-            if (MirrlyConfig.isMiniAppsProxyEnabled() && MasqueProxyController.isRunning()) {
+        MasqueProxyController.setMiniAppsLease(appCtx, true, true, () -> {
+            if (MirrlyConfig.isMiniAppsProxyEffective() && MasqueProxyController.isRunning()) {
                 applyOverrideOnUiThread(MasqueProxyController.getHttpPort(), MasqueProxyController.getSocksPort(), fireOnce);
             } else if (appliedHttpPort > 0 || appliedSocksPort > 0) {
                 clearOverrideOnUiThread(fireOnce);
@@ -160,7 +150,7 @@ public final class MiniAppsProxyController {
     }
 
     public static boolean isMiniAppsProxyActive() {
-        return MirrlyConfig.isMiniAppsProxyEnabled()
+        return MirrlyConfig.isMiniAppsProxyEffective()
                 && MasqueProxyController.isRunning()
                 && (MasqueProxyController.getHttpPort() > 0 || MasqueProxyController.getSocksPort() > 0);
     }
@@ -168,7 +158,7 @@ public final class MiniAppsProxyController {
     private static void applyOverrideOnUiThread(int httpPort, int socksPort, @Nullable Runnable after) {
         AndroidUtilities.runOnUIThread(() -> {
             try {
-                if (!MirrlyConfig.isMiniAppsProxyEnabled() || !isProxyOverrideSupported() || (httpPort <= 0 && socksPort <= 0)) {
+                if (!MirrlyConfig.isMiniAppsProxyEffective() || !isProxyOverrideSupported() || (httpPort <= 0 && socksPort <= 0)) {
                     if (after != null) {
                         after.run();
                     }

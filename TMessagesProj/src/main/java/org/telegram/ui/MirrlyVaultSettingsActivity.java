@@ -73,8 +73,7 @@ import java.util.Locale;
 public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment implements NotificationCenter.NotificationCenterDelegate {
 
     private static final int ID_HERO = 1;
-    private static final int ID_OPEN_NOTES_CHAT = 10;
-    private static final int ID_CLEAR_NOTES = 11;
+    private static final int ID_OPEN_NOTIF_SHADE_LINK = 12;
     private static final int ID_SAVE_EDIT_HISTORY = 20;
     private static final int ID_CLEAR_EDIT_HISTORY = 21;
 
@@ -110,6 +109,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedDidUpdate);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedChatsDidUpdate);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyDeletedAppearanceChanged);
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
         return super.onFragmentCreate();
     }
@@ -120,6 +120,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedDidUpdate);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedChatsDidUpdate);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyDeletedAppearanceChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyNotificationSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
@@ -132,7 +133,6 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         MirrlyConfig.load();
-        int notesCount = MirrlyVaultStorage.getInstance(currentAccount).getNotesCount();
         int editCount = MirrlyVaultStorage.getInstance(currentAccount).getEditHistoryMessagesCount();
         int deletedCount = MirrlyDeletedStorage.getInstance(currentAccount).getCount();
         int deletedChatsCount = MirrlyDeletedChatsStorage.getInstance(currentAccount).getChatCount();
@@ -144,7 +144,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 ID_HERO,
                 new MirrlyUiKit.HeroSpec(
                         MirrlyUiKit.HeroSpec.MODE_LOTTIE,
-                        R.raw.utyan_saved_messages,
+                        R.raw.utyan_cache,
                         false,
                         LocaleController.getString(R.string.MirrlySettingsVaultTitle),
                         heroSubtitles,
@@ -152,23 +152,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 )
         ));
 
-        // 1. Заметки (Local Notes)
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultNotesHeader)));
-        items.add(UItem.asButton(
-                ID_OPEN_NOTES_CHAT,
-                R.drawable.outline_saved_24,
-                LocaleController.getString(R.string.MirrlyVaultOpenNotesChat),
-                notesCount > 0 ? String.valueOf(notesCount) : LocaleController.getString(R.string.MirrlyVaultCountEmpty)
-        ));
-        items.add(UItem.asButton(
-                ID_CLEAR_NOTES,
-                R.drawable.msg_delete,
-                LocaleController.getString(R.string.MirrlyVaultClearNotes),
-                ""
-        ).red());
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultNotesHint)));
-
-        // 2. История правок (Edit History)
+        // 1. История правок (Edit History)
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultHistoryHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_SAVE_EDIT_HISTORY,
@@ -176,11 +160,11 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 LocaleController.getString(R.string.MirrlyVaultSaveHistory),
                 MirrlyConfig.saveEditHistory
         ));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_CLEAR_EDIT_HISTORY,
                 R.drawable.msg_delete,
                 LocaleController.getString(R.string.MirrlyVaultClearHistory),
-                editCount > 0 ? String.valueOf(editCount) : ""
+                editCount > 0 ? String.valueOf(editCount) : null
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultHistoryHint)));
 
@@ -192,7 +176,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 LocaleController.getString(R.string.MirrlyVaultSaveDeleted),
                 MirrlyConfig.isSaveDeletedMessages()
         ));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_OPEN_DELETED_CHAT,
                 R.drawable.msg_viewintopic,
                 LocaleController.getString(R.string.MirrlyVaultOpenDeletedChat),
@@ -214,36 +198,46 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                     MirrlyConfig.isDeletedTrashCustomColor()
             ));
         }
-        UItem policyItem = UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_DELETED_LOCAL_POLICY,
                 R.drawable.msg_info,
-                LocaleController.getString(R.string.MirrlyVaultDeletedLocalPolicy)
-        );
-        policyItem.subtext = MirrlyConfig.getDeletedLocalDeletePolicy() == MirrlyConfig.DELETED_LOCAL_POLICY_ALWAYS_KEEP
-                ? LocaleController.getString(R.string.MirrlyVaultDeletedPolicyAlwaysKeep)
-                : LocaleController.getString(R.string.MirrlyVaultDeletedPolicyAsk);
-        items.add(policyItem);
-        items.add(UItem.asButton(
+                LocaleController.getString(R.string.MirrlyVaultDeletedLocalPolicy),
+                null,
+                MirrlyConfig.getDeletedLocalDeletePolicy() == MirrlyConfig.DELETED_LOCAL_POLICY_ALWAYS_KEEP
+                        ? LocaleController.getString(R.string.MirrlyVaultDeletedPolicyAlwaysKeep)
+                        : LocaleController.getString(R.string.MirrlyVaultDeletedPolicyAsk)
+        ));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_OPEN_NOTIF_SHADE_LINK,
+                R.drawable.msg_notifications,
+                LocaleController.getString(R.string.MirrlyVaultNotifSyncRow),
+                MirrlyConfig.isKeepDeletedInNotifications()
+                        ? LocaleController.getString(R.string.MirrlyCallsTagOn)
+                        : LocaleController.getString(R.string.MirrlyCallsTagOff),
+                LocaleController.getString(R.string.MirrlyVaultNotifSyncHint)
+        ));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_CLEAR_DELETED,
                 R.drawable.msg_delete,
                 LocaleController.getString(R.string.MirrlyVaultClearDeleted),
-                ""
+                null
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedHint)));
 
         // 4. Исключения (Exclusions)
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyVaultDeletedExceptionsHeader)));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_DELETED_EXCLUSIONS_ADD,
                 R.drawable.msg_addcontact,
-                LocaleController.getString(R.string.MirrlyVaultDeletedAddExclusion)
+                LocaleController.getString(R.string.MirrlyVaultDeletedAddExclusion),
+                null
         ).accent());
 
         ArrayList<Long> excludedDialogs = MirrlyConfig.getDeletedMessagesExcludedDialogs();
         for (int i = 0; i < excludedDialogs.size(); i++) {
             long did = excludedDialogs.get(i);
             String name = resolveDialogTitle(did);
-            UItem it = UItem.asSettingsCell(
+            UItem it = MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_DELETED_EXCLUSION_ITEM_BASE + i,
                     R.drawable.msg_delete,
                     name,
@@ -254,10 +248,11 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         }
 
         if (!excludedDialogs.isEmpty()) {
-            items.add(UItem.asButton(
+            items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_DELETED_EXCLUSIONS_RESET_ALL,
                     R.drawable.msg_delete,
-                    LocaleController.getString(R.string.MirrlyVaultDeletedResetAllExclusions)
+                    LocaleController.getString(R.string.MirrlyVaultDeletedResetAllExclusions),
+                    null
             ).red());
         }
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedExceptionsHint)));
@@ -270,17 +265,17 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 LocaleController.getString(R.string.MirrlyVaultSaveDeletedChats),
                 MirrlyConfig.isSaveDeletedChats()
         ));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_OPEN_DELETED_CHATS_LIST,
                 R.drawable.msg_list,
                 LocaleController.getString(R.string.MirrlyVaultOpenDeletedChatsList),
                 deletedChatsCount > 0 ? String.valueOf(deletedChatsCount) : LocaleController.getString(R.string.MirrlyVaultCountEmpty)
         ));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_CLEAR_DELETED_CHATS,
                 R.drawable.msg_delete,
                 LocaleController.getString(R.string.MirrlyVaultClearDeletedChats),
-                ""
+                null
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyVaultDeletedChatsHint)));
     }
@@ -414,34 +409,8 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
                 break;
             }
 
-            case ID_OPEN_NOTES_CHAT:
-                presentFragment(new MirrlyNotesChatActivity());
-                break;
-
-            case ID_CLEAR_NOTES:
-                if (MirrlyVaultStorage.getInstance(currentAccount).getNotesCount() == 0) {
-                    BulletinFactory.of(this).createSimpleBulletin(
-                            R.raw.info,
-                            LocaleController.getString(R.string.MirrlyVaultClearNotesEmpty)
-                    ).show();
-                    break;
-                }
-                MirrlyUiKit.confirmDangerAction(
-                        this,
-                        getResourceProvider(),
-                        LocaleController.getString(R.string.MirrlyVaultClearNotesConfirmTitle),
-                        LocaleController.getString(R.string.MirrlyVaultClearNotesConfirmText),
-                        LocaleController.getString(R.string.Delete),
-                        () -> {
-                            Utilities.globalQueue.postRunnable(() ->
-                                    MirrlyVaultStorage.getInstance(currentAccount).clearDossierNotes()
-                            );
-                            BulletinFactory.of(this).createSimpleBulletin(
-                                    R.raw.ic_delete,
-                                    LocaleController.getString(R.string.MirrlyVaultClearNotesDone)
-                            ).show();
-                        }
-                );
+            case ID_OPEN_NOTIF_SHADE_LINK:
+                presentFragment(new MirrlyNotificationsSettingsActivity());
                 break;
 
             case ID_SAVE_EDIT_HISTORY:
@@ -723,7 +692,8 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
         if (id == NotificationCenter.mirrlyNotesDidUpdate
                 || id == NotificationCenter.mirrlyDeletedDidUpdate
                 || id == NotificationCenter.mirrlyDeletedChatsDidUpdate
-                || id == NotificationCenter.mirrlyDeletedAppearanceChanged) {
+                || id == NotificationCenter.mirrlyDeletedAppearanceChanged
+                || id == NotificationCenter.mirrlyNotificationSettingsChanged) {
             updateList(true);
         } else if (id == NotificationCenter.didSetNewTheme && listView != null && listView.adapter != null) {
             listView.adapter.updateWithoutNotify();

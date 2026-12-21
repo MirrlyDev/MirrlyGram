@@ -541,8 +541,10 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
         nameString = AndroidUtilities.replaceNewLines(nameString);
         if (TextUtils.isEmpty(nameString)) {
             if (user != null) {
-                MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, null, false);
-                if (resolved.isCustomRule) {
+                MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                        currentAccount, user, null, false, MirrlyPhonePrivacyManager.SCOPE_FALLBACK_AND_CARDS
+                );
+                if (resolved.isCustomRule || resolved.hiddenLabel || resolved.spoilered || resolved.masked || resolved.spoofed) {
                     nameString = (resolved.hiddenLabel || resolved.spoilered)
                             ? LocaleController.getString(R.string.MirrlyPhoneHiddenLabel)
                             : resolved.plainDisplayText;

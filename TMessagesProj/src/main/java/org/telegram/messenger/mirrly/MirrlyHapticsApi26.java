@@ -43,7 +43,7 @@ public final class MirrlyHapticsApi26 {
             return;
         }
         try {
-            channel.enableVibration(!MirrlyHaptics.isDisabled() && enable);
+            channel.enableVibration(!MirrlyHaptics.isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS) && enable);
         } catch (Throwable ignore) {
         }
     }
@@ -53,7 +53,7 @@ public final class MirrlyHapticsApi26 {
             return;
         }
         try {
-            if (MirrlyHaptics.isDisabled()) {
+            if (MirrlyHaptics.isDisabled(MirrlyConfig.VIB_CAT_NOTIFICATIONS)) {
                 channel.enableVibration(false);
                 channel.setVibrationPattern(MirrlyHaptics.EMPTY_VIBRATION);
             } else {

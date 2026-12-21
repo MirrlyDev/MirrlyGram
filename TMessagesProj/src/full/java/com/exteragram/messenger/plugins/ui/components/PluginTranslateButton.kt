@@ -47,10 +47,16 @@ class PluginTranslateButton(context: Context, color: Int) : View(context) {
         private set
 
     init {
+        setColor(color)
+        updateContentDescription()
+    }
+
+    fun setColor(color: Int) {
         val filter = PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN)
         translateIcon.colorFilter = filter
         resetIcon.colorFilter = filter
-        updateContentDescription()
+        progressDrawable.setColor(color)
+        invalidate()
     }
 
     fun setState(state: Int) {

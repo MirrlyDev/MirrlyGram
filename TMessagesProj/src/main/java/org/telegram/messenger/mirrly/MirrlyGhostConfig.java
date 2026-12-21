@@ -64,7 +64,8 @@ public final class MirrlyGhostConfig {
                 false, false, false, false, false,
                 false, false, false, SILENT_SEND_NEVER, false,
                 true,
-                false, false, true
+                false, false, true,
+                false, false
         );
 
         public final boolean dontReadMessages;
@@ -93,6 +94,10 @@ public final class MirrlyGhostConfig {
         public final boolean keepLocalUnread;
         public final boolean dontSendUpload;
         public final boolean dontSaveDrafts;
+
+        // Content Protection bypass (opt-in)
+        public final boolean bypassNoForwards;
+        public final boolean disableScreenshotProtection;
 
         public GhostProfile(
                 boolean dontReadMessages,
@@ -184,6 +189,37 @@ public final class MirrlyGhostConfig {
                 boolean dontSendUpload,
                 boolean dontSaveDrafts
         ) {
+            this(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, false, false
+            );
+        }
+
+        public GhostProfile(
+                boolean dontReadMessages,
+                boolean dontReadStories,
+                boolean dontSendOnline,
+                boolean dontSendTyping,
+                boolean sendOfflineAfterOnline,
+                boolean dontReadMessagesLocked,
+                boolean dontReadStoriesLocked,
+                boolean dontSendOnlineLocked,
+                boolean dontSendTypingLocked,
+                boolean sendOfflineAfterOnlineLocked,
+                boolean readOnSend,
+                boolean readOnReaction,
+                boolean readOnPoll,
+                int silentSendMode,
+                boolean scheduleMessages,
+                boolean storyOpenWarning,
+                boolean keepLocalUnread,
+                boolean dontSendUpload,
+                boolean dontSaveDrafts,
+                boolean bypassNoForwards,
+                boolean disableScreenshotProtection
+        ) {
             this.dontReadMessages = dontReadMessages;
             this.dontReadStories = dontReadStories;
             this.dontSendOnline = dontSendOnline;
@@ -203,6 +239,8 @@ public final class MirrlyGhostConfig {
             this.keepLocalUnread = keepLocalUnread;
             this.dontSendUpload = dontSendUpload;
             this.dontSaveDrafts = dontSaveDrafts;
+            this.bypassNoForwards = bypassNoForwards;
+            this.disableScreenshotProtection = disableScreenshotProtection;
         }
 
         public boolean isOptionEnabled(int option) {
@@ -297,7 +335,9 @@ public final class MirrlyGhostConfig {
                     && storyOpenWarning
                     && !keepLocalUnread
                     && !dontSendUpload
-                    && dontSaveDrafts;
+                    && dontSaveDrafts
+                    && !bypassNoForwards
+                    && !disableScreenshotProtection;
         }
 
         public GhostProfile withOption(int option, boolean enabled) {
@@ -320,7 +360,9 @@ public final class MirrlyGhostConfig {
                     storyOpenWarning,
                     keepLocalUnread,
                     dontSendUpload,
-                    dontSaveDrafts
+                    dontSaveDrafts,
+                    bypassNoForwards,
+                    disableScreenshotProtection
             );
         }
 
@@ -344,7 +386,9 @@ public final class MirrlyGhostConfig {
                     storyOpenWarning,
                     keepLocalUnread,
                     dontSendUpload,
-                    dontSaveDrafts
+                    dontSaveDrafts,
+                    bypassNoForwards,
+                    disableScreenshotProtection
             );
         }
 
@@ -368,7 +412,9 @@ public final class MirrlyGhostConfig {
                     storyOpenWarning,
                     keepLocalUnread,
                     dontSendUpload,
-                    dontSaveDrafts
+                    dontSaveDrafts,
+                    bypassNoForwards,
+                    disableScreenshotProtection
             );
         }
 
@@ -377,7 +423,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     value, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -386,7 +432,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, value, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -395,7 +441,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, value, silentSendMode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -404,7 +450,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, mode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -413,7 +459,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, silentSendMode, value, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -422,7 +468,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, value,
-                    keepLocalUnread, dontSendUpload, dontSaveDrafts
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -431,7 +477,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
-                    value, dontSendUpload, dontSaveDrafts
+                    value, dontSendUpload, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -440,7 +486,7 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, value, dontSaveDrafts
+                    keepLocalUnread, value, dontSaveDrafts, bypassNoForwards, disableScreenshotProtection
             );
         }
 
@@ -449,7 +495,25 @@ public final class MirrlyGhostConfig {
                     dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
                     dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
                     readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
-                    keepLocalUnread, dontSendUpload, value
+                    keepLocalUnread, dontSendUpload, value, bypassNoForwards, disableScreenshotProtection
+            );
+        }
+
+        public GhostProfile withBypassNoForwards(boolean value) {
+            return new GhostProfile(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, value, disableScreenshotProtection
+            );
+        }
+
+        public GhostProfile withDisableScreenshotProtection(boolean value) {
+            return new GhostProfile(
+                    dontReadMessages, dontReadStories, dontSendOnline, dontSendTyping, sendOfflineAfterOnline,
+                    dontReadMessagesLocked, dontReadStoriesLocked, dontSendOnlineLocked, dontSendTypingLocked, sendOfflineAfterOnlineLocked,
+                    readOnSend, readOnReaction, readOnPoll, silentSendMode, scheduleMessages, storyOpenWarning,
+                    keepLocalUnread, dontSendUpload, dontSaveDrafts, bypassNoForwards, value
             );
         }
 
@@ -476,7 +540,9 @@ public final class MirrlyGhostConfig {
                     && storyOpenWarning == that.storyOpenWarning
                     && keepLocalUnread == that.keepLocalUnread
                     && dontSendUpload == that.dontSendUpload
-                    && dontSaveDrafts == that.dontSaveDrafts;
+                    && dontSaveDrafts == that.dontSaveDrafts
+                    && bypassNoForwards == that.bypassNoForwards
+                    && disableScreenshotProtection == that.disableScreenshotProtection;
         }
 
         @Override
@@ -500,7 +566,9 @@ public final class MirrlyGhostConfig {
                     storyOpenWarning,
                     keepLocalUnread,
                     dontSendUpload,
-                    dontSaveDrafts
+                    dontSaveDrafts,
+                    bypassNoForwards,
+                    disableScreenshotProtection
             );
         }
     }
@@ -759,7 +827,9 @@ public final class MirrlyGhostConfig {
                 prefs.getBoolean(p + "story_open_warning", true),
                 prefs.getBoolean(p + "keep_local_unread", false),
                 prefs.getBoolean(p + "dont_send_upload", false),
-                prefs.getBoolean(p + "dont_save_drafts", true)
+                prefs.getBoolean(p + "dont_save_drafts", true),
+                prefs.getBoolean(p + "bypass_noforwards", false),
+                prefs.getBoolean(p + "disable_screenshot_protection", false)
         );
     }
 
@@ -788,7 +858,9 @@ public final class MirrlyGhostConfig {
                 .putBoolean(p + "story_open_warning", profile.storyOpenWarning)
                 .putBoolean(p + "keep_local_unread", profile.keepLocalUnread)
                 .putBoolean(p + "dont_send_upload", profile.dontSendUpload)
-                .putBoolean(p + "dont_save_drafts", profile.dontSaveDrafts);
+                .putBoolean(p + "dont_save_drafts", profile.dontSaveDrafts)
+                .putBoolean(p + "bypass_noforwards", profile.bypassNoForwards)
+                .putBoolean(p + "disable_screenshot_protection", profile.disableScreenshotProtection);
         if (!SCOPE_GLOBAL.equals(scope)) {
             editor.putBoolean(KEY_SEEDED_PREFIX + scope, true);
         }
@@ -905,6 +977,14 @@ public final class MirrlyGhostConfig {
         return getProfile(account).dontSaveDrafts;
     }
 
+    public static boolean isBypassNoForwards(int account) {
+        return getProfile(account).bypassNoForwards;
+    }
+
+    public static boolean isDisableScreenshotProtection(int account) {
+        return getProfile(account).disableScreenshotProtection;
+    }
+
     public static boolean shouldAutoSchedule(int account, long dialogId) {
         if (!isScheduleMessages(account)) {
             return false;
@@ -996,6 +1076,22 @@ public final class MirrlyGhostConfig {
 
     public static boolean setDontSaveDraftsForScope(@NonNull String scope, int notifyAccount, boolean value) {
         return updateScopeProfile(scope, notifyAccount, p -> p.withDontSaveDrafts(value));
+    }
+
+    public static boolean setBypassNoForwards(int account, boolean value) {
+        return setBypassNoForwardsForScope(resolveEffectiveScopeKey(account), account, value);
+    }
+
+    public static boolean setBypassNoForwardsForScope(@NonNull String scope, int notifyAccount, boolean value) {
+        return updateScopeProfile(scope, notifyAccount, p -> p.withBypassNoForwards(value));
+    }
+
+    public static boolean setDisableScreenshotProtection(int account, boolean value) {
+        return setDisableScreenshotProtectionForScope(resolveEffectiveScopeKey(account), account, value);
+    }
+
+    public static boolean setDisableScreenshotProtectionForScope(@NonNull String scope, int notifyAccount, boolean value) {
+        return updateScopeProfile(scope, notifyAccount, p -> p.withDisableScreenshotProtection(value));
     }
 
     public static boolean setOption(int account, int option, boolean enabled) {

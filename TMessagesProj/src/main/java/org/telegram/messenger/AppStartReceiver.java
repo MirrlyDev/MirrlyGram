@@ -27,6 +27,11 @@ public class AppStartReceiver extends BroadcastReceiver {
                     SharedConfig.saveConfig();
                 }
                 ApplicationLoader.startPushService();
+                if (isBoot) {
+                    org.telegram.messenger.mirrly.MirrlyBotPostScheduler.onDeviceBoot(context);
+                } else {
+                    org.telegram.messenger.mirrly.MirrlyBotPostScheduler.initAndRecover(context);
+                }
             });
         }
     }

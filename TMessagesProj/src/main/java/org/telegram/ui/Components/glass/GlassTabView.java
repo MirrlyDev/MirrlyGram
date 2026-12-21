@@ -84,6 +84,15 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private TLRPC.TL_attachMenuBot tabAnimationBot;
     private int staticIconRes;
     private boolean circleCompactMode;
+    private long boundCustomAvatarDialogId;
+
+    public long getBoundCustomAvatarDialogId() {
+        return boundCustomAvatarDialogId;
+    }
+
+    public void setBoundCustomAvatarDialogId(long dialogId) {
+        this.boundCustomAvatarDialogId = dialogId;
+    }
 
     private final TextPaint defaultTextPaint;
 
@@ -304,6 +313,10 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private int lastAppliedIconColor;
     private boolean hasAppliedIconColor;
     private PorterDuffColorFilter cachedIconColorFilter;
+    private int resolvedTargetIconColor;
+    private int resolvedTargetTextColor;
+    private long lastAdaptiveColorStepMs;
+    private final Runnable adaptiveColorStepRunnable = this::applyColors;
 
     public void applyAdaptiveGlassContrast(float invertFactor) {
         final float clamped = Math.max(0f, Math.min(1f, invertFactor));
@@ -322,10 +335,13 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             float fallbackBgLuma,
             boolean resetToBase
     ) {
-        if (resetToBase || getVisibility() != VISIBLE || getWidth() <= 0 || getHeight() <= 0) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()
+                || getVisibility() != VISIBLE || getWidth() <= 0 || getHeight() <= 0) {
             if (smartAdaptiveWcagLuma >= 0f || adaptiveInvertFactor > 0.001f) {
                 smartAdaptiveWcagLuma = -1f;
                 adaptiveInvertFactor = 0f;
+                resolvedTargetIconColor = 0;
+                resolvedTargetTextColor = 0;
                 applyColors();
             }
             return;
@@ -334,7 +350,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                 this, sampleTarget, 0f, 0f, getWidth(), getHeight(),
                 null, null, viewportW, viewportH, fallbackBgLuma, resourcesProvider);
         final float nextWcag = org.telegram.utils.glass.GlassContrastHelper.computeCompositeWcagLuminance(glassBgColor, underLuma);
-        if (smartAdaptiveWcagLuma < 0f || Math.abs(smartAdaptiveWcagLuma - nextWcag) >= 0.015f) {
+        if (smartAdaptiveWcagLuma < 0f || Math.abs(smartAdaptiveWcagLuma - nextWcag) >= 0.008f) {
             smartAdaptiveWcagLuma = nextWcag;
             applyColors();
         }
@@ -345,35 +361,52 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private float lastAppliedHaloStrength = -1f;
 
     private void applyColors() {
+        removeCallbacks(adaptiveColorStepRunnable);
         final float sel = isSelectedAnimator.getFloatValue();
         final int baseIcon = ColorUtils.blendARGB(colorDefault, colorSelected, sel);
         final int baseText = ColorUtils.blendARGB(colorDefault, colorSelectedText, sel);
-        final int color;
-        final int colorText;
+        final int targetIcon;
+        final int targetText;
         final float haloStrength;
         if (smartAdaptiveWcagLuma >= 0f) {
-            final boolean needLight = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
-                    baseText, smartAdaptiveWcagLuma, false, false) != baseText;
-            color = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
-                    baseIcon, smartAdaptiveWcagLuma, false, sel > 0.5f);
-            colorText = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
-                    baseText, smartAdaptiveWcagLuma, false, sel > 0.5f);
-            haloStrength = needLight ? 0.72f : ((smartAdaptiveWcagLuma > 0.08f && smartAdaptiveWcagLuma < 0.35f) ? 0.58f : 0.25f);
+            final int prevIcon = resolvedTargetIconColor != 0 ? resolvedTargetIconColor : lastAppliedIconColor;
+            final int prevText = resolvedTargetTextColor != 0 ? resolvedTargetTextColor : lastAppliedTextColor;
+            targetIcon = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
+                    baseIcon, smartAdaptiveWcagLuma, prevIcon, false, sel > 0.5f);
+            targetText = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
+                    baseText, smartAdaptiveWcagLuma, prevText, false, sel > 0.5f);
+            resolvedTargetIconColor = targetIcon;
+            resolvedTargetTextColor = targetText;
+            final boolean needLight = org.telegram.utils.glass.GlassContrastHelper.computeRelativeLuminance(targetText) >= 0.179f;
+            final float crossover = org.telegram.messenger.mirrly.GlassContrastConfig.getEffectiveCrossoverWcag();
+            haloStrength = needLight ? 0.72f : ((smartAdaptiveWcagLuma > crossover - 0.09f && smartAdaptiveWcagLuma < crossover + 0.16f) ? 0.58f : 0.25f);
         } else {
-            color = adaptiveInvertFactor > 0.001f
+            targetIcon = adaptiveInvertFactor > 0.001f
                     ? org.telegram.utils.glass.GlassContrastHelper.blendAdaptiveIconColor(baseIcon, adaptiveInvertFactor)
                     : baseIcon;
-            colorText = adaptiveInvertFactor > 0.001f
+            targetText = adaptiveInvertFactor > 0.001f
                     ? org.telegram.utils.glass.GlassContrastHelper.blendAdaptiveTextColor(baseText, adaptiveInvertFactor, false)
                     : baseText;
+            resolvedTargetIconColor = 0;
+            resolvedTargetTextColor = 0;
             haloStrength = adaptiveInvertFactor > 0.005f ? Math.max(0.45f, adaptiveInvertFactor * 0.78f) : 0f;
         }
+
+        final long nowMs = android.os.SystemClock.uptimeMillis();
+        final long dtMs = lastAdaptiveColorStepMs > 0L ? (nowMs - lastAdaptiveColorStepMs) : 16L;
+        lastAdaptiveColorStepMs = nowMs;
+        final int color = hasAppliedIconColor
+                ? org.telegram.utils.glass.GlassContrastHelper.stepAdaptiveColor(lastAppliedIconColor, targetIcon, dtMs)
+                : targetIcon;
+        final int colorText = hasAppliedTextColor
+                ? org.telegram.utils.glass.GlassContrastHelper.stepAdaptiveColor(lastAppliedTextColor, targetText, dtMs)
+                : targetText;
 
         final boolean iconChanged = !hasAppliedIconColor || lastAppliedIconColor != color || cachedIconColorFilter == null;
         if (iconChanged) {
             hasAppliedIconColor = true;
             lastAppliedIconColor = color;
-            cachedIconColorFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+            cachedIconColorFilter = org.telegram.utils.glass.GlassContrastHelper.getCachedSrcInFilter(color);
             if (backupImageView != null && needUpdateBackupViewColor) {
                 backupImageView.setColorFilter(cachedIconColorFilter);
                 backupImageView.invalidate();
@@ -395,6 +428,9 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                     haloStrength
             );
             textView.invalidate();
+        }
+        if (color != targetIcon || colorText != targetText) {
+            postOnAnimation(adaptiveColorStepRunnable);
         }
     }
 
@@ -541,16 +577,24 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
         if (lastIsSelected != isSelected) {
             lastIsSelected = isSelected;
-            if (isSelected) {
-                drawable.setPlayInDirectionOfCustomEndFrame(false);
-                drawable.setCurrentFrame(0);
-                drawable.setCustomEndFrame(drawable.getFramesCount());
+            if (animated) {
+                if (isSelected) {
+                    drawable.setPlayInDirectionOfCustomEndFrame(false);
+                    drawable.setCurrentFrame(0);
+                    drawable.setCustomEndFrame(drawable.getFramesCount());
+                } else {
+                    drawable.setPlayInDirectionOfCustomEndFrame(true);
+                    drawable.setCurrentFrame(drawable.getFramesCount());
+                    drawable.setCustomEndFrame(0);
+                }
+                imageView.playAnimation();
             } else {
-                drawable.setPlayInDirectionOfCustomEndFrame(true);
-                drawable.setCurrentFrame(drawable.getFramesCount());
-                drawable.setCustomEndFrame(0);
+                imageView.stopAnimation();
+                final int endFrame = Math.max(0, drawable.getFramesCount() - 1);
+                drawable.setPlayInDirectionOfCustomEndFrame(false);
+                drawable.setCustomEndFrame(isSelected ? drawable.getFramesCount() : 0);
+                drawable.setCurrentFrame(isSelected ? endFrame : 0, false);
             }
-            imageView.playAnimation();
         }
     }
 
@@ -791,6 +835,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tabAnimation = animation;
         tabAnimationBot = null;
         staticIconRes = 0;
+        boundCustomAvatarDialogId = 0L;
         lastIconAnimationRaw = 0;
         lastBotIconId = 0;
         imageView.clearAnimationDrawable();
@@ -832,6 +877,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tabAnimation = animation;
         tabAnimationBot = null;
         staticIconRes = 0;
+        boundCustomAvatarDialogId = 0L;
         lastIconAnimationRaw = 0;
         lastBotIconId = 0;
         lastIsSelected = false;
@@ -860,6 +906,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tabAnimation = null;
         tabAnimationBot = null;
         staticIconRes = iconRes;
+        boundCustomAvatarDialogId = 0L;
         lastIconAnimationRaw = 0;
         lastBotIconId = 0;
         lastIsSelected = false;
@@ -874,6 +921,51 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         updateCompactIconLayout();
         applyColors();
         invalidate();
+    }
+
+    public void setCustomStaticDrawable(@Nullable android.graphics.drawable.Drawable drawable, CharSequence title) {
+        if (drawable == null) {
+            setCustomStaticIcon(R.drawable.msg_plugins, title);
+            return;
+        }
+        tabAnimation = null;
+        tabAnimationBot = null;
+        staticIconRes = 0;
+        boundCustomAvatarDialogId = 0L;
+        lastIconAnimationRaw = 0;
+        lastBotIconId = 0;
+        lastIsSelected = false;
+        imageView.clearAnimationDrawable();
+        imageView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        imageView.setImageDrawable(drawable);
+        imageView.setVisibility(VISIBLE);
+        if (backupImageView != null) {
+            backupImageView.setVisibility(GONE);
+        }
+        textView.setText(title);
+        updateCompactIconLayout();
+        applyColors();
+        invalidate();
+    }
+
+    @Nullable
+    public CharSequence getTabText() {
+        return textView != null ? textView.getText() : null;
+    }
+
+    @DrawableRes
+    public int getStaticIconRes() {
+        return staticIconRes;
+    }
+
+    @Nullable
+    public TabAnimation getTabAnimation() {
+        return tabAnimation;
+    }
+
+    @Nullable
+    public RLottieImageView getImageView() {
+        return imageView;
     }
 
     public void setCustomAvatar(@Nullable TLObject object, int currentAccount, CharSequence title, @DrawableRes int fallbackIconRes) {

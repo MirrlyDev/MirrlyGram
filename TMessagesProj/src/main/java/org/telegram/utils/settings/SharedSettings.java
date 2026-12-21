@@ -8,7 +8,7 @@ import org.telegram.utils.recorder.audio.AudioRecordingSession;
 public final class SharedSettings {
 
     public static final BooleanSetting experimentalSettingsAllowed =
-        BooleanSetting.of("experimental_settings_allowed", BuildConfig.DEBUG_VERSION);
+        BooleanSetting.of("experimental_settings_allowed", true);
 
     public static final BooleanSetting audioRecorderV2Enabled =
         BooleanSetting.of("audio_recorder_v2_enabled", BuildConfig.DEBUG_VERSION);
@@ -30,6 +30,9 @@ public final class SharedSettings {
 
     public static final BooleanSetting roundVideoComposition =
         BooleanSetting.of("round_video_composition", true);
+
+    public static final EnumSetting<RoundVideoSession.ZoomMode> roundVideoZoomMode =
+        EnumSetting.of("round_video_zoom_mode", RoundVideoSession.ZoomMode.AUTO);
 
     public static final EnumSetting<RoundVideoSession.CameraFacing> roundVideoLastCamera =
         EnumSetting.of("round_video_last_camera", RoundVideoSession.CameraFacing.FRONT);

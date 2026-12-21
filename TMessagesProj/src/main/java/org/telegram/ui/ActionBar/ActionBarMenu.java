@@ -13,7 +13,9 @@ import static org.telegram.messenger.AndroidUtilities.find;
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseIntArray;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -724,6 +726,9 @@ public class ActionBarMenu extends LinearLayout {
         return found ? (int)(mRight - mLeft) : 0;
     }
 
+    private final SparseIntArray adaptiveItemColorCache = new SparseIntArray();
+    private long lastAdaptiveItemsStepMs;
+
     public void applyAdaptiveItemsContrast(
             @Nullable ViewGroup sampleTarget,
             int glassBgColor,
@@ -736,13 +741,19 @@ public class ActionBarMenu extends LinearLayout {
             @Nullable Theme.ResourcesProvider rp,
             boolean liquidShaderActive
     ) {
+        final long nowMs = SystemClock.uptimeMillis();
+        final long elapsedMs = lastAdaptiveItemsStepMs > 0L ? (nowMs - lastAdaptiveItemsStepMs) : 16L;
+        lastAdaptiveItemsStepMs = nowMs;
         final int count = getChildCount();
+        boolean needsNextStep = false;
         for (int a = 0; a < count; a++) {
             final View view = getChildAt(a);
             if (!(view instanceof ActionBarMenuItem) || view.getVisibility() != VISIBLE || view.getAlpha() <= 0.01f) {
                 continue;
             }
-            final int color = GlassContrastHelper.estimateIconAdaptiveColor(
+            final int key = System.identityHashCode(view);
+            final int prevColor = adaptiveItemColorCache.get(key, 0);
+            final int target = GlassContrastHelper.estimateIconAdaptiveColor(
                     view,
                     sampleTarget,
                     glassBgColor,
@@ -756,7 +767,15 @@ public class ActionBarMenu extends LinearLayout {
                     false,
                     liquidShaderActive
             );
-            ((ActionBarMenuItem) view).setIconColor(color);
+            final int stepped = GlassContrastHelper.stepAdaptiveColor(prevColor, target, elapsedMs);
+            adaptiveItemColorCache.put(key, stepped);
+            ((ActionBarMenuItem) view).setIconColor(stepped);
+            if (stepped != target) {
+                needsNextStep = true;
+            }
+        }
+        if (needsNextStep) {
+            postInvalidateOnAnimation();
         }
     }
 

@@ -43,6 +43,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -69,7 +70,16 @@ public final class MirrlySttEngine {
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 60_000;
     private static final int MAX_INLINE_AUDIO_BYTES = 18 * 1024 * 1024;
+    private static final long CLOUD_MAX_SINGLE_WAV_BYTES = 12L * 1024L * 1024L;
     private static final long PARTIAL_UPDATE_THROTTLE_MS = 180L;
+    private static final long SYSTEM_MAX_SINGLE_SESSION_MS = 50_000L;
+    private static final long SYSTEM_MIN_CHUNK_MS = 28_000L;
+    private static final long SYSTEM_MAX_CHUNK_MS = 48_000L;
+    private static final long SYSTEM_MIN_TAIL_MS = 8_000L;
+    private static final long CLOUD_MAX_SINGLE_SESSION_MS = 220_000L;
+    private static final long CLOUD_MIN_CHUNK_MS = 150_000L;
+    private static final long CLOUD_MAX_CHUNK_MS = 210_000L;
+    private static final long CLOUD_MIN_TAIL_MS = 20_000L;
 
     private static final MirrlySttEngine[] INSTANCES = new MirrlySttEngine[org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT];
     private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(2, r -> {
@@ -114,11 +124,13 @@ public final class MirrlySttEngine {
         final int messageId;
         final long syntheticId;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicLong partialSeq = new AtomicLong(0L);
         volatile NotificationCenter.NotificationCenterDelegate fileObserver;
         volatile String awaitedFileName;
         volatile SpeechRecognizer activeRecognizer;
         volatile ParcelFileDescriptor activePipeRead;
         volatile ParcelFileDescriptor activePipeWrite;
+        volatile HttpURLConnection activeHttpConnection;
 
         SttJob(String key, MessageObject msg) {
             this.key = key;
@@ -140,6 +152,13 @@ public final class MirrlySttEngine {
         }
         SttJob job = activeJobs.get(jobKey(msg));
         return job != null && !job.cancelled.get();
+    }
+
+    public static boolean hasAnyAvailableProvider() {
+        return isSystemSpeechFileInjectionSupported()
+                || !TextUtils.isEmpty(MirrlyConfig.getFreeSttGroqApiKey())
+                || !TextUtils.isEmpty(MirrlyConfig.getGeminiApiKey())
+                || !TextUtils.isEmpty(MirrlyConfig.getFreeSttCustomUrl());
     }
 
     public static boolean isSystemSpeechFileInjectionSupported() {
@@ -207,14 +226,25 @@ public final class MirrlySttEngine {
         SttJob job = activeJobs.remove(jobKey(msg));
         if (job != null) {
             job.cancelled.set(true);
+            job.partialSeq.incrementAndGet();
             cleanupJobObservers(job);
+            final HttpURLConnection httpConn = job.activeHttpConnection;
+            job.activeHttpConnection = null;
+            if (httpConn != null) {
+                EXECUTOR.execute(() -> {
+                    try {
+                        httpConn.disconnect();
+                    } catch (Throwable ignore) {
+                    }
+                });
+            }
             closePipeQuietly(job.activePipeWrite);
             job.activePipeWrite = null;
             AndroidUtilities.runOnUIThread(() -> {
                 destroyActiveRecognizer(job);
                 closePipeQuietly(job.activePipeRead);
                 job.activePipeRead = null;
-                if (msg.messageOwner != null && !msg.messageOwner.voiceTranscriptionFinal && TextUtils.isEmpty(msg.messageOwner.voiceTranscription)) {
+                if (msg.messageOwner != null && !msg.messageOwner.voiceTranscriptionFinal) {
                     msg.messageOwner.voiceTranscription = null;
                     msg.messageOwner.voiceTranscriptionOpen = false;
                     msg.messageOwner.voiceTranscriptionFinal = false;
@@ -225,7 +255,7 @@ public final class MirrlySttEngine {
                         job.syntheticId,
                         msg.messageOwner != null ? msg.messageOwner.voiceTranscription : null,
                         msg.messageOwner != null && msg.messageOwner.voiceTranscriptionOpen,
-                        true
+                        msg.messageOwner != null && msg.messageOwner.voiceTranscriptionFinal
                 );
             });
         }
@@ -526,45 +556,73 @@ public final class MirrlySttEngine {
                 return SttAttemptResult.err("Cancelled", false);
             }
 
+            List<MirrlyPcmChunker.PcmChunk> chunks = MirrlyPcmChunker.planChunks(
+                    pcmFile,
+                    MirrlyAudioDecoder.TARGET_SAMPLE_RATE,
+                    SYSTEM_MAX_SINGLE_SESSION_MS,
+                    SYSTEM_MIN_CHUNK_MS,
+                    SYSTEM_MAX_CHUNK_MS,
+                    SYSTEM_MIN_TAIL_MS
+            );
+            if (chunks.isEmpty()) {
+                return SttAttemptResult.noSpeech();
+            }
+
             final String langTag = resolveRecognitionLanguageTag();
             final boolean preferOffline = MirrlyConfig.isFreeSttPreferOffline();
             final boolean primaryOnDevice = preferOffline && hasOnDevice;
-            SystemSpeechOutcome outcome = runSystemSpeechAttempt(
-                    job,
-                    ctx,
-                    pcmFile,
-                    langTag,
-                    preferOffline && primaryOnDevice,
-                    primaryOnDevice
-            );
+            final boolean canTryAlternate = primaryOnDevice ? hasStandard : hasOnDevice;
+            final MirrlySttTranscriptAccumulator accumulator = new MirrlySttTranscriptAccumulator();
 
-            boolean canTryAlternate = primaryOnDevice ? hasStandard : hasOnDevice;
-            if (!job.cancelled.get()
-                    && TextUtils.isEmpty(outcome.text)
-                    && !isNoSpeechError(outcome.errorCode)
-                    && canTryAlternate) {
-                boolean altOnDevice = !primaryOnDevice;
-                outcome = runSystemSpeechAttempt(
+            boolean sawNoSpeech = false;
+            int lastHardError = 0;
+
+            for (int i = 0; i < chunks.size(); i++) {
+                if (job.cancelled.get()) {
+                    return SttAttemptResult.err("Cancelled", false);
+                }
+                MirrlyPcmChunker.PcmChunk chunk = chunks.get(i);
+                SystemSpeechOutcome outcome = executeSystemSpeechChunkWithFallback(
                         job,
                         ctx,
                         pcmFile,
+                        chunk,
                         langTag,
-                        preferOffline && altOnDevice,
-                        altOnDevice
+                        preferOffline,
+                        primaryOnDevice,
+                        canTryAlternate,
+                        accumulator
                 );
+                if (job.cancelled.get()) {
+                    return SttAttemptResult.err("Cancelled", false);
+                }
+                if (accumulator.commitSessionToGlobal()) {
+                    String display = accumulator.getCurrentDisplayText();
+                    if (!TextUtils.isEmpty(display)) {
+                        postPartialUpdate(job, display);
+                    }
+                } else if (isNoSpeechError(outcome.errorCode)) {
+                    sawNoSpeech = true;
+                } else if (outcome.errorCode != 0) {
+                    lastHardError = outcome.errorCode;
+                    if (isFatalSystemSpeechConfigError(outcome.errorCode) && TextUtils.isEmpty(accumulator.getCurrentDisplayText())) {
+                        break;
+                    }
+                }
             }
 
             if (job.cancelled.get()) {
                 return SttAttemptResult.err("Cancelled", false);
             }
-            if (!TextUtils.isEmpty(outcome.text)) {
-                return SttAttemptResult.ok(outcome.text);
+            String recognized = accumulator.getFinalText();
+            if (!TextUtils.isEmpty(recognized)) {
+                return SttAttemptResult.ok(recognized);
             }
-            if (isNoSpeechError(outcome.errorCode)) {
+            if (sawNoSpeech && lastHardError == 0) {
                 return SttAttemptResult.noSpeech();
             }
-            if (outcome.errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
-                    || outcome.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+            if (lastHardError == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                    || lastHardError == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
                 return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrLanguagePack), true);
             }
             return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrSystemUnavailable), true);
@@ -577,6 +635,68 @@ public final class MirrlySttEngine {
                 pcmFile.delete();
             }
         }
+    }
+
+    @NonNull
+    private SystemSpeechOutcome executeSystemSpeechChunkWithFallback(
+            @NonNull SttJob job,
+            @NonNull Context ctx,
+            @NonNull File pcmFile,
+            @NonNull MirrlyPcmChunker.PcmChunk chunk,
+            @NonNull String langTag,
+            boolean preferOffline,
+            boolean primaryOnDevice,
+            boolean canTryAlternate,
+            @NonNull MirrlySttTranscriptAccumulator accumulator
+    ) throws InterruptedException {
+        accumulator.beginNewSession();
+        SystemSpeechOutcome outcome = runSystemSpeechAttempt(
+                job,
+                ctx,
+                pcmFile,
+                chunk,
+                langTag,
+                preferOffline && primaryOnDevice,
+                primaryOnDevice,
+                accumulator
+        );
+        if (!job.cancelled.get()
+                && TextUtils.isEmpty(outcome.text)
+                && !isNoSpeechError(outcome.errorCode)
+                && isTransientSystemSpeechError(outcome.errorCode)) {
+            Thread.sleep(300L);
+            if (!job.cancelled.get()) {
+                accumulator.beginNewSession();
+                outcome = runSystemSpeechAttempt(
+                        job,
+                        ctx,
+                        pcmFile,
+                        chunk,
+                        langTag,
+                        preferOffline && primaryOnDevice,
+                        primaryOnDevice,
+                        accumulator
+                );
+            }
+        }
+        if (!job.cancelled.get()
+                && TextUtils.isEmpty(outcome.text)
+                && !isNoSpeechError(outcome.errorCode)
+                && canTryAlternate) {
+            boolean altOnDevice = !primaryOnDevice;
+            accumulator.beginNewSession();
+            outcome = runSystemSpeechAttempt(
+                    job,
+                    ctx,
+                    pcmFile,
+                    chunk,
+                    langTag,
+                    preferOffline && altOnDevice,
+                    altOnDevice,
+                    accumulator
+            );
+        }
+        return outcome;
     }
 
     private static final class SystemSpeechOutcome {
@@ -594,13 +714,14 @@ public final class MirrlySttEngine {
             @NonNull SttJob job,
             @NonNull Context ctx,
             @NonNull File pcmFile,
+            @NonNull MirrlyPcmChunker.PcmChunk chunk,
             @NonNull String langTag,
             boolean preferOfflineExtra,
-            boolean useOnDevice
+            boolean useOnDevice,
+            @NonNull MirrlySttTranscriptAccumulator accumulator
     ) throws InterruptedException {
         final CountDownLatch latch = new CountDownLatch(1);
-        final AtomicReference<String> finalText = new AtomicReference<>("");
-        final AtomicReference<String> lastPartial = new AtomicReference<>("");
+        final AtomicBoolean sessionClosed = new AtomicBoolean(false);
         final AtomicLong lastPartialPostMs = new AtomicLong(0L);
         final AtomicInteger errCode = new AtomicInteger(0);
         final AtomicBoolean stopFeeder = new AtomicBoolean(false);
@@ -627,8 +748,14 @@ public final class MirrlySttEngine {
                 Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                 intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && TextUtils.isEmpty(getExplicitIso2SpeechLang())) {
+                    intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+                }
                 intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE);
+                }
                 if (preferOfflineExtra) {
                     intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
                 }
@@ -636,8 +763,8 @@ public final class MirrlySttEngine {
                 intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, MirrlyAudioDecoder.TARGET_SAMPLE_RATE);
                 intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
                 intent.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L);
-                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L);
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 10_000L);
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 7_000L);
 
                 recognizer.setRecognitionListener(new RecognitionListener() {
                     @Override
@@ -663,9 +790,11 @@ public final class MirrlySttEngine {
                     @Override
                     public void onError(int error) {
                         errCode.set(error);
-                        stopFeeder.set(true);
-                        closeAttemptPipes(job, readPipeRef, writePipeRef);
-                        latch.countDown();
+                        if (sessionClosed.compareAndSet(false, true)) {
+                            stopFeeder.set(true);
+                            closeAttemptPipes(job, readPipeRef, writePipeRef);
+                            latch.countDown();
+                        }
                     }
 
                     @Override
@@ -673,11 +802,40 @@ public final class MirrlySttEngine {
                         ArrayList<String> matches = results != null
                                 ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
                         if (matches != null && !matches.isEmpty() && !TextUtils.isEmpty(matches.get(0))) {
-                            finalText.set(matches.get(0));
+                            accumulator.onFinalResult(matches.get(0));
+                            String display = accumulator.getCurrentDisplayText();
+                            if (!TextUtils.isEmpty(display)) {
+                                postPartialUpdate(job, display);
+                            }
                         }
-                        stopFeeder.set(true);
-                        closeAttemptPipes(job, readPipeRef, writePipeRef);
-                        latch.countDown();
+                        if (sessionClosed.compareAndSet(false, true)) {
+                            stopFeeder.set(true);
+                            closeAttemptPipes(job, readPipeRef, writePipeRef);
+                            latch.countDown();
+                        }
+                    }
+
+                    @Override
+                    public void onSegmentResults(Bundle segmentResults) {
+                        ArrayList<String> matches = segmentResults != null
+                                ? segmentResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+                        if (matches != null && !matches.isEmpty() && !TextUtils.isEmpty(matches.get(0))) {
+                            accumulator.onSegmentResult(matches.get(0));
+                            lastPartialPostMs.set(System.currentTimeMillis());
+                            String display = accumulator.getCurrentDisplayText();
+                            if (!TextUtils.isEmpty(display)) {
+                                postPartialUpdate(job, display);
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onEndOfSegmentedSession() {
+                        if (sessionClosed.compareAndSet(false, true)) {
+                            stopFeeder.set(true);
+                            closeAttemptPipes(job, readPipeRef, writePipeRef);
+                            latch.countDown();
+                        }
                     }
 
                     @Override
@@ -685,12 +843,15 @@ public final class MirrlySttEngine {
                         ArrayList<String> partials = partialResults != null
                                 ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
                         if (partials != null && !partials.isEmpty() && !TextUtils.isEmpty(partials.get(0))) {
-                            String latest = partials.get(0);
-                            lastPartial.set(latest);
-                            long now = System.currentTimeMillis();
-                            if (now - lastPartialPostMs.get() >= PARTIAL_UPDATE_THROTTLE_MS) {
-                                lastPartialPostMs.set(now);
-                                postPartialUpdate(job, latest);
+                            if (accumulator.onPartial(partials.get(0))) {
+                                long now = System.currentTimeMillis();
+                                if (now - lastPartialPostMs.get() >= PARTIAL_UPDATE_THROTTLE_MS) {
+                                    lastPartialPostMs.set(now);
+                                    String display = accumulator.getCurrentDisplayText();
+                                    if (!TextUtils.isEmpty(display)) {
+                                        postPartialUpdate(job, display);
+                                    }
+                                }
                             }
                         }
                     }
@@ -703,19 +864,21 @@ public final class MirrlySttEngine {
                 recognizer.startListening(intent);
                 // Keep pipe[0] open until RecognitionService finishes binding and parcelling EXTRA_AUDIO_SOURCE
                 final ParcelFileDescriptor writeEnd = pipe[1];
-                FEEDER_EXECUTOR.execute(() -> streamPcmIntoPipe(pcmFile, writeEnd, stopFeeder));
+                FEEDER_EXECUTOR.execute(() -> streamPcmSliceIntoPipe(pcmFile, chunk.offsetBytes, chunk.lengthBytes, writeEnd, stopFeeder));
             } catch (Throwable t) {
                 FileLog.e(t, false);
                 errCode.set(SpeechRecognizer.ERROR_CLIENT);
-                stopFeeder.set(true);
-                destroyActiveRecognizer(job);
-                closeAttemptPipes(job, readPipeRef, writePipeRef);
-                latch.countDown();
+                if (sessionClosed.compareAndSet(false, true)) {
+                    stopFeeder.set(true);
+                    destroyActiveRecognizer(job);
+                    closeAttemptPipes(job, readPipeRef, writePipeRef);
+                    latch.countDown();
+                }
             }
         });
 
-        long audioDurationSec = Math.max(5L, pcmFile.length() / (MirrlyAudioDecoder.TARGET_SAMPLE_RATE * 2L));
-        boolean completed = latch.await(audioDurationSec + 25L, TimeUnit.SECONDS);
+        long sliceDurationSec = Math.max(5L, (chunk.lengthBytes + 31_999L) / (MirrlyAudioDecoder.TARGET_SAMPLE_RATE * 2L));
+        boolean completed = latch.await(sliceDurationSec + 25L, TimeUnit.SECONDS);
         stopFeeder.set(true);
         if (!completed && errCode.get() == 0) {
             errCode.set(SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
@@ -739,15 +902,8 @@ public final class MirrlySttEngine {
         });
         cleanupLatch.await(2L, TimeUnit.SECONDS);
 
-        String recognized = finalText.get();
+        String recognized = accumulator.getCurrentSessionText();
         int code = errCode.get();
-        if (TextUtils.isEmpty(recognized) && !job.cancelled.get()) {
-            String partial = lastPartial.get();
-            if (!TextUtils.isEmpty(partial)
-                    && (code == 0 || isNoSpeechError(code) || code == SpeechRecognizer.ERROR_SERVER_DISCONNECTED)) {
-                recognized = partial;
-            }
-        }
         return new SystemSpeechOutcome(recognized, code);
     }
 
@@ -772,6 +928,18 @@ public final class MirrlySttEngine {
 
     private static boolean isNoSpeechError(int code) {
         return code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
+    }
+
+    private static boolean isTransientSystemSpeechError(int code) {
+        return code == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                || code == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                || code == SpeechRecognizer.ERROR_NETWORK_TIMEOUT;
+    }
+
+    private static boolean isFatalSystemSpeechConfigError(int code) {
+        return code == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED
+                || code == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+                || code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS;
     }
 
     private static void destroyActiveRecognizer(@NonNull SttJob job) {
@@ -816,9 +984,16 @@ public final class MirrlySttEngine {
         }
     }
 
-    private static void streamPcmIntoPipe(@NonNull File pcmFile, @NonNull ParcelFileDescriptor writeEnd, @NonNull AtomicBoolean stopFlag) {
-        try (BufferedInputStream in = new BufferedInputStream(new FileInputStream(pcmFile));
+    private static void streamPcmSliceIntoPipe(
+            @NonNull File pcmFile,
+            long startOffset,
+            long sliceLength,
+            @NonNull ParcelFileDescriptor writeEnd,
+            @NonNull AtomicBoolean stopFlag
+    ) {
+        try (RandomAccessFile raf = new RandomAccessFile(pcmFile, "r");
              ParcelFileDescriptor.AutoCloseOutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(writeEnd)) {
+            raf.seek(Math.max(0L, startOffset));
             byte[] silence = new byte[3200]; // 100 ms at 16 kHz mono 16-bit
             for (int i = 0; i < 3 && !stopFlag.get(); i++) {
                 out.write(silence);
@@ -826,14 +1001,22 @@ public final class MirrlySttEngine {
                 Thread.sleep(95L);
             }
             byte[] chunk = new byte[3200];
-            int n;
-            while (!stopFlag.get() && (n = in.read(chunk)) > 0) {
+            long remaining = Math.max(0L, sliceLength);
+            while (remaining > 0 && !stopFlag.get()) {
+                int toRead = (int) Math.min(chunk.length, remaining);
+                int n = raf.read(chunk, 0, toRead);
+                if (n <= 0) {
+                    break;
+                }
                 out.write(chunk, 0, n);
                 out.flush();
-                Thread.sleep(95L);
+                remaining -= n;
+                if (remaining > 0 && !stopFlag.get()) {
+                    Thread.sleep(95L);
+                }
             }
             if (!stopFlag.get()) {
-                for (int i = 0; i < 10 && !stopFlag.get(); i++) {
+                for (int i = 0; i < 8 && !stopFlag.get(); i++) {
                     out.write(silence);
                     out.flush();
                     Thread.sleep(95L);
@@ -843,41 +1026,55 @@ public final class MirrlySttEngine {
         }
     }
 
+    private interface CloudWavExecutor {
+        @NonNull
+        SttAttemptResult transcribeWav(@NonNull File wavFile);
+    }
+
     @NonNull
     private SttAttemptResult recognizeWithGroq(@NonNull SttJob job, @NonNull File mediaFile) {
         String apiKey = MirrlyConfig.getFreeSttGroqApiKey();
         if (TextUtils.isEmpty(apiKey)) {
             return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrKeyMissing), true);
         }
-        File uploadFile = mediaFile;
-        File tempWav = null;
-        try {
-            if (mediaFile.length() > MAX_INLINE_AUDIO_BYTES) {
-                tempWav = decodeToTempWav(job, mediaFile);
-                if (tempWav == null) {
-                    return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
-                }
-                uploadFile = tempWav;
-            }
-            String fileName = uploadFile.getName();
+        String lang = getExplicitIso2SpeechLang();
+        if (mediaFile.length() <= MAX_INLINE_AUDIO_BYTES) {
+            String fileName = mediaFile.getName();
             if (!fileName.contains(".")) {
                 fileName = job.messageObject.isRoundVideo() ? "round.mp4" : "voice.ogg";
             }
             String mime = fileName.endsWith(".wav") ? "audio/wav" : (fileName.endsWith(".mp4") ? "video/mp4" : "audio/ogg");
-            String lang = getExplicitIso2SpeechLang();
             return executeWhisperMultipart(
+                    job,
                     "https://api.groq.com/openai/v1/audio/transcriptions",
                     apiKey,
                     "whisper-large-v3-turbo",
                     lang,
-                    uploadFile,
+                    mediaFile,
                     fileName,
                     mime
             );
+        }
+
+        File tempPcm = decodeToTempPcm(job, mediaFile);
+        if (tempPcm == null) {
+            return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
+        }
+        try {
+            return executeCloudDecodedPcm(job, tempPcm, wavFile -> executeWhisperMultipart(
+                    job,
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    apiKey,
+                    "whisper-large-v3-turbo",
+                    lang,
+                    wavFile,
+                    "audio.wav",
+                    "audio/wav"
+            ));
         } finally {
-            if (tempWav != null && tempWav.exists()) {
+            if (tempPcm.exists()) {
                 //noinspection ResultOfMethodCallIgnored
-                tempWav.delete();
+                tempPcm.delete();
             }
         }
     }
@@ -892,34 +1089,37 @@ public final class MirrlySttEngine {
             return SttAttemptResult.err("HTTPS required for remote Whisper endpoints", true);
         }
         String endpoint = customUrl.endsWith("/transcriptions") ? customUrl : customUrl + "/v1/audio/transcriptions";
-        File uploadFile = mediaFile;
-        File tempWav = decodeToTempWav(job, mediaFile);
-        if (tempWav != null && tempWav.exists() && tempWav.length() > 44) {
-            uploadFile = tempWav;
+        String customApiKey = MirrlyConfig.getFreeSttCustomApiKey();
+        String lang = getExplicitIso2SpeechLang();
+
+        File tempPcm = decodeToTempPcm(job, mediaFile);
+        if (tempPcm == null) {
+            String fileName = job.messageObject.isRoundVideo() ? "round.mp4" : "voice.ogg";
+            String mime = job.messageObject.isRoundVideo() ? "video/mp4" : "audio/ogg";
+            return executeWhisperMultipart(job, endpoint, customApiKey, "whisper-1", lang, mediaFile, fileName, mime);
         }
         try {
-            String fileName = uploadFile.getName().endsWith(".wav") ? "audio.wav"
-                    : (job.messageObject.isRoundVideo() ? "round.mp4" : "voice.ogg");
-            String mime = fileName.endsWith(".wav") ? "audio/wav" : (fileName.endsWith(".mp4") ? "video/mp4" : "audio/ogg");
-            return executeWhisperMultipart(
+            return executeCloudDecodedPcm(job, tempPcm, wavFile -> executeWhisperMultipart(
+                    job,
                     endpoint,
-                    MirrlyConfig.getFreeSttCustomApiKey(),
+                    customApiKey,
                     "whisper-1",
-                    getExplicitIso2SpeechLang(),
-                    uploadFile,
-                    fileName,
-                    mime
-            );
+                    lang,
+                    wavFile,
+                    "audio.wav",
+                    "audio/wav"
+            ));
         } finally {
-            if (tempWav != null && tempWav.exists()) {
+            if (tempPcm.exists()) {
                 //noinspection ResultOfMethodCallIgnored
-                tempWav.delete();
+                tempPcm.delete();
             }
         }
     }
 
     @NonNull
     private SttAttemptResult executeWhisperMultipart(
+            @NonNull SttJob job,
             @NonNull String urlString,
             @Nullable String bearerKey,
             @NonNull String model,
@@ -931,7 +1131,11 @@ public final class MirrlySttEngine {
         String boundary = "MirrlyBoundary" + UUID.randomUUID().toString().replace("-", "");
         HttpURLConnection conn = null;
         try {
+            if (job.cancelled.get()) {
+                return SttAttemptResult.err("Cancelled", false);
+            }
             conn = (HttpURLConnection) new URL(urlString).openConnection();
+            job.activeHttpConnection = conn;
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -961,7 +1165,7 @@ public final class MirrlySttEngine {
                 return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrRateLimit), false);
             }
             if (code < 200 || code >= 300 || TextUtils.isEmpty(body)) {
-                return SttAttemptResult.err("HTTP " + code, false);
+                return SttAttemptResult.err(MirrlyTranslatorEngine.extractApiErrorMessage(code, body), false);
             }
             JSONObject obj = new JSONObject(body);
             String text = obj.optString("text", "").trim();
@@ -973,6 +1177,9 @@ public final class MirrlySttEngine {
             FileLog.e(e, false);
             return SttAttemptResult.err(e.getMessage(), false);
         } finally {
+            if (job.activeHttpConnection == conn) {
+                job.activeHttpConnection = null;
+            }
             if (conn != null) {
                 conn.disconnect();
             }
@@ -985,24 +1192,32 @@ public final class MirrlySttEngine {
         if (TextUtils.isEmpty(apiKey)) {
             return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrKeyMissing), true);
         }
-
-        File payloadFile = mediaFile;
-        File tempWav = null;
-        String mimeType = job.messageObject.isRoundVideo() ? "audio/wav" : "audio/ogg";
-        // For round videos, always extract lightweight audio-only WAV rather than uploading video pixels
-        if (job.messageObject.isRoundVideo() || mediaFile.length() > MAX_INLINE_AUDIO_BYTES) {
-            tempWav = decodeToTempWav(job, mediaFile);
-            if (tempWav == null) {
+        // For round videos or large files, decode to bounded 16 kHz mono WAV slices
+        if (job.messageObject.isRoundVideo() || mediaFile.length() > CLOUD_MAX_SINGLE_WAV_BYTES) {
+            File tempPcm = decodeToTempPcm(job, mediaFile);
+            if (tempPcm == null) {
                 return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
             }
-            payloadFile = tempWav;
-            mimeType = "audio/wav";
-        }
-        if (payloadFile.length() > MAX_INLINE_AUDIO_BYTES) {
-            if (tempWav != null) {
-                //noinspection ResultOfMethodCallIgnored
-                tempWav.delete();
+            try {
+                return executeCloudDecodedPcm(job, tempPcm, wavFile -> executeGeminiSingleFile(job, apiKey, wavFile, "audio/wav"));
+            } finally {
+                if (tempPcm.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempPcm.delete();
+                }
             }
+        }
+        return executeGeminiSingleFile(job, apiKey, mediaFile, "audio/ogg");
+    }
+
+    @NonNull
+    private SttAttemptResult executeGeminiSingleFile(
+            @NonNull SttJob job,
+            @NonNull String apiKey,
+            @NonNull File payloadFile,
+            @NonNull String mimeType
+    ) {
+        if (payloadFile.length() > MAX_INLINE_AUDIO_BYTES) {
             return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrAudioTooLarge), false);
         }
 
@@ -1028,9 +1243,13 @@ public final class MirrlySttEngine {
                     .put("contents", new JSONArray().put(content))
                     .put("generationConfig", genCfg);
 
+            if (job.cancelled.get()) {
+                return SttAttemptResult.err("Cancelled", false);
+            }
             conn = (HttpURLConnection) new URL(
                     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
             ).openConnection();
+            job.activeHttpConnection = conn;
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -1053,7 +1272,7 @@ public final class MirrlySttEngine {
                 return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrRateLimit), false);
             }
             if (code < 200 || code >= 300 || TextUtils.isEmpty(body)) {
-                return SttAttemptResult.err("HTTP " + code, false);
+                return SttAttemptResult.err(MirrlyTranslatorEngine.extractApiErrorMessage(code, body), false);
             }
             JSONObject res = new JSONObject(body);
             JSONArray candidates = res.optJSONArray("candidates");
@@ -1075,18 +1294,106 @@ public final class MirrlySttEngine {
             FileLog.e(e, false);
             return SttAttemptResult.err(e.getMessage(), false);
         } finally {
+            if (job.activeHttpConnection == conn) {
+                job.activeHttpConnection = null;
+            }
             if (conn != null) {
                 conn.disconnect();
-            }
-            if (tempWav != null && tempWav.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                tempWav.delete();
             }
         }
     }
 
+    @NonNull
+    private SttAttemptResult executeCloudDecodedPcm(
+            @NonNull SttJob job,
+            @NonNull File pcmFile,
+            @NonNull CloudWavExecutor executor
+    ) {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null) {
+            return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
+        }
+        List<MirrlyPcmChunker.PcmChunk> chunks = pcmFile.length() <= CLOUD_MAX_SINGLE_WAV_BYTES
+                ? java.util.Collections.singletonList(new MirrlyPcmChunker.PcmChunk(0L, pcmFile.length()))
+                : MirrlyPcmChunker.planChunks(
+                        pcmFile,
+                        MirrlyAudioDecoder.TARGET_SAMPLE_RATE,
+                        CLOUD_MAX_SINGLE_SESSION_MS,
+                        CLOUD_MIN_CHUNK_MS,
+                        CLOUD_MAX_CHUNK_MS,
+                        CLOUD_MIN_TAIL_MS
+                );
+        if (chunks.isEmpty()) {
+            return SttAttemptResult.noSpeech();
+        }
+
+        MirrlySttTranscriptAccumulator accumulator = new MirrlySttTranscriptAccumulator();
+        SttAttemptResult lastFailure = null;
+        boolean sawNoSpeech = false;
+        long safeMsgId = job.messageId & 0x7fffffffL;
+
+        for (int i = 0; i < chunks.size(); i++) {
+            if (job.cancelled.get()) {
+                return SttAttemptResult.err("Cancelled", false);
+            }
+            MirrlyPcmChunker.PcmChunk chunk = chunks.get(i);
+            long safeNonce = System.nanoTime() & 0x7fffffffffffffffL;
+            File chunkWav = new File(ctx.getCacheDir(), "mirrly_wav_" + safeMsgId + "_" + i + "_" + safeNonce + ".wav");
+            try {
+                if (!MirrlyAudioDecoder.wrapPcmSliceAsWav(
+                        pcmFile,
+                        chunk.offsetBytes,
+                        chunk.lengthBytes,
+                        chunkWav,
+                        MirrlyAudioDecoder.TARGET_SAMPLE_RATE
+                )) {
+                    lastFailure = SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrDecodeFailed), false);
+                    continue;
+                }
+                SttAttemptResult res = executor.transcribeWav(chunkWav);
+                if (job.cancelled.get()) {
+                    return SttAttemptResult.err("Cancelled", false);
+                }
+                if (res.success && !TextUtils.isEmpty(res.text)) {
+                    accumulator.beginNewSession();
+                    accumulator.onFinalResult(res.text);
+                    if (accumulator.commitSessionToGlobal()) {
+                        String display = accumulator.getCurrentDisplayText();
+                        if (!TextUtils.isEmpty(display) && chunks.size() > 1) {
+                            postPartialUpdate(job, display);
+                        }
+                    }
+                } else if (res.emptySpeech) {
+                    sawNoSpeech = true;
+                } else {
+                    lastFailure = res;
+                    if (res.suggestSettings && TextUtils.isEmpty(accumulator.getCurrentDisplayText())) {
+                        return res;
+                    }
+                }
+            } finally {
+                if (chunkWav.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    chunkWav.delete();
+                }
+            }
+        }
+
+        String fullText = accumulator.getFinalText();
+        if (!TextUtils.isEmpty(fullText)) {
+            return SttAttemptResult.ok(fullText);
+        }
+        if (lastFailure != null) {
+            return lastFailure;
+        }
+        if (sawNoSpeech) {
+            return SttAttemptResult.noSpeech();
+        }
+        return SttAttemptResult.err(LocaleController.getString(R.string.MirrlySttErrGeneric), false);
+    }
+
     @Nullable
-    private File decodeToTempWav(@NonNull SttJob job, @NonNull File srcFile) {
+    private File decodeToTempPcm(@NonNull SttJob job, @NonNull File srcFile) {
         Context ctx = ApplicationLoader.applicationContext;
         if (ctx == null) {
             return null;
@@ -1094,30 +1401,24 @@ public final class MirrlySttEngine {
         long safeMsgId = job.messageId & 0x7fffffffL;
         long safeNonce = System.nanoTime() & 0x7fffffffffffffffL;
         File pcm = new File(ctx.getCacheDir(), "mirrly_tmp_" + safeMsgId + "_" + safeNonce + ".pcm");
-        File wav = new File(ctx.getCacheDir(), "mirrly_tmp_" + safeMsgId + "_" + safeNonce + ".wav");
-        try {
-            if (!MirrlyAudioDecoder.decodeToMonoPcm16(srcFile, pcm, MirrlyAudioDecoder.TARGET_SAMPLE_RATE)) {
-                return null;
-            }
-            if (!MirrlyAudioDecoder.wrapPcmAsWav(pcm, wav, MirrlyAudioDecoder.TARGET_SAMPLE_RATE)) {
-                if (wav.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    wav.delete();
-                }
-                return null;
-            }
-            return wav;
-        } finally {
+        if (!MirrlyAudioDecoder.decodeToMonoPcm16(srcFile, pcm, MirrlyAudioDecoder.TARGET_SAMPLE_RATE)) {
             if (pcm.exists()) {
                 //noinspection ResultOfMethodCallIgnored
                 pcm.delete();
             }
+            return null;
         }
+        return pcm;
     }
 
     private void postPartialUpdate(@NonNull SttJob job, @NonNull String partialText) {
+        final long seq = job.partialSeq.incrementAndGet();
         AndroidUtilities.runOnUIThread(() -> {
-            if (job.cancelled.get() || job.messageObject.messageOwner == null) {
+            if (job.cancelled.get()
+                    || activeJobs.get(job.key) != job
+                    || job.partialSeq.get() != seq
+                    || job.messageObject.messageOwner == null
+                    || job.messageObject.messageOwner.voiceTranscriptionFinal) {
                 return;
             }
             if (job.messageObject.isRoundVideo()) {
@@ -1139,6 +1440,7 @@ public final class MirrlySttEngine {
 
     private void finishWithSuccess(@NonNull SttJob job, @NonNull String text) {
         activeJobs.remove(job.key);
+        job.partialSeq.incrementAndGet();
         AndroidUtilities.runOnUIThread(() -> {
             if (job.cancelled.get() || job.messageObject.messageOwner == null) {
                 return;
@@ -1170,6 +1472,7 @@ public final class MirrlySttEngine {
 
     private void finishWithFailure(@NonNull SttJob job, @NonNull String errorMessage, boolean suggestSettings) {
         activeJobs.remove(job.key);
+        job.partialSeq.incrementAndGet();
         AndroidUtilities.runOnUIThread(() -> {
             if (job.cancelled.get()) {
                 return;

@@ -1584,9 +1584,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
             delegate.onReactionClicked(emojiView, visibleReaction, longpress, true);
         }
         if (type == TYPE_MESSAGE_EFFECTS) {
-            try {
-                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-            } catch (Exception ignore) {}
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(this, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         }
     }
 

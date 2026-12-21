@@ -52493,6 +52493,27 @@ public class TLRPC {
         }
     }
 
+    public static class TL_auth_importBotAuthorization extends TLObject {
+        public static final int constructor = 0x67a3ff2c;
+
+        public int flags;
+        public int api_id;
+        public String api_hash;
+        public String bot_auth_token;
+
+        public TLObject deserializeResponse(InputSerializedData stream, int constructor, boolean exception) {
+            return auth_Authorization.TLdeserialize(stream, constructor, exception);
+        }
+
+        public void serializeToStream(OutputSerializedData stream) {
+            stream.writeInt32(constructor);
+            stream.writeInt32(flags);
+            stream.writeInt32(api_id);
+            stream.writeString(api_hash);
+            stream.writeString(bot_auth_token);
+        }
+    }
+
     public static class TL_auth_exportLoginToken extends TLObject {
         public static final int constructor = 0xb7e085fe;
 
@@ -59899,6 +59920,8 @@ public class TLRPC {
         public int mirrlyDeletedAt; //custom
         public boolean mirrlyDeletedByMe; //custom
         public String mirrlySavedAttachPath; //custom
+        public String mirrlyMediaMissingKind; //custom
+        public transient boolean mirrlyMissingNoticeApplied; //custom
         public TL_textWithEntities translatedText; //custom
         public TL_iv.RichMessage translatedRichMessage; //custom
         public TL_textWithEntities translatedVoiceTranscription; //custom
@@ -62029,6 +62052,9 @@ public class TLRPC {
         public long id; //custom
         public int pinnedNum; //custom
         public boolean isFolder; //custom
+        public transient int mirrlyRawServerReadInboxMax = -1; //custom
+        public transient int mirrlyRawServerUnreadReactionsCount = -1; //custom
+        public transient boolean mirrlyGhostFromCache; //custom
 
         private static Dialog fromConstructor(int constructor) {
             switch (constructor) {
@@ -64937,6 +64963,9 @@ public class TLRPC {
         public int pinnedOrder; // custom
         public int totalMessagesCount; // custom
         public boolean nopaid_messages_exception; // custom
+        public transient int mirrlyRawServerReadInboxMax = -1; // custom
+        public transient int mirrlyRawServerUnreadReactionsCount = -1; // custom
+        public transient boolean mirrlyGhostFromCache; // custom
 
         public static TL_forumTopic TLdeserialize(InputSerializedData stream, int constructor, boolean exception) {
             return TLdeserialize(TL_forumTopic.class, fromConstructor(constructor), stream, constructor, exception);

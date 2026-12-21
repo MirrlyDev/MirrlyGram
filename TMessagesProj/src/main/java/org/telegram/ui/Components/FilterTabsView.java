@@ -135,6 +135,10 @@ public class FilterTabsView extends FrameLayout {
         public boolean isDefault;
         public boolean isLocked;
         public boolean noanimate;
+        public int mirrlyIconResId;
+        public boolean mirrlyHideTitle;
+        public boolean mirrlyLockTitle;
+        public CharSequence mirrlyContentDescription;
 
         public Tab(int i, CharSequence title, boolean noanimate) {
             this.id = i;
@@ -143,7 +147,18 @@ public class FilterTabsView extends FrameLayout {
         }
 
         public int getWidth(boolean store) {
-            int width = titleWidth = (int) Math.ceil(HintView2.measureCorrectly(title, textPaint));
+            int textW = (mirrlyIconResId != 0 && mirrlyHideTitle)
+                    ? 0
+                    : (int) Math.ceil(HintView2.measureCorrectly(title, textPaint));
+            int iconW = 0;
+            if (mirrlyIconResId != 0) {
+                if (mirrlyHideTitle) {
+                    iconW = dp(MIRRLY_ICON_ONLY_DP);
+                } else {
+                    iconW = dp(MIRRLY_ICON_TEXT_DP) + (textW > 0 ? dp(MIRRLY_ICON_GAP_DP) : 0);
+                }
+            }
+            int width = titleWidth = iconW + textW;
             int c;
             if (store) {
                 c = delegate.getTabCounter(id);
@@ -187,6 +202,9 @@ public class FilterTabsView extends FrameLayout {
     private static final float TAB_PADDING_WIDTH = 24;
     private static final float TAB_INTERNAL_PADDING = 12.5f;
     private static final float TAB_COUNTER_HEIGHT = 17.333f;
+    private static final int MIRRLY_ICON_ONLY_DP = 20;
+    private static final int MIRRLY_ICON_TEXT_DP = 17;
+    private static final int MIRRLY_ICON_GAP_DP = 5;
 
     public class TabView extends View {
 
@@ -218,6 +236,9 @@ public class FilterTabsView extends FrameLayout {
         private int lastTabCount = -1;
         private int animateFromTabCount;
         private float adaptiveTabWcagLuma = -1f;
+        private int resolvedTabTargetColor;
+        private int smoothedTabColor;
+        private long lastAdaptiveStepMs;
         StaticLayout inCounter;
         StaticLayout outCounter;
         StaticLayout stableCounter;
@@ -246,6 +267,8 @@ public class FilterTabsView extends FrameLayout {
         private float lastWidth;
         private float rotation;
         private float progressToLocked;
+        private Drawable mirrlyIconDrawable;
+        private int mirrlyIconDrawableResId;
 
         public TabView(Context context) {
             super(context);
@@ -254,7 +277,16 @@ public class FilterTabsView extends FrameLayout {
         public void setTab(Tab tab, int position) {
             currentTab = tab;
             currentPosition = position;
-            setContentDescription(tab.title);
+            setContentDescription(!TextUtils.isEmpty(tab.mirrlyContentDescription) ? tab.mirrlyContentDescription : tab.title);
+            if (tab.mirrlyIconResId != mirrlyIconDrawableResId) {
+                mirrlyIconDrawableResId = tab.mirrlyIconResId;
+                if (mirrlyIconDrawableResId != 0) {
+                    Drawable d = ContextCompat.getDrawable(getContext(), mirrlyIconDrawableResId);
+                    mirrlyIconDrawable = d != null ? d.mutate() : null;
+                } else {
+                    mirrlyIconDrawable = null;
+                }
+            }
             requestLayout();
 
             if (currentNoanimate != (currentTab != null && currentTab.noanimate)) {
@@ -368,19 +400,39 @@ public class FilterTabsView extends FrameLayout {
                     textPaint.setColor(ColorUtils.blendARGB(color1, color2, animationValue));
                 }
             }
+            final int baseColor = textPaint.getColor();
+            final int targetColor;
             if (adaptiveTabWcagLuma >= 0f) {
-                textPaint.setColor(org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
-                        textPaint.getColor(), adaptiveTabWcagLuma, false, false));
+                final int prevTarget = resolvedTabTargetColor != 0 ? resolvedTabTargetColor : smoothedTabColor;
+                targetColor = org.telegram.utils.glass.GlassContrastHelper.resolveAdaptiveColorFromWcag(
+                        baseColor, adaptiveTabWcagLuma, prevTarget, false, false);
+                resolvedTabTargetColor = targetColor;
             } else if (adaptiveInvertFactor > 0.001f) {
-                textPaint.setColor(org.telegram.utils.glass.GlassContrastHelper.blendAdaptiveTextColor(
-                        textPaint.getColor(), adaptiveInvertFactor, false));
+                resolvedTabTargetColor = 0;
+                targetColor = org.telegram.utils.glass.GlassContrastHelper.blendAdaptiveTextColor(
+                        baseColor, adaptiveInvertFactor, false);
+            } else {
+                resolvedTabTargetColor = 0;
+                targetColor = baseColor;
             }
+            final long nowStepMs = android.os.SystemClock.uptimeMillis();
+            final long dtMs = lastAdaptiveStepMs > 0L ? (nowStepMs - lastAdaptiveStepMs) : 16L;
+            lastAdaptiveStepMs = nowStepMs;
+            final int curTextColor = smoothedTabColor != 0
+                    ? org.telegram.utils.glass.GlassContrastHelper.stepAdaptiveColor(smoothedTabColor, targetColor, dtMs)
+                    : targetColor;
+            smoothedTabColor = curTextColor;
+            textPaint.setColor(curTextColor);
+            if (curTextColor != targetColor) {
+                postInvalidateOnAnimation();
+            }
+
+            final float crossover = org.telegram.messenger.mirrly.GlassContrastConfig.getEffectiveCrossoverWcag();
             final float haloStrength = adaptiveTabWcagLuma >= 0f
-                    ? ((adaptiveTabWcagLuma > 0.08f && adaptiveTabWcagLuma < 0.35f) ? 0.58f : 0.45f)
+                    ? ((adaptiveTabWcagLuma > crossover - 0.09f && adaptiveTabWcagLuma < crossover + 0.16f) ? 0.58f : 0.45f)
                     : (adaptiveInvertFactor > 0.005f
                             ? Math.max(0.45f, adaptiveInvertFactor * 0.78f)
                             : (blurredBackgroundDrawable != null ? 0.25f : 0f));
-            final int curTextColor = textPaint.getColor();
             if (lastHaloColor != curTextColor || Math.abs(lastHaloStrength - haloStrength) > 0.02f) {
                 lastHaloColor = curTextColor;
                 lastHaloStrength = haloStrength;
@@ -388,7 +440,7 @@ public class FilterTabsView extends FrameLayout {
             }
             if (emojiColorFilter == null || lastEmojiFilterColor != curTextColor) {
                 lastEmojiFilterColor = curTextColor;
-                emojiColorFilter = new PorterDuffColorFilter(curTextColor, PorterDuff.Mode.SRC_IN);
+                emojiColorFilter = org.telegram.utils.glass.GlassContrastHelper.getCachedSrcInFilter(curTextColor);
             }
 
             float counterWidth;
@@ -425,21 +477,49 @@ public class FilterTabsView extends FrameLayout {
                 textX = textX * changeProgress + animateFromTextX * (1f - changeProgress);
             }
 
-            if (!TextUtils.equals(currentTab.title, currentText)) {
-                currentText = currentTab.title;
-                textLayout = new StaticLayout(currentText, textPaint, dp(400), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0, false);
-                textLayoutEmojis = AnimatedEmojiSpan.update(currentTab.noanimate ? AnimatedEmojiDrawable.CACHE_TYPE_NOANIMATE_FOLDER : AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, textLayoutEmojis, textLayout);
-                textHeight = textLayout.getHeight();
-                textOffsetX = (int) -textLayout.getLineLeft(0);
+            float titleDrawX = textX;
+            boolean skipTitleDraw = false;
+            if (currentTab.mirrlyIconResId != 0 && mirrlyIconDrawable != null) {
+                mirrlyIconDrawable.setColorFilter(emojiColorFilter);
+                if (currentTab.mirrlyHideTitle) {
+                    int iconSize = dp(MIRRLY_ICON_ONLY_DP);
+                    int iconLeft = Math.round(textX);
+                    int iconTop = (getMeasuredHeight() - iconSize) / 2;
+                    mirrlyIconDrawable.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
+                    mirrlyIconDrawable.draw(canvas);
+                    skipTitleDraw = true;
+                } else {
+                    int iconSize = dp(MIRRLY_ICON_TEXT_DP);
+                    int iconGap = dp(MIRRLY_ICON_GAP_DP);
+                    int iconTop = (getMeasuredHeight() - iconSize) / 2;
+                    int iconLeft;
+                    if (LocaleController.isRTL) {
+                        iconLeft = Math.round(textX + currentTab.titleWidth - iconSize);
+                    } else {
+                        iconLeft = Math.round(textX);
+                        titleDrawX = textX + iconSize + iconGap;
+                    }
+                    mirrlyIconDrawable.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
+                    mirrlyIconDrawable.draw(canvas);
+                }
             }
 
+            if (!skipTitleDraw) {
+                if (!TextUtils.equals(currentTab.title, currentText)) {
+                    currentText = currentTab.title;
+                    textLayout = new StaticLayout(currentText, textPaint, dp(400), Layout.Alignment.ALIGN_NORMAL, 1.0f, 0, false);
+                    textLayoutEmojis = AnimatedEmojiSpan.update(currentTab.noanimate ? AnimatedEmojiDrawable.CACHE_TYPE_NOANIMATE_FOLDER : AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES, this, textLayoutEmojis, textLayout);
+                    textHeight = textLayout.getHeight();
+                    textOffsetX = (int) -textLayout.getLineLeft(0);
+                }
+            }
 
             float titleOffsetX = 0;
-            if (animateTextChange) {
+            if (!skipTitleDraw && animateTextChange) {
                 titleOffsetX = titleXOffset * (animateTextChangeOut ? changeProgress : 1f - changeProgress);
                 if (titleAnimateStableLayout != null) {
                     canvas.save();
-                    canvas.translate(textX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
+                    canvas.translate(titleDrawX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
                     titleAnimateStableLayout.draw(canvas);
                     AnimatedEmojiSpan.drawAnimatedEmojis(canvas, titleAnimateStableLayout, titleAnimateStableLayoutEmojis, 0, null, computeVerticalScrollOffset() - dp(6), computeVerticalScrollOffset() + computeVerticalScrollExtent(), 0, 1.0f, emojiColorFilter);
                     canvas.restore();
@@ -448,7 +528,7 @@ public class FilterTabsView extends FrameLayout {
                     canvas.save();
                     int alpha = textPaint.getAlpha();
                     textPaint.setAlpha((int) (alpha * (animateTextChangeOut ? 1f - changeProgress : changeProgress)));
-                    canvas.translate(textX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
+                    canvas.translate(titleDrawX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
                     titleAnimateInLayout.draw(canvas);
                     AnimatedEmojiSpan.drawAnimatedEmojis(canvas, titleAnimateInLayout, titleAnimateInLayoutEmojis, 0, null, computeVerticalScrollOffset() - dp(6), computeVerticalScrollOffset() + computeVerticalScrollExtent(), 0, (animateTextChangeOut ? 1f - changeProgress : changeProgress), emojiColorFilter);
                     canvas.restore();
@@ -458,16 +538,16 @@ public class FilterTabsView extends FrameLayout {
                     canvas.save();
                     int alpha = textPaint.getAlpha();
                     textPaint.setAlpha((int) (alpha * (animateTextChangeOut ? changeProgress : 1f - changeProgress)));
-                    canvas.translate(textX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
+                    canvas.translate(titleDrawX + textOffsetX + titleOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
                     titleAnimateOutLayout.draw(canvas);
                     AnimatedEmojiSpan.drawAnimatedEmojis(canvas, titleAnimateOutLayout, titleAnimateOutLayoutEmojis, 0, null, computeVerticalScrollOffset() - dp(6), computeVerticalScrollOffset() + computeVerticalScrollExtent(), 0, (animateTextChangeOut ? changeProgress : 1f - changeProgress), emojiColorFilter);
                     canvas.restore();
                     textPaint.setAlpha(alpha);
                 }
-            } else {
+            } else if (!skipTitleDraw) {
                 if (textLayout != null) {
                     canvas.save();
-                    canvas.translate(textX + textOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
+                    canvas.translate(titleDrawX + textOffsetX, (getMeasuredHeight() - textHeight) / 2f + 1);
                     textLayout.draw(canvas);
                     AnimatedEmojiSpan.drawAnimatedEmojis(canvas, textLayout, textLayoutEmojis, 0, null, computeVerticalScrollOffset() - dp(6), computeVerticalScrollOffset() + computeVerticalScrollExtent(), 0, 1.0f, emojiColorFilter);
                     canvas.restore();
@@ -1428,6 +1508,10 @@ public class FilterTabsView extends FrameLayout {
     }
 
     public void addTab(int id, int stableId, String text, ArrayList<TLRPC.MessageEntity> entities, boolean noanimate, boolean isDefault, boolean isLocked) {
+        addTab(id, stableId, text, entities, noanimate, isDefault, isLocked, 0, false, false, null);
+    }
+
+    public void addTab(int id, int stableId, String text, ArrayList<TLRPC.MessageEntity> entities, boolean noanimate, boolean isDefault, boolean isLocked, int iconResId, boolean hideTitle, boolean lockTitle, CharSequence contentDescription) {
         int position = tabs.size();
         if (position == 0 && selectedTabId == -1) {
             selectedTabId = id;
@@ -1442,6 +1526,10 @@ public class FilterTabsView extends FrameLayout {
         Tab tab = new Tab(id, text(text, entities), noanimate);
         tab.isDefault = isDefault;
         tab.isLocked = isLocked;
+        tab.mirrlyIconResId = iconResId;
+        tab.mirrlyHideTitle = hideTitle;
+        tab.mirrlyLockTitle = lockTitle;
+        tab.mirrlyContentDescription = contentDescription;
         allTabsWidth += tab.getWidth(true) + dp(TAB_PADDING_WIDTH);
         tabs.add(tab);
     }
@@ -1730,11 +1818,58 @@ public class FilterTabsView extends FrameLayout {
             dp(16), dp(16), Path.Direction.CW);
     }
 
+    private boolean mirrlyHorizontalFadeEdges;
+    private org.telegram.ui.MirrlyUiKit.FadingEdgeHelper mirrlyFadeHelper;
+
+    public void setMirrlyHorizontalFadeEdges(boolean enabled) {
+        if (mirrlyHorizontalFadeEdges != enabled) {
+            mirrlyHorizontalFadeEdges = enabled;
+            if (enabled && mirrlyFadeHelper == null) {
+                mirrlyFadeHelper = new org.telegram.ui.MirrlyUiKit.FadingEdgeHelper();
+            }
+            invalidate();
+        }
+    }
+
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
         canvas.save();
         canvas.clipPath(clipPath);
-        super.dispatchDraw(canvas);
+        float leftFactor = 0f;
+        float rightFactor = 0f;
+        if (mirrlyHorizontalFadeEdges && mirrlyFadeHelper != null && listView != null && listView.getWidth() > 0) {
+            if (listView.canScrollHorizontally(-1)) {
+                int offset = listView.computeHorizontalScrollOffset();
+                leftFactor = offset > 0 ? Math.min(1f, offset / (float) dp(16)) : 1f;
+            }
+            if (listView.canScrollHorizontally(1)) {
+                int maxScroll = Math.max(0, listView.computeHorizontalScrollRange() - listView.computeHorizontalScrollExtent());
+                int remain = Math.max(0, maxScroll - listView.computeHorizontalScrollOffset());
+                rightFactor = remain > 0 ? Math.min(1f, remain / (float) dp(16)) : 1f;
+            }
+        }
+        if (leftFactor > 0.01f || rightFactor > 0.01f) {
+            final float pillLeft = dp(9);
+            final float pillTop = dp(9);
+            final float pillRight = getWidth() - dp(9);
+            final float pillBottom = getHeight() - dp(9);
+            int fadeSave = canvas.saveLayer(pillLeft, pillTop, pillRight, pillBottom, null);
+            super.dispatchDraw(canvas);
+            mirrlyFadeHelper.drawHorizontalEdges(
+                    canvas,
+                    pillLeft,
+                    pillTop,
+                    pillRight,
+                    pillBottom,
+                    dp(20),
+                    leftFactor,
+                    dp(26),
+                    rightFactor
+            );
+            canvas.restoreToCount(fadeSave);
+        } else {
+            super.dispatchDraw(canvas);
+        }
         if (unreadOnlyBannerProgress > 0 && unreadOnlyBanner != null) {
             final int wasAlpha = Theme.dividerPaint.getAlpha();
             Theme.dividerPaint.setAlpha((int) (wasAlpha * unreadOnlyBannerProgress));
@@ -1783,15 +1918,16 @@ public class FilterTabsView extends FrameLayout {
         if (listView == null) {
             return;
         }
-        if (resetToBase) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()) {
             lastAdaptiveSampleMs = 0L;
             adaptiveInvertFactor = 0f;
             for (int i = 0, n = listView.getChildCount(); i < n; i++) {
                 final View child = listView.getChildAt(i);
                 if (child instanceof TabView) {
                     final TabView tv = (TabView) child;
-                    if (tv.adaptiveTabWcagLuma >= 0f) {
+                    if (tv.adaptiveTabWcagLuma >= 0f || tv.resolvedTabTargetColor != 0) {
                         tv.adaptiveTabWcagLuma = -1f;
+                        tv.resolvedTabTargetColor = 0;
                         tv.invalidate();
                     }
                 }
@@ -1813,7 +1949,7 @@ public class FilterTabsView extends FrameLayout {
                     tv, sampleTarget, 0f, 0f, tv.getWidth(), tv.getHeight(),
                     null, null, viewportW, viewportH, fallbackBgLuma, resourcesProvider);
             final float nextWcag = org.telegram.utils.glass.GlassContrastHelper.computeCompositeWcagLuminance(glassBgColor, underLuma);
-            if (tv.adaptiveTabWcagLuma < 0f || Math.abs(tv.adaptiveTabWcagLuma - nextWcag) >= 0.015f) {
+            if (tv.adaptiveTabWcagLuma < 0f || Math.abs(tv.adaptiveTabWcagLuma - nextWcag) >= 0.008f) {
                 tv.adaptiveTabWcagLuma = nextWcag;
                 tv.invalidate();
             }
@@ -1836,11 +1972,14 @@ public class FilterTabsView extends FrameLayout {
             final int width = MeasureSpec.getSize(widthMeasureSpec) - listViewPaddingH * 2;
             Tab firstTab = findDefaultTab();
             if (firstTab != null) {
-                firstTab.setTitle(LocaleController.getString(R.string.FilterAllChats), null, false);
-                int tabWidth = firstTab.getWidth(false);
-                firstTab.setTitle(allTabsWidth > width ? LocaleController.getString(R.string.FilterAllChatsShort) : LocaleController.getString(R.string.FilterAllChats), null, false);
-                int trueTabsWidth = allTabsWidth - tabWidth;
-                trueTabsWidth += firstTab.getWidth(false);
+                int trueTabsWidth = allTabsWidth;
+                if (!firstTab.mirrlyLockTitle) {
+                    firstTab.setTitle(LocaleController.getString(R.string.FilterAllChats), null, false);
+                    int tabWidth = firstTab.getWidth(false);
+                    firstTab.setTitle(allTabsWidth > width ? LocaleController.getString(R.string.FilterAllChatsShort) : LocaleController.getString(R.string.FilterAllChats), null, false);
+                    trueTabsWidth = allTabsWidth - tabWidth;
+                    trueTabsWidth += firstTab.getWidth(false);
+                }
                 int prevWidth = additionalTabWidth;
                 additionalTabWidth = trueTabsWidth < width ? (width - trueTabsWidth) / tabs.size() : 0;
                 if (prevWidth != additionalTabWidth) {
@@ -1855,8 +1994,9 @@ public class FilterTabsView extends FrameLayout {
                 invalidated = false;
             } else {
                 // Tabs without an "All Chats" tab still need their positions for the swipe indicator.
-                if (additionalTabWidth != extraTabWidth) {
-                    additionalTabWidth = extraTabWidth;
+                int targetAdditional = extraTabWidth != 0 ? extraTabWidth : (allTabsWidth < width ? (width - allTabsWidth) / tabs.size() : 0);
+                if (additionalTabWidth != targetAdditional) {
+                    additionalTabWidth = targetAdditional;
                     ignoreLayout = true;
                     RecyclerView.ItemAnimator animator = listView.getItemAnimator();
                     listView.setItemAnimator(null);
@@ -2021,7 +2161,7 @@ public class FilterTabsView extends FrameLayout {
                 requestLayout();
                 allTabsWidth = 0;
                 final FilterTabsView.Tab defaultTab = findDefaultTab();
-                if (defaultTab != null) {
+                if (defaultTab != null && !defaultTab.mirrlyLockTitle) {
                     defaultTab.setTitle(LocaleController.getString(R.string.FilterAllChats), null, false);
                 }
                 for (int b = 0; b < N; b++) {
@@ -2057,7 +2197,7 @@ public class FilterTabsView extends FrameLayout {
             }
             allTabsWidth = 0;
             final FilterTabsView.Tab defaultTab = findDefaultTab();
-            if (defaultTab != null) {
+            if (defaultTab != null && !defaultTab.mirrlyLockTitle) {
                 defaultTab.setTitle(LocaleController.getString(R.string.FilterAllChats), null, false);
             }
             for (int b = 0, N = tabs.size(); b < N; b++) {

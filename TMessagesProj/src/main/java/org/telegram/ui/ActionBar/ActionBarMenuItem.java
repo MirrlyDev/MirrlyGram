@@ -486,6 +486,12 @@ public class ActionBarMenuItem extends FrameLayout {
         if (clearButton != null && clearButton.getColorFilter() != iconColorFilter) {
             clearButton.setColorFilter(iconColorFilter);
         }
+        for (int i = 0, count = getChildCount(); i < count; i++) {
+            View child = getChildAt(i);
+            if (child instanceof org.telegram.ui.DownloadProgressIcon) {
+                ((org.telegram.ui.DownloadProgressIcon) child).setOverrideIconColor(color);
+            }
+        }
     }
 
     public void setSubMenuOpenSide(int side) {

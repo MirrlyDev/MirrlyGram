@@ -1055,7 +1055,8 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
                     .maxApiLayer = configObject.getIntField("maxApiLayer"),
                     .enableHighBitrateVideo = true,
                     .preferredVideoCodecs = {webrtc::kVp9CodecName},
-                    .customParameters = tgvoip::jni::JavaStringToStdString(env, configObject.getStringField("customParameters"))
+                    .customParameters = tgvoip::jni::JavaStringToStdString(env, configObject.getStringField("customParameters")),
+                    .allowTCP = configObject.getBooleanField("allowTcp") == JNI_TRUE
             },
             .encryptionKey = EncryptionKey(
                     std::move(encryptionKeyValue),
@@ -1107,6 +1108,9 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
     };
     descriptor.version = v;
     const bool hasProxy = !env->IsSameObject(proxyClass, nullptr);
+    if (hasProxy) {
+        descriptor.config.allowTCP = true;
+    }
     descriptor.createAudioDeviceModule = tgvoip::CreateCallAudioDeviceModuleFactory(audioDeviceMode);
     // Opus DRED (InstanceV2ReferenceImpl only), unless the call's custom parameters say "audio_dred": false
     descriptor.opusDnnWeights = loadOpusDnnWeights(env, opusDnnWeightsPath);
@@ -1114,7 +1118,7 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
     for (int i = 0, size = env->GetArrayLength(endpoints); i < size; i++) {
         JavaObject endpointObject(env, env->GetObjectArrayElement(endpoints, i));
         bool isRtc = endpointObject.getBooleanField("isRtc");
-        std::string endpointIpv6 = hasProxy ? std::string() : tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6"));
+        std::string endpointIpv6 = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("ipv6"));
         if (isRtc) {
             RtcServer rtcServer;
             rtcServer.id = static_cast<uint8_t>(endpointObject.getIntField("reflectorId"));
@@ -1123,6 +1127,7 @@ JNIEXPORT jlong JNICALL Java_org_telegram_messenger_voip_NativeInstance_makeNati
             rtcServer.login = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("username"));
             rtcServer.password = tgvoip::jni::JavaStringToStdString(env, endpointObject.getStringField("password"));
             rtcServer.isTurn = endpointObject.getBooleanField("turn");
+            rtcServer.isTcp = rtcServer.isTurn && endpointObject.getBooleanField("tcp");
             pushRtcServerWithIpv6(descriptor.rtcServers, std::move(rtcServer), endpointIpv6);
         } else {
             RtcServer rtcServer;

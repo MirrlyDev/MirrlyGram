@@ -156,9 +156,21 @@ public class AIEditorAlert extends BottomSheetWithRecyclerListView implements No
     private final FrameLayout bulletinContainer;
 
     public AIEditorAlert(Context context, Theme.ResourcesProvider resourcesProvider) {
+        this(UserConfig.selectedAccount, context, resourcesProvider);
+    }
+
+    public AIEditorAlert(int account, Context context, Theme.ResourcesProvider resourcesProvider) {
         // [AI-ALWAYS] stackFromEnd: the sheet's bottom (Apply row) stays put; content changes (loading -> result, the
         // 50/60dp Always cell) grow / shrink the sheet upward, the item animator moves the top edge smoothly
-        super(context, null, true, false, false, true, ActionBarType.SLIDING, resourcesProvider);
+        super(context, null, new Params.Builder()
+                .needFocus(true)
+                .hasFixedSize(false)
+                .useNested(false)
+                .stackFromEnd(true)
+                .actionBarType(ActionBarType.SLIDING)
+                .resourcesProvider(resourcesProvider)
+                .account(account)
+                .build());
 
         tonesController = MessagesController.getInstance(currentAccount).getTonesController();
         tonesController.load();
@@ -622,6 +634,11 @@ public class AIEditorAlert extends BottomSheetWithRecyclerListView implements No
             styleHint.setVisibility(View.INVISIBLE);
             styleHint.hide();
         }
+    }
+
+    public AIEditorAlert selectInitialTab(int tab) {
+        selectTab(tab);
+        return this;
     }
 
     private void selectTab(int tab) {

@@ -1649,13 +1649,46 @@ fn drain_received_datagrams_buffered(
                 )));
             }
         };
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            static H3_RAW_RX_SEQ: std::sync::atomic::AtomicU32 =
+                std::sync::atomic::AtomicU32::new(0);
+            let raw_seq = H3_RAW_RX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let raw_len = datagram.as_ref().len();
+            if raw_seq <= 6 {
+                let head_len = raw_len.min(12);
+                tracing::debug!(
+                    raw_seq,
+                    raw_len,
+                    ready,
+                    request_stream_id,
+                    head = %format!("{:02x?}", &datagram.as_ref()[..head_len]),
+                    "H3 raw dgram_recv_buf"
+                );
+            }
+        }
         if !ready {
             continue;
         }
         let Some(packet) = decode_http_datagram_bytes(request_stream_id, datagram.into_bytes())?
         else {
+            static H3_DEC_NONE_SEQ: std::sync::atomic::AtomicU32 =
+                std::sync::atomic::AtomicU32::new(0);
+            let skip_seq = H3_DEC_NONE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if skip_seq <= 5 {
+                tracing::warn!(skip_seq, request_stream_id, "H3 decode_http_datagram_bytes returned None");
+            }
             continue;
         };
+        let dec_ver = packet.first().map(|b| b >> 4).unwrap_or(0);
+        let dec_proto = if dec_ver == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+        if dec_proto == Some(17) && tracing::enabled!(tracing::Level::DEBUG) {
+            static H3_UDP_RX_SEQ: std::sync::atomic::AtomicU32 =
+                std::sync::atomic::AtomicU32::new(0);
+            let udp_seq = H3_UDP_RX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if udp_seq <= 5 || udp_seq % 50 == 0 {
+                tracing::debug!(udp_seq, dec_ver, len = packet.len(), "H3 decoded inbound UDP packet");
+            }
+        }
         if let Err(packet) = incoming_batch.push_back(packet) {
             if !flush_incoming_batch(incoming_tx, incoming_batch)? {
                 return Err(TransportError::Http3(
@@ -1771,13 +1804,38 @@ fn queue_pending_batch(
             let Some(datagram) = encode_validated_http_datagram(encode_pool, &header, packet)?
             else {
                 progress.stop = BatchStop::EncodePoolExhausted;
+                tracing::warn!("H3 queue_pending_batch: EncodePoolExhausted");
                 break;
+            };
+            let is_udp = match packet.first().map(|b| b >> 4) {
+                Some(4) => packet.get(9).copied() == Some(17),
+                Some(6) => packet.get(6).copied() == Some(17),
+                _ => false,
             };
             let datagram_len = datagram.as_ref().len();
             header_copies += datagram_overhead;
             match connection.dgram_send_buf(datagram) {
                 Ok(()) => {
                     progress.accepted += 1;
+                    if is_udp && tracing::enabled!(tracing::Level::DEBUG) {
+                        static H3_UDP_TX_SEQ: std::sync::atomic::AtomicU32 =
+                            std::sync::atomic::AtomicU32::new(0);
+                        let udp_seq = H3_UDP_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if udp_seq <= 5 || udp_seq % 50 == 0 {
+                            let st = connection.stats();
+                            tracing::debug!(
+                                udp_seq,
+                                packet_len,
+                                datagram_len,
+                                max_pkt = maximum_packet_size,
+                                dgram_tx_q = connection.dgram_send_queue_len(),
+                                dgram_sent = st.dgram_sent,
+                                lost_bytes = st.lost_bytes,
+                                acked_bytes = st.acked_bytes,
+                                "H3 queued UDP datagram"
+                            );
+                        }
+                    }
                     datagram_entries.push_back(datagram_queue.start_entry(datagram_len));
                     let packet = outgoing
                         .batch
@@ -1788,10 +1846,12 @@ fn queue_pending_batch(
                 }
                 Err(quiche::Error::Done) => {
                     progress.stop = BatchStop::DatagramFull;
+                    tracing::warn!(packet_len, is_udp, "H3 dgram_send_buf returned Done (full)");
                     break;
                 }
                 Err(quiche::Error::BufferTooShort) => {
                     progress.rejected += 1;
+                    tracing::warn!(packet_len, maximum_packet_size, is_udp, "H3 dgram_send_buf returned BufferTooShort");
                     let packet = outgoing
                         .batch
                         .pop_front()
@@ -2283,7 +2343,25 @@ async fn send_due_wire_datagrams(
     }
     let send_result = udp_io.send_batch(&batch[..batch_len], cancel).await;
     let sent = match send_result {
-        Ok(sent) => sent,
+        Ok(sent) => {
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                static H3_WIRE_SEND_SEQ: std::sync::atomic::AtomicU32 =
+                    std::sync::atomic::AtomicU32::new(0);
+                let wseq = H3_WIRE_SEND_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if wseq <= 5 || wseq % 100 == 0 {
+                    tracing::debug!(
+                        wseq,
+                        batch_len,
+                        sent,
+                        sent_bytes,
+                        %source,
+                        %destination,
+                        "H3 wire UDP send_batch ok"
+                    );
+                }
+            }
+            sent
+        }
         Err(error) if is_message_too_long(&error) => {
             crate::transport_performance::add(&quality.performance().h3.udp_message_too_large, 1);
             // Both backends return a successful prefix before surfacing a

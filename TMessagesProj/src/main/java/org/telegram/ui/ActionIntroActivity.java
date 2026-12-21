@@ -618,7 +618,14 @@ public class ActionIntroActivity extends BaseFragment implements LocationControl
                     user = userConfig.getCurrentUser();
                 }
                 if (user != null) {
-                    subtitleTextView.setText(LocaleController.formatString("PhoneNumberKeepButton", R.string.PhoneNumberKeepButton, PhoneFormat.getInstance().format("+" + user.phone)));
+                    org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.ResolvedPhone resolved =
+                            org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.resolveSelfPhone(
+                                    currentAccount, user, false, org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.SCOPE_FALLBACK_AND_CARDS
+                            );
+                    String displayPhone = (resolved.hiddenLabel || resolved.spoilered)
+                            ? org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.resolveOwnHiddenPlaceholder(currentAccount)
+                            : resolved.plainDisplayText;
+                    subtitleTextView.setText(LocaleController.formatString("PhoneNumberKeepButton", R.string.PhoneNumberKeepButton, displayPhone));
                 }
                 subtitleTextView.setOnClickListener(v -> getParentLayout().closeLastFragment(true));
                 titleTextView.setText(LocaleController.getString(R.string.PhoneNumberChange2));

@@ -867,7 +867,14 @@ public class ThemePreviewActivity extends BaseFragment implements DownloadContro
                     NotificationCenter.getGlobalInstance().removeObserver(ThemePreviewActivity.this, NotificationCenter.wallpapersDidLoad);
                     Theme.saveThemeAccents(applyingTheme, true, false, false, true);
                     Theme.applyPreviousTheme();
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, applyingTheme, nightTheme, null, -1);
+                    if (!nightTheme && getParentLayout() != null && !getParentLayout().getFragmentStack().isEmpty()) {
+                        BaseFragment lastFragment = getParentLayout().getFragmentStack().get(Math.max(0, getParentLayout().getFragmentStack().size() - 2));
+                        Theme.turnOffAutoNight(lastFragment);
+                    }
+                    SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
+                    editor.putString(nightTheme || applyingTheme.isDark() ? "lastDarkTheme" : "lastDayTheme", applyingTheme.getKey());
+                    editor.commit();
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, applyingTheme, nightTheme, null, accent != null ? accent.id : -1);
                     finishFragment();
                 } else if (id == 5) {
                     if (getParentActivity() == null) {
@@ -2348,10 +2355,10 @@ public class ThemePreviewActivity extends BaseFragment implements DownloadContro
                     parentLayout.rebuildAllFragmentViews(false, false);
                     Theme.applyThemeFile(new File(applyingTheme.pathToFile), applyingTheme.name, applyingTheme.info, false);
                     MessagesController.getInstance(applyingTheme.account).saveTheme(applyingTheme, null, false, false);
-                    SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
-                    editor.putString("lastDayTheme", applyingTheme.getKey());
-                    editor.commit();
                 }
+                SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
+                editor.putString(nightTheme || applyingTheme.isDark() ? "lastDarkTheme" : "lastDayTheme", applyingTheme.getKey());
+                editor.commit();
                 BaseFragment lastFragment = getParentLayout().getFragmentStack().get(Math.max(0, getParentLayout().getFragmentStack().size() - 2));
                 finishFragment();
                 if (screenType == SCREEN_TYPE_PREVIEW) {

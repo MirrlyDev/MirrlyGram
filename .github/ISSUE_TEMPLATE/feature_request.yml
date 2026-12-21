@@ -1,0 +1,24 @@
+name: Feature request / Предложить функцию
+description: Suggest a new feature, setting, or improvement for MirrlyGram
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Suggest new settings, UI improvements, or protocol tools you would like to see in MirrlyGram.
+        Предложите новые настройки, улучшения интерфейса или сетевых функций для будущих версий MirrlyGram.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea / Ваше предложение
+      description: Describe the feature and how it should work.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Why would this help? / Зачем это нужно?
+      description: Optional use cases, screenshots, or examples.
+    validations:
+      required: false

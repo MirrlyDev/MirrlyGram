@@ -7,10 +7,17 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 
@@ -26,13 +33,33 @@ public final class MirrlyPowerPolicy {
     private static final String KEY_SAVED_LIQUID_LENS = "power_eco_saved_liquid_lens";
     private static final String KEY_SAVED_GLASS_BLUR = "power_eco_saved_glass_blur";
     private static final String KEY_SAVED_VIBRATIONS = "power_eco_saved_vibrations";
+    private static final String KEY_SAVED_DUAL_TRANSPORT = "power_eco_saved_dual_transport";
+    private static final String KEY_SAVED_FLOWSEAL = "power_eco_saved_flowseal";
+    private static final String KEY_SAVED_LITEMODE_FLAGS = "power_eco_saved_litemode_flags";
     private static final String KEY_APPLIED_MASK = "power_eco_applied_mask";
 
+    private static final int ECO_LITE_FLAGS_MASK =
+            LiteMode.FLAG_PARTICLES
+                    | LiteMode.FLAG_CHAT_THANOS
+                    | LiteMode.FLAG_AUTOPLAY_VIDEOS
+                    | LiteMode.FLAG_AUTOPLAY_GIFS;
+
     private static final int HYSTERESIS_PERCENT = 3;
+    private static final int BATTERY_THERMAL_NONE = 0;
+    private static final int BATTERY_THERMAL_LIGHT = 1;
+    private static final int BATTERY_THERMAL_MODERATE = 2;
+    private static final int BATTERY_THERMAL_SEVERE = 3;
 
     private static final Object LOCK = new Object();
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile boolean ecoActive = false;
     private static volatile boolean loaded = false;
+    private static volatile int lastThermalStatus = 0;
+    private static volatile boolean benchmarkThermalHold = false;
+
+    public static void setBenchmarkThermalHold(boolean hold) {
+        benchmarkThermalHold = hold;
+    }
 
     private MirrlyPowerPolicy() {
     }
@@ -51,7 +78,37 @@ public final class MirrlyPowerPolicy {
     }
 
     public static boolean isAutoEcoArmed() {
-        return MirrlyConfig.getPowerAutoEcoLevel() > 0 || MirrlyConfig.isPowerFollowSystemSaver();
+        return MirrlyConfig.getPowerAutoEcoLevel() > 0
+                || MirrlyConfig.isPowerFollowSystemSaver()
+                || MirrlyConfig.getPowerEcoThermalLevel() > MirrlyConfig.POWER_THERMAL_ECO_OFF;
+    }
+
+    /**
+     * Maps Android battery temperature (tenths of C) to PowerManager-compatible thermal tiers
+     * so devices whose vendor HAL keeps {@code getCurrentThermalStatus()} at 0 still trigger
+     * thermal protections cleanly. Charging allows a +2.0 C safety margin.
+     */
+    public static int mapBatteryTempToThermalStatus(int tempTenthsC, boolean isCharging) {
+        if (tempTenthsC <= 0) {
+            return BATTERY_THERMAL_NONE;
+        }
+        int chargeMargin = isCharging ? 20 : 0;
+        if (tempTenthsC >= 425 + chargeMargin) {
+            return BATTERY_THERMAL_SEVERE;
+        }
+        if (tempTenthsC >= 410 + chargeMargin) {
+            return BATTERY_THERMAL_MODERATE;
+        }
+        if (tempTenthsC >= 390 + chargeMargin) {
+            return BATTERY_THERMAL_LIGHT;
+        }
+        return BATTERY_THERMAL_NONE;
+    }
+
+    public static void onThermalStatusChanged(int thermalStatus) {
+        lastThermalStatus = thermalStatus;
+        MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
+        evaluate(snap.batteryLevel, snap.isCharging, snap.systemPowerSaveMode, thermalStatus);
     }
 
     public static boolean isAutoEcoActive() {
@@ -100,10 +157,12 @@ public final class MirrlyPowerPolicy {
                 ? MirrlyConfig.getPowerPushWifiIntervalMinutes()
                 : MirrlyConfig.getPowerPushMobileIntervalMinutes();
         int effectiveMinutes = userMinutes;
-        boolean ecoOverride = isAutoEcoActive() && MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL);
+        boolean ecoOverride = isAutoEcoActive()
+                && ((MirrlyConfig.getPowerEcoMask() & MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL) != 0)
+                && MirrlyConfig.isPushRespectEcoInterval();
         if (ecoOverride) {
             effectiveMinutes = Math.max(userMinutes, onWifi ? 20 : 10);
-        } else {
+        } else if (MirrlyConfig.isPushChargeBoost()) {
             MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
             if (snap.isCharging) {
                 effectiveMinutes = Math.min(userMinutes, onWifi ? 5 : 2);
@@ -118,6 +177,10 @@ public final class MirrlyPowerPolicy {
      * (~650 ms) once sockets sync, so this cap acts only as a worst-case ceiling.
      */
     public static long getEffectivePushWakeLockTimeoutMs() {
+        int customMs = MirrlyConfig.getPushWakeLockTimeoutMs();
+        if (customMs > 0) {
+            return isAutoEcoActive() ? Math.min(customMs, 2_500L) : customMs;
+        }
         if (isAutoEcoActive()) {
             return 2_500L;
         }
@@ -133,25 +196,73 @@ public final class MirrlyPowerPolicy {
 
     public static void onPushIntervalConfigChanged() {
         reschedulePushAlarmIfNeeded();
+        if (ApplicationLoader.applicationContext != null) {
+            org.telegram.messenger.NotificationsService.refreshForegroundNotification(ApplicationLoader.applicationContext);
+        }
     }
 
     public static void evaluateAsync() {
         MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
-        evaluate(snap.batteryLevel, snap.isCharging, snap.systemPowerSaveMode);
+        evaluate(snap.batteryLevel, snap.isCharging, snap.systemPowerSaveMode, Math.max(snap.thermalStatus, lastThermalStatus));
     }
 
     public static void evaluate(int batteryLevel, boolean isCharging, boolean systemPowerSave) {
+        MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
+        evaluate(batteryLevel, isCharging, systemPowerSave, Math.max(snap.thermalStatus, lastThermalStatus));
+    }
+
+    private static void runOnMainThread(@NonNull Runnable task) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else if (ApplicationLoader.applicationHandler != null) {
+            AndroidUtilities.runOnUIThread(task);
+        } else {
+            MAIN_HANDLER.post(task);
+        }
+    }
+
+    public static void evaluate(int batteryLevel, boolean isCharging, boolean systemPowerSave, int thermalStatus) {
         if (ApplicationLoader.applicationContext == null) {
             return;
         }
+        runOnMainThread(() -> evaluateInternal(batteryLevel, isCharging, systemPowerSave, thermalStatus));
+    }
+
+    private static void evaluateInternal(int batteryLevel, boolean isCharging, boolean systemPowerSave, int thermalStatus) {
+        if (ApplicationLoader.applicationContext == null || benchmarkThermalHold) {
+            return;
+        }
         MirrlyConfig.load();
+        int effectiveThermal = thermalStatus;
+        try {
+            MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
+            if (snap != null) {
+                effectiveThermal = Math.max(effectiveThermal, mapBatteryTempToThermalStatus(snap.tempTenthsC, isCharging));
+            }
+        } catch (Throwable ignore) {
+        }
+        lastThermalStatus = effectiveThermal > 0 ? effectiveThermal : 0;
         int threshold = MirrlyConfig.getPowerAutoEcoLevel();
         boolean followSystem = MirrlyConfig.isPowerFollowSystemSaver();
+        int thermalTrigger = MirrlyConfig.getPowerEcoThermalLevel();
+        boolean pauseOnCharge = MirrlyConfig.isPowerEcoPauseOnCharge();
 
         boolean changed = false;
+        Boolean pendingDualTransport = null;
+        Boolean pendingFlowseal = null;
         synchronized (LOCK) {
             ensureLoadedLocked();
-            boolean shouldBeActive = computeTargetState(threshold, followSystem, batteryLevel, isCharging, systemPowerSave, ecoActive);
+            boolean shouldBeActive = computeTargetState(
+                    threshold,
+                    followSystem,
+                    thermalTrigger,
+                    pauseOnCharge,
+                    batteryLevel,
+                    isCharging,
+                    systemPowerSave,
+                    effectiveThermal,
+                    ecoActive
+            );
             if (shouldBeActive != ecoActive) {
                 if (shouldBeActive) {
                     engageEcoLocked();
@@ -159,15 +270,16 @@ public final class MirrlyPowerPolicy {
                     disengageEcoLocked();
                 }
                 changed = true;
+                pendingDualTransport = MirrlyConfig.dualTransportEnabled;
+                pendingFlowseal = MirrlyConfig.flowsealPerDcEnabled;
             }
         }
         if (changed) {
+            applyDeferredEngineChanges(pendingDualTransport, pendingFlowseal);
             reschedulePushAlarmIfNeeded();
             MirrlyEngineController.syncPowerState();
-            AndroidUtilities.runOnUIThread(() -> {
-                org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
-            });
+            org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
         }
     }
 
@@ -178,39 +290,82 @@ public final class MirrlyPowerPolicy {
         if (ApplicationLoader.applicationContext == null) {
             return;
         }
+        runOnMainThread(MirrlyPowerPolicy::reconcileIfActiveInternal);
+    }
+
+    private static void reconcileIfActiveInternal() {
+        if (ApplicationLoader.applicationContext == null) {
+            return;
+        }
         boolean changed = false;
+        Boolean pendingDualTransport = null;
+        Boolean pendingFlowseal = null;
         synchronized (LOCK) {
             ensureLoadedLocked();
             if (!ecoActive) {
                 return;
             }
             changed = reconcileMaskLocked();
+            if (changed) {
+                pendingDualTransport = MirrlyConfig.dualTransportEnabled;
+                pendingFlowseal = MirrlyConfig.flowsealPerDcEnabled;
+            }
         }
         if (changed) {
+            applyDeferredEngineChanges(pendingDualTransport, pendingFlowseal);
             reschedulePushAlarmIfNeeded();
             MirrlyEngineController.syncPowerState();
-            AndroidUtilities.runOnUIThread(() -> {
-                org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
-            });
+            org.telegram.utils.glass.GlassEngine.notifyGlassSettingsChanged();
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerPolicyChanged);
+        }
+    }
+
+    private static void applyDeferredEngineChanges(@Nullable Boolean dualTransport, @Nullable Boolean flowseal) {
+        if (dualTransport != null) {
+            try {
+                MirrlyEngineController.applyDualTransportEnabled(dualTransport);
+            } catch (Throwable ignore) {
+            }
+        }
+        if (flowseal != null) {
+            try {
+                MirrlyEngineController.applyFlowsealPerDcEnabled(flowseal);
+            } catch (Throwable ignore) {
+            }
         }
     }
 
     private static boolean computeTargetState(
             int threshold,
             boolean followSystem,
+            int thermalTrigger,
+            boolean pauseOnCharge,
             int batteryLevel,
             boolean isCharging,
             boolean systemPowerSave,
+            int thermalStatus,
             boolean currentlyActive
     ) {
         if (threshold >= 100) {
             return true;
         }
+        if (isCharging && pauseOnCharge) {
+            return false;
+        }
         if (followSystem && systemPowerSave) {
             return true;
         }
-        if (threshold <= 0 || isCharging || batteryLevel < 0) {
+        if (thermalTrigger > MirrlyConfig.POWER_THERMAL_ECO_OFF) {
+            int requiredStatus = thermalTrigger == MirrlyConfig.POWER_THERMAL_ECO_LIGHT
+                    ? BATTERY_THERMAL_LIGHT
+                    : (thermalTrigger == MirrlyConfig.POWER_THERMAL_ECO_SEVERE
+                    ? BATTERY_THERMAL_SEVERE
+                    : BATTERY_THERMAL_MODERATE);
+            if (thermalStatus >= requiredStatus) {
+                return true;
+            }
+        }
+        if (threshold <= 0 || batteryLevel < 0) {
             return false;
         }
         if (currentlyActive) {
@@ -218,6 +373,49 @@ public final class MirrlyPowerPolicy {
             return batteryLevel < disengageLevel;
         }
         return batteryLevel <= threshold;
+    }
+
+    private static void saveLiteModeEcoStateLocked(@NonNull SharedPreferences.Editor editor) {
+        int current = LiteMode.getValue(true);
+        editor.putInt(KEY_SAVED_LITEMODE_FLAGS, current & ECO_LITE_FLAGS_MASK);
+        if ((current & ECO_LITE_FLAGS_MASK) != 0) {
+            LiteMode.setAllFlags(current & ~ECO_LITE_FLAGS_MASK);
+        }
+    }
+
+    private static void restoreLiteModeEcoStateLocked(@NonNull SharedPreferences prefs, @Nullable SharedPreferences.Editor editor) {
+        if (!prefs.contains(KEY_SAVED_LITEMODE_FLAGS)) {
+            return;
+        }
+        int savedBits = prefs.getInt(KEY_SAVED_LITEMODE_FLAGS, 0) & ECO_LITE_FLAGS_MASK;
+        int current = LiteMode.getValue(true);
+        int next = (current & ~ECO_LITE_FLAGS_MASK) | savedBits;
+        if (next != current) {
+            LiteMode.setAllFlags(next);
+        }
+        if (editor != null) {
+            editor.remove(KEY_SAVED_LITEMODE_FLAGS);
+        }
+    }
+
+    private static void setDualTransportConfigOnly(boolean enabled) {
+        MirrlyConfig.dualTransportEnabled = enabled;
+        if (ApplicationLoader.applicationContext != null) {
+            MirrlyConfig.getPowerPrefs().edit().putBoolean("dual_transport_enabled", enabled).apply();
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    private static void setFlowsealConfigOnly(boolean enabled) {
+        MirrlyConfig.flowsealPerDcEnabled = enabled;
+        if (ApplicationLoader.applicationContext != null) {
+            MirrlyConfig.getPowerPrefs().edit().putBoolean("flowseal_per_dc_enabled", enabled).apply();
+        }
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
     }
 
     private static void engageEcoLocked() {
@@ -257,6 +455,13 @@ public final class MirrlyPowerPolicy {
             }
             appliedMask |= MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS;
         }
+        if ((targetMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY) != 0) {
+            appliedMask |= MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY;
+        }
+        if ((targetMask & MirrlyConfig.POWER_ECO_FLAG_LITEMODE) != 0) {
+            saveLiteModeEcoStateLocked(editor);
+            appliedMask |= MirrlyConfig.POWER_ECO_FLAG_LITEMODE;
+        }
         if ((targetMask & MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL) != 0) {
             appliedMask |= MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL;
         }
@@ -286,6 +491,15 @@ public final class MirrlyPowerPolicy {
             boolean saved = prefs.getBoolean(KEY_SAVED_VIBRATIONS, false);
             MirrlyConfig.setDisableAllVibrations(saved);
         }
+        if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_DUAL_TRANSPORT) != 0 && prefs.contains(KEY_SAVED_DUAL_TRANSPORT)) {
+            setDualTransportConfigOnly(prefs.getBoolean(KEY_SAVED_DUAL_TRANSPORT, false));
+        }
+        if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_FLOWSEAL) != 0 && prefs.contains(KEY_SAVED_FLOWSEAL)) {
+            setFlowsealConfigOnly(prefs.getBoolean(KEY_SAVED_FLOWSEAL, false));
+        }
+        if ((appliedMask & MirrlyConfig.POWER_ECO_FLAG_LITEMODE) != 0) {
+            restoreLiteModeEcoStateLocked(prefs, null);
+        }
 
         prefs.edit()
                 .putBoolean(KEY_ECO_ACTIVE, false)
@@ -294,6 +508,9 @@ public final class MirrlyPowerPolicy {
                 .remove(KEY_SAVED_LIQUID_LENS)
                 .remove(KEY_SAVED_GLASS_BLUR)
                 .remove(KEY_SAVED_VIBRATIONS)
+                .remove(KEY_SAVED_DUAL_TRANSPORT)
+                .remove(KEY_SAVED_FLOWSEAL)
+                .remove(KEY_SAVED_LITEMODE_FLAGS)
                 .apply();
         ecoActive = false;
     }
@@ -370,6 +587,35 @@ public final class MirrlyPowerPolicy {
                 editor.remove(KEY_SAVED_VIBRATIONS);
             }
             nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS;
+        }
+
+        // Dual transport & Flowseal per-DC: never overridden by power eco
+        if (prefs.contains(KEY_SAVED_DUAL_TRANSPORT)) {
+            editor.remove(KEY_SAVED_DUAL_TRANSPORT);
+        }
+        nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_DUAL_TRANSPORT;
+
+        if (prefs.contains(KEY_SAVED_FLOWSEAL)) {
+            editor.remove(KEY_SAVED_FLOWSEAL);
+        }
+        nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_FLOWSEAL;
+
+        // Glass quality (read dynamically in GlassPowerController)
+        if ((targetMask & MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY) != 0) {
+            nextApplied |= MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY;
+        } else {
+            nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY;
+        }
+
+        // LiteMode heavy animations
+        boolean wantLite = (targetMask & MirrlyConfig.POWER_ECO_FLAG_LITEMODE) != 0;
+        boolean hadLite = (appliedMask & MirrlyConfig.POWER_ECO_FLAG_LITEMODE) != 0;
+        if (wantLite && !hadLite) {
+            saveLiteModeEcoStateLocked(editor);
+            nextApplied |= MirrlyConfig.POWER_ECO_FLAG_LITEMODE;
+        } else if (!wantLite && hadLite) {
+            restoreLiteModeEcoStateLocked(prefs, editor);
+            nextApplied &= ~MirrlyConfig.POWER_ECO_FLAG_LITEMODE;
         }
 
         // Push interval

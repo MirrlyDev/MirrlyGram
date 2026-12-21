@@ -399,6 +399,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     private FrameMetricsOverlayView frameMetricsOverlayView;
     // private RefreshRateController refreshRateController;
+    private static boolean mirrlyLaunchIntroShownThisProcess = false;
+    private boolean mirrlyOnboardingLaunchTriggered = false;
+    private int mirrlyOnboardingWaitRetries = 0;
+    @Nullable
+    private org.telegram.ui.Components.MirrlyLaunchIntroOverlay mirrlyLaunchIntroOverlay;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -570,7 +575,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             .add(NotificationCenter.requestPermissions)
             .add(NotificationCenter.billingConfirmPurchaseError)
             .add(NotificationCenter.tlSchemeParseException)
-            .add(NotificationCenter.memoryLeakFoundException);
+            .add(NotificationCenter.memoryLeakFoundException)
+            .add(NotificationCenter.mirrlyInterfaceSettingsChanged);
 
         LiteMode.addOnPowerSaverAppliedListener(onPowerSaverCallback = this::onPowerSaver);
         if (actionBarLayout.getFragmentStack().isEmpty() && (layersActionBarLayout == null || layersActionBarLayout.getFragmentStack().isEmpty())) {
@@ -660,6 +666,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         checkLayout();
         checkSystemBarColors();
         handleIntent(getIntent(), false, savedInstanceState != null, false, null, true, true);
+        org.telegram.messenger.mirrly.MirrlyConfig.load();
+        maybeShowMirrlyColdLaunchIntro(savedInstanceState, getIntent());
         try {
             String os1 = Build.DISPLAY;
             String os2 = Build.USER;
@@ -855,7 +863,8 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                 };
             }
-        } else if (Build.VERSION.SDK_INT >= 33) {
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
             if (onBackInvokedCallback == null) {
                 onBackInvokedCallback = new OnBackInvokedCallback() {
                     @Override
@@ -874,12 +883,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     }
                 };
             }
-        }
-
-        if (Build.VERSION.SDK_INT >= 33) {
             predictiveBackNavigation = new org.telegram.ui.mirrly.predictiveback.PredictiveBackNavigationHelper(
                     this,
-                    (OnBackInvokedCallback) (onBackAnimationCallback != null ? onBackAnimationCallback : onBackInvokedCallback),
+                    (OnBackInvokedCallback) onBackAnimationCallback,
+                    (OnBackInvokedCallback) onBackInvokedCallback,
                     () -> switchingAccount
             );
         }
@@ -1496,6 +1503,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         if (drawerLayoutContainer == null || isFinishing()) {
             return;
         }
+        dismissMirrlyLaunchIntroImmediate();
         if (passcodeDialog == null) {
             passcodeDialog = new PasscodeViewDialog(this);
         }
@@ -1665,6 +1673,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         String newContactName = null;
         String newContactPhone = null;
         String conferenceSlug = null;
+        boolean openBotScheduleQueue = false;
+        int botScheduleAccount = -1;
+        long botScheduleChannelId = 0L;
+        String botSchedulePostId = null;
         boolean forceNotInternalForApps = intent.getBooleanExtra(EXTRA_FORCE_NOT_INTERNAL_APPS, false);
         boolean forceRequest = intent.getBooleanExtra(EXTRA_FORCE_REQUEST, false);
 
@@ -2993,6 +3005,11 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                                 LocaleController.getString(lockedToast ? R.string.MirrlyGhostToastAllLocked : R.string.MirrlyGhostShortcutEntered)
                         ).show();
                     }, 500);
+                } else if (org.telegram.messenger.mirrly.MirrlyBotPostScheduler.ACTION_OPEN_SCHEDULE_QUEUE.equals(intent.getAction())) {
+                    openBotScheduleQueue = true;
+                    botScheduleAccount = intent.getIntExtra(org.telegram.messenger.mirrly.MirrlyBotPostScheduler.EXTRA_BOT_ACCOUNT, -1);
+                    botScheduleChannelId = intent.getLongExtra(org.telegram.messenger.mirrly.MirrlyBotPostScheduler.EXTRA_CHANNEL_ID, 0L);
+                    botSchedulePostId = intent.getStringExtra(org.telegram.messenger.mirrly.MirrlyBotPostScheduler.EXTRA_POST_ID);
                 } else if (intent.getAction().equals("new_dialog")) {
                     open_new_dialog = 1;
                 } else if (intent.getAction().startsWith("com.tmessages.openchat")) {
@@ -3411,6 +3428,16 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             } else if (openBot) {
                 processAttachedMenuBotFromShortcut(botId);
                 pushOpened = false;
+            } else if (openBotScheduleQueue) {
+                final int fBotAcc = botScheduleAccount;
+                final long fChanId = botScheduleChannelId;
+                final String fPostId = botSchedulePostId;
+                AndroidUtilities.runOnUIThread(() -> {
+                    BaseFragment last = getSafeLastFragment();
+                    if (last != null) {
+                        MirrlyBotScheduleQueueSheet.show(last, fBotAcc, fChanId, fPostId);
+                    }
+                }, 350);
             }
         }
         if (!pushOpened && !isNew) {
@@ -6356,6 +6383,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        dismissMirrlyLaunchIntroImmediate();
         // a fold / unfold in the background may already have switched isTablet() (the application gets the new
         // configuration first) while this activity's layouts are still the old ones: switch them before opening anything
         invalidateTabletMode();
@@ -6365,6 +6393,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     public void onNewIntent(Intent intent, Browser.Progress progress) {
         super.onNewIntent(intent);
+        dismissMirrlyLaunchIntroImmediate();
         invalidateTabletMode();
         checkLayout();
         handleIntent(intent, true, false, false, progress, true, false);
@@ -6972,7 +7001,9 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     protected void onPause() {
         super.onPause();
+        dismissMirrlyLaunchIntroImmediate();
         isResumed = false;
+        org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.onAppBackgrounded();
         WidgetMedia.onAppPaused(true);
         PipCoordinator.getInstance().onActivityPause(this);
         com.exteragram.messenger.plugins.PluginsController.getInstance().executeOnAppEvent(com.exteragram.messenger.plugins.PluginsConstants.APP_PAUSE);
@@ -7179,6 +7210,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     @Override
     protected void onDestroy() {
+        dismissMirrlyLaunchIntroImmediate();
         com.exteragram.messenger.messageexport.ChatScreenshotExportBridge.unregister(this);
         GramWalletStorageAuth.onActivityDestroyed(this);
         PipCoordinator.getInstance().onActivityDestroy(this);
@@ -7365,9 +7397,21 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             showTosActivity(UserConfig.selectedAccount, UserConfig.getInstance(UserConfig.selectedAccount).unacceptedTermsOfService);
         } else if (SharedConfig.pendingAppUpdate != null && SharedConfig.pendingAppUpdate.can_not_skip) {
             showUpdateActivity(UserConfig.selectedAccount, SharedConfig.pendingAppUpdate, true);
-        } else if ((passcodeDialog == null || passcodeDialog.passcodeView.getVisibility() != View.VISIBLE)
-                && UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
-            MirrlyMasqueSetupSheet.maybeShowOnLaunch(this);
+        } else if (!isPasscodeOverlayVisible()) {
+            MirrlyCrashReportSheet.maybeShowOnLaunch(this);
+            if (UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()) {
+                if (org.telegram.messenger.mirrly.MirrlyConfig.shouldShowOnboarding()) {
+                    maybeScheduleMirrlyOnboardingOnLaunch();
+                } else {
+                    MirrlyMasqueSetupSheet.maybeShowOnLaunch(this);
+                    MirrlyNetworkDefaultsSheet.maybeShowOnLaunch(this);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            org.telegram.messenger.mirrly.updater.MirrlyUpdateManager.getInstance().maybeAutoCheckOnLaunch(this);
+                        }
+                    }, 1800L);
+                }
+            }
         }
         checkAppUpdate(false, null);
 
@@ -8104,6 +8148,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 memoryLeakErrorAlertDialog = builder.show();
                 memoryLeakErrorAlertDialog.setCanceledOnTouchOutside(true);
             }
+        } else if (id == NotificationCenter.mirrlyInterfaceSettingsChanged) {
+            if (Build.VERSION.SDK_INT >= 33 && predictiveBackNavigation != null) {
+                predictiveBackNavigation.update();
+            }
         } else if (id == NotificationCenter.guardBotDecisionResult) {
             final BotGuardHelper.GuardBotDecisionResultNotification decision =
                     (BotGuardHelper.GuardBotDecisionResultNotification) args[0];
@@ -8697,6 +8745,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         }
         if (passcodeDialog != null && passcodeDialog.passcodeView.getVisibility() == View.VISIBLE) {
             if (invoked) finish();
+            return false;
+        }
+        if (mirrlyLaunchIntroOverlay != null && mirrlyLaunchIntroOverlay.isShowing()) {
+            if (invoked) mirrlyLaunchIntroOverlay.dismissAnimated();
             return false;
         }
         if (bottomSheetTabsOverlay != null && bottomSheetTabsOverlay.isOpen) {
@@ -9533,6 +9585,140 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     public int getMainFragmentsStackSize() {
         return mainFragmentsStack.size();
+    }
+
+    private void maybeShowMirrlyColdLaunchIntro(@Nullable Bundle savedInstanceState, @Nullable Intent intent) {
+        if (savedInstanceState != null
+                || mirrlyLaunchIntroShownThisProcess
+                || !org.telegram.messenger.mirrly.MirrlyConfig.isLaunchIntroEnabled()
+                || !SharedConfig.animationsEnabled()
+                || !UserConfig.getInstance(currentAccount).isClientActivated()
+                || voipLaunchedInBackground
+                || SharedConfig.appLocked
+                || (passcodeDialog != null && passcodeDialog.passcodeView.getVisibility() == View.VISIBLE)
+                || mainFragmentsStack.size() > 1
+                || !isPlainLauncherIntent(intent)) {
+            return;
+        }
+        mirrlyLaunchIntroShownThisProcess = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                getSplashScreen().setOnExitAnimationListener(splashScreenView -> {
+                    try {
+                        splashScreenView.remove();
+                    } catch (Throwable ignore) {
+                    }
+                });
+            } catch (Throwable ignore) {
+            }
+        }
+        showMirrlyLaunchIntro(false);
+    }
+
+    private static boolean isPlainLauncherIntent(@Nullable Intent intent) {
+        if (intent == null) {
+            return true;
+        }
+        String action = intent.getAction();
+        if (action != null && !Intent.ACTION_MAIN.equals(action)) {
+            return false;
+        }
+        if (intent.getData() != null) {
+            return false;
+        }
+        Bundle extras = intent.getExtras();
+        if (extras != null) {
+            if (extras.containsKey("chatId")
+                    || extras.containsKey("userId")
+                    || extras.containsKey("encId")
+                    || extras.containsKey("dialogId")
+                    || extras.containsKey("storyId")
+                    || extras.containsKey("open_settings")
+                    || extras.containsKey("shortcut_id")
+                    || extras.containsKey("bot_id")
+                    || extras.containsKey("from_notification")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public void showMirrlyLaunchIntro(boolean fromPreview) {
+        if (frameLayout == null || isFinishing()) {
+            return;
+        }
+        dismissMirrlyLaunchIntroImmediate();
+        org.telegram.messenger.mirrly.MirrlyConfig.load();
+        mirrlyLaunchIntroOverlay = new org.telegram.ui.Components.MirrlyLaunchIntroOverlay(
+                this,
+                org.telegram.messenger.mirrly.MirrlyConfig.getLaunchIntroStyle(),
+                fromPreview,
+                () -> mirrlyLaunchIntroOverlay = null
+        );
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            mirrlyLaunchIntroOverlay.setElevation(dp(40));
+        }
+        frameLayout.addView(mirrlyLaunchIntroOverlay, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+        mirrlyLaunchIntroOverlay.start();
+    }
+
+    private void dismissMirrlyLaunchIntroImmediate() {
+        if (mirrlyLaunchIntroOverlay != null) {
+            org.telegram.ui.Components.MirrlyLaunchIntroOverlay overlay = mirrlyLaunchIntroOverlay;
+            mirrlyLaunchIntroOverlay = null;
+            overlay.cancelImmediate();
+        }
+    }
+
+    boolean isMirrlyLaunchIntroShowing() {
+        return mirrlyLaunchIntroOverlay != null && mirrlyLaunchIntroOverlay.isShowing();
+    }
+
+    boolean isPasscodeOverlayVisible() {
+        return passcodeDialog != null && passcodeDialog.passcodeView.getVisibility() == View.VISIBLE;
+    }
+
+    private void maybeScheduleMirrlyOnboardingOnLaunch() {
+        if (mirrlyOnboardingLaunchTriggered
+                || !org.telegram.messenger.mirrly.MirrlyConfig.shouldShowOnboarding()
+                || !isPlainLauncherIntent(getIntent())
+                || VoIPFragment.getInstance() != null) {
+            return;
+        }
+        mirrlyOnboardingLaunchTriggered = true;
+        mirrlyOnboardingWaitRetries = 0;
+        scheduleMirrlyOnboardingTry(550L);
+    }
+
+    private void scheduleMirrlyOnboardingTry(long delayMs) {
+        AndroidUtilities.runOnUIThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                mirrlyOnboardingLaunchTriggered = false;
+                return;
+            }
+            if ((mirrlyLaunchIntroOverlay != null && mirrlyLaunchIntroOverlay.isShowing())
+                    || !UserConfig.getInstance(UserConfig.selectedAccount).isClientActivated()
+                    || mainFragmentsStack == null
+                    || mainFragmentsStack.isEmpty()) {
+                if (mirrlyOnboardingWaitRetries++ < 10) {
+                    scheduleMirrlyOnboardingTry(300L);
+                } else {
+                    mirrlyOnboardingLaunchTriggered = false;
+                }
+                return;
+            }
+            if (passcodeDialog != null && passcodeDialog.passcodeView.getVisibility() == View.VISIBLE) {
+                mirrlyOnboardingLaunchTriggered = false;
+                return;
+            }
+            if (VoIPFragment.getInstance() != null || !org.telegram.messenger.mirrly.MirrlyConfig.shouldShowOnboarding()) {
+                return;
+            }
+            if (actionBarLayout != null && actionBarLayout.getLastFragment() instanceof MirrlyOnboardingActivity) {
+                return;
+            }
+            presentFragment(new MirrlyOnboardingActivity(true));
+        }, delayMs);
     }
 
 

@@ -408,10 +408,15 @@ public class NotificationCenter {
     public static final int mirrlyPowerStatsUpdated = totalEvents++;
     public static final int mirrlyPowerPolicyChanged = totalEvents++;
     public static final int mirrlyNotificationSettingsChanged = totalEvents++;
+    public static final int mirrlyBotPostStoreDidUpdate = totalEvents++;
     public static final int mirrlyMasqueStateChanged = totalEvents++;
     public static final int mirrlyCallSettingsChanged = totalEvents++;
     public static final int mirrlyGhostModeChanged = totalEvents++;
     public static final int mirrlyBlockedUsersUpdated = totalEvents++;
+    public static final int mirrlyChatsSettingsChanged = totalEvents++;
+    public static final int mirrlyUpdateStateChanged = totalEvents++;
+    public static final int mirrlyUpdateDownloadProgress = totalEvents++;
+    public static final int mirrlyFoldersSettingsChanged = totalEvents++;
 
     public static final int pluginsUpdated = totalEvents++;
     public static final int pluginIsNotResponding = totalEvents++;

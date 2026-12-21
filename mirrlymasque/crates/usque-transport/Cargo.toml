@@ -10,7 +10,8 @@ repository.workspace = true
 [features]
 default = []
 fault-injection = []
-wireguard = ["dep:boringtun", "dep:reqwest"]
+warp-wg = ["dep:boringtun"]
+wireguard = ["warp-wg", "dep:reqwest"]
 
 [dependencies]
 boring-sys = "=4.22.0"

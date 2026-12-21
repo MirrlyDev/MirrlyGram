@@ -1185,7 +1185,7 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
                     }
 
                     boolean toDark;
-                    if (toDark = dayThemeName.equals(themeInfo.getKey())) {
+                    if (toDark = !themeInfo.isDark()) {
                         themeInfo = Theme.getTheme(nightThemeName);
                     } else {
                         themeInfo = Theme.getTheme(dayThemeName);
@@ -1195,11 +1195,9 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
                     menuItem.getIconView().getLocationInWindow(pos);
                     pos[0] += menuItem.getIconView().getMeasuredWidth() / 2;
                     pos[1] += menuItem.getIconView().getMeasuredHeight() / 2;
+                    Theme.turnOffAutoNight(ThemeActivity.this);
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, themeInfo, false, pos, -1, toDark, menuItem.getIconView());
                     updateRows(true);
-                    //AndroidUtilities.updateVisibleRows(listView);
-
-                    Theme.turnOffAutoNight(ThemeActivity.this);
                 }
             }
         });
@@ -2441,9 +2439,11 @@ public class ThemeActivity extends BaseFragment implements NotificationCenter.No
                             Theme.ThemeAccent accent = accentsAdapter.themeAccents.get(position);
 
                             if (currentTheme.currentAccentId != accent.id) {
+                                if (currentType != THEME_TYPE_NIGHT) {
+                                    Theme.turnOffAutoNight(ThemeActivity.this);
+                                }
                                 Theme.switchThemeWithReveal(currentTheme, currentType == THEME_TYPE_NIGHT, accent.id, view1);
                                 EmojiThemes.saveCustomTheme(currentTheme, accent.id);
-                                Theme.turnOffAutoNight(ThemeActivity.this);
                             } else {
                                 presentFragment(new ThemePreviewActivity(currentTheme, false, ThemePreviewActivity.SCREEN_TYPE_ACCENT_COLOR, accent.id >= 100, currentType == THEME_TYPE_NIGHT));
                             }

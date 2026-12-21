@@ -19,6 +19,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
+import android.view.ViewGroup
+import androidx.recyclerview.widget.RecyclerView
 import org.telegram.messenger.AndroidUtilities.dp
 import org.telegram.messenger.LocaleController
 import org.telegram.ui.ActionBar.Theme
@@ -33,52 +35,66 @@ import kotlin.math.min
 class CatalogPluginSkeletonCell(
     context: Context,
     private val resourcesProvider: Theme.ResourcesProvider?,
-) : FlickerLoadingView(context, resourcesProvider) {
+) : FlickerLoadingView(context, resourcesProvider), Theme.Colorable {
     private val rect = RectF()
-    private var needDivider = false
     private var variant = 0
 
     init {
+        layoutParams = RecyclerView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
         setIsSingleCell(true)
     }
 
-    fun set(variant: Int, divider: Boolean) {
+    fun set(variant: Int) {
         this.variant = variant
-        needDivider = divider
-        requestLayout()
+        invalidate()
+    }
+
+    override fun updateColors() {
+        super.updateColors()
+        invalidate()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(HEIGHT) + if (needDivider) 1 else 0)
+        setMeasuredDimension(
+            MeasureSpec.getSize(widthMeasureSpec),
+            dp(HEIGHT)
+        )
     }
 
     override fun onDraw(canvas: Canvas) {
         updateColors()
         updateGradient()
         val paint = getPaint()
-        val textEnd = measuredWidth - dp(CatalogPluginCell.PADDING)
+        val pad = CatalogPluginCell.HEADER_PADDING_H
+        val iconSize = CatalogPluginCell.ICON_SIZE
+        val textStart = pad + iconSize + 12f
+        val actionReserve = 66f
+        val maxTextEnd = measuredWidth - dp(pad + actionReserve).toFloat()
 
-        val padding = CatalogPluginCell.PADDING
-        val iconEnd = padding + CatalogPluginCell.ICON_SIZE
-        drawRect(canvas, padding, padding, dp(iconEnd).toFloat(), iconEnd, CatalogPluginCell.getIconRadius(), paint)
-        drawRect(canvas, TEXT_START, 18f, min(dp(TEXT_START + TITLE_WIDTHS[variant % TITLE_WIDTHS.size]), textEnd).toFloat(), 26f, 4f, paint)
-        drawRect(canvas, TEXT_START, 44f, min(dp(TEXT_START + 200f), textEnd).toFloat(), 52f, 4f, paint)
-        drawRect(canvas, TEXT_START, 68f, min(dp(TEXT_START + 88f), textEnd).toFloat(), 76f, 4f, paint)
+        drawRect(canvas, pad, 13f, pad + iconSize, 13f + iconSize, 11f, paint)
+        val titleWidth = TITLE_WIDTHS[variant % TITLE_WIDTHS.size]
+        drawRect(canvas, textStart, 17f, min(dp(textStart + titleWidth).toFloat(), maxTextEnd), 26f, 4.5f, paint)
+        drawRect(canvas, textStart, 36f, min(dp(textStart + 138f).toFloat(), maxTextEnd), 44f, 4f, paint)
 
-        if (needDivider) {
-            val left = if (LocaleController.isRTL) 0f else dp(TEXT_START).toFloat()
-            val right = measuredWidth - if (LocaleController.isRTL) dp(TEXT_START).toFloat() else 0f
-            canvas.drawLine(left, measuredHeight - 1f, right, measuredHeight - 1f, Theme.getThemePaint(Theme.key_paint_divider, resourcesProvider))
-        }
+        val btnRight = measuredWidth - dp(pad + 22f).toFloat()
+        val btnLeft = btnRight - dp(32f)
+        drawAbsoluteRect(canvas, btnLeft, dp(16f).toFloat(), btnRight, dp(48f).toFloat(), dp(16f).toFloat(), paint)
         invalidate()
     }
 
-    private fun drawRect(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, radius: Float, paint: android.graphics.Paint) {
-        rect.set(dp(left).toFloat(), dp(top).toFloat(), right, dp(bottom).toFloat())
+    private fun drawRect(canvas: Canvas, left: Float, top: Float, rightPx: Float, bottom: Float, radius: Float, paint: android.graphics.Paint) {
+        drawAbsoluteRect(canvas, dp(left).toFloat(), dp(top).toFloat(), rightPx, dp(bottom).toFloat(), dp(radius).toFloat(), paint)
+    }
+
+    private fun drawAbsoluteRect(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, radius: Float, paint: android.graphics.Paint) {
+        rect.set(left, top, right, bottom)
         if (LocaleController.isRTL) {
             rect.set(measuredWidth - rect.right, rect.top, measuredWidth - rect.left, rect.bottom)
         }
-        canvas.drawRoundRect(rect, dp(radius).toFloat(), dp(radius).toFloat(), paint)
+        canvas.drawRoundRect(rect, radius, radius, paint)
     }
 
     class Factory : UItem.UItemFactory<CatalogPluginSkeletonCell>() {
@@ -97,10 +113,10 @@ class CatalogPluginSkeletonCell(
             adapter: UniversalAdapter,
             listView: UniversalRecyclerView,
         ) {
-            (view as? CatalogPluginSkeletonCell)?.set(item.intValue, divider)
+            (view as? CatalogPluginSkeletonCell)?.set(item.intValue)
         }
 
-        override fun equals(a: UItem, b: UItem): Boolean = a.id == b.id
+        override fun equals(a: UItem, b: UItem): Boolean = a.id == b.id && a.viewType == b.viewType
 
         override fun contentsEquals(a: UItem, b: UItem): Boolean = a.intValue == b.intValue
 
@@ -119,8 +135,7 @@ class CatalogPluginSkeletonCell(
     }
 
     companion object {
-        private const val HEIGHT = 91f
-        private const val TEXT_START = CatalogPluginCell.TEXT_START
-        private val TITLE_WIDTHS = floatArrayOf(120f, 88f, 144f)
+        private const val HEIGHT = 64f
+        private val TITLE_WIDTHS = floatArrayOf(124f, 96f, 148f)
     }
 }

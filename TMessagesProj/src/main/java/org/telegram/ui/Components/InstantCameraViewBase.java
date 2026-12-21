@@ -34,6 +34,9 @@ public abstract class InstantCameraViewBase extends FrameLayout {
         default boolean isInScheduleMode() {
             return false;
         }
+
+        default void onZoomTutorialDimChanged(float progress) {
+        }
     }
 
     /** Receives camera visibility changes used by ChatActivity animations. */
@@ -157,6 +160,11 @@ public abstract class InstantCameraViewBase extends FrameLayout {
 
     /** Returns the camera controls container. */
     public abstract View getButtonsLayout();
+
+    /** Returns the optional round-video zoom controls container. */
+    public View getZoomButtonsLayout() {
+        return null;
+    }
 
     /** Returns the preview mute indicator. */
     public abstract View getMuteImageView();

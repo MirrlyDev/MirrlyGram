@@ -6,6 +6,8 @@ import static org.telegram.messenger.AndroidUtilities.lerp;
 import android.content.Context;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.os.SystemClock;
+import android.util.SparseIntArray;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -170,6 +172,9 @@ public class SimpleActionBarMenu extends LinearLayout {
         }
     }
 
+    private final SparseIntArray adaptiveItemColorCache = new SparseIntArray();
+    private long lastAdaptiveItemsStepMs;
+
     public void applyAdaptiveItemsContrast(
             @Nullable ViewGroup sampleTarget,
             int glassBgColor,
@@ -182,12 +187,18 @@ public class SimpleActionBarMenu extends LinearLayout {
             @Nullable Theme.ResourcesProvider rp,
             boolean liquidShaderActive
     ) {
+        final long nowMs = SystemClock.uptimeMillis();
+        final long elapsedMs = lastAdaptiveItemsStepMs > 0L ? (nowMs - lastAdaptiveItemsStepMs) : 16L;
+        lastAdaptiveItemsStepMs = nowMs;
+        boolean needsNextStep = false;
         for (int a = 0, N = getChildCount(); a < N; a++) {
             final View view = getChildAt(a);
             if (!(view instanceof ActionBarMenuItem) || view.getVisibility() != VISIBLE || view.getAlpha() <= 0.01f) {
                 continue;
             }
-            final int color = GlassContrastHelper.estimateIconAdaptiveColor(
+            final int key = System.identityHashCode(view);
+            final int prevColor = adaptiveItemColorCache.get(key, 0);
+            final int target = GlassContrastHelper.estimateIconAdaptiveColor(
                     view,
                     sampleTarget,
                     glassBgColor,
@@ -201,11 +212,19 @@ public class SimpleActionBarMenu extends LinearLayout {
                     false,
                     liquidShaderActive
             );
+            final int color = GlassContrastHelper.stepAdaptiveColor(prevColor, target, elapsedMs);
+            adaptiveItemColorCache.put(key, color);
             final ActionBarMenuItem item = (ActionBarMenuItem) view;
             item.setIconColor(color);
             if (item.textView != null) {
                 item.textView.setTextColor(color);
             }
+            if (color != target) {
+                needsNextStep = true;
+            }
+        }
+        if (needsNextStep) {
+            postInvalidateOnAnimation();
         }
     }
 

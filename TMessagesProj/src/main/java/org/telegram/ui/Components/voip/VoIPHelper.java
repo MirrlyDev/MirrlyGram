@@ -89,7 +89,7 @@ public class VoIPHelper {
 		}
 		if (!confirmed && activity != null && user != null
 				&& VoIPService.getSharedInstance() == null
-				&& org.telegram.messenger.mirrly.MirrlyConfig.isCallConfirmOutgoingEnabled()) {
+				&& org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmOutgoingCall(videoCall)) {
 			String name = ContactsController.formatName(user.first_name, user.last_name);
 			AlertDialog.Builder confirmBuilder = new AlertDialog.Builder(activity)
 					.setTitle(LocaleController.getString(videoCall ? R.string.MirrlyCallsConfirmVideoTitle : R.string.MirrlyCallsConfirmAudioTitle))
@@ -152,7 +152,29 @@ public class VoIPHelper {
 	}
 
 	public static void startCall(TLRPC.Chat chat, TLRPC.InputPeer peer, String hash, boolean createCall, Boolean checkJoiner, Activity activity, BaseFragment fragment, AccountInstance accountInstance) {
+		startCall(chat, peer, hash, createCall, checkJoiner, activity, fragment, accountInstance, false);
+	}
+
+	private static void startCall(TLRPC.Chat chat, TLRPC.InputPeer peer, String hash, boolean createCall, Boolean checkJoiner, Activity activity, BaseFragment fragment, AccountInstance accountInstance, boolean confirmed) {
 		if (activity == null) {
+			return;
+		}
+		if (!confirmed && chat != null
+				&& VoIPService.getSharedInstance() == null
+				&& org.telegram.messenger.mirrly.MirrlyConfig.isCallConfirmGroupEnabled()) {
+			String name = chat.title != null ? chat.title : "";
+			AlertDialog.Builder confirmBuilder = new AlertDialog.Builder(activity)
+					.setTitle(LocaleController.getString(R.string.MirrlyCallsConfirmGroupTitle))
+					.setMessage(LocaleController.formatString(R.string.MirrlyCallsConfirmGroupMessage, name))
+					.setNegativeButton(LocaleController.getString(R.string.Cancel), null)
+					.setPositiveButton(LocaleController.getString(R.string.Call), (dialog, which) ->
+							startCall(chat, peer, hash, createCall, checkJoiner, activity, fragment, accountInstance, true)
+					);
+			try {
+				confirmBuilder.show();
+			} catch (Exception e) {
+				FileLog.e(e);
+			}
 			return;
 		}
 		if (ConnectionsManager.getInstance(UserConfig.selectedAccount).getConnectionState() != ConnectionsManager.ConnectionStateConnected) {
@@ -317,6 +339,7 @@ public class VoIPHelper {
 		intent.putExtra("account", account);
 		intent.putExtra("video_call", Build.VERSION.SDK_INT >= 18 && videoCall);
 		intent.putExtra("can_video_call", Build.VERSION.SDK_INT >= 18 && /*canVideoCall*/ true);
+		org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForCallWithReconnectAsync(activity);
 		try {
 			activity.startService(intent);
 		} catch (Throwable e) {
@@ -433,6 +456,7 @@ public class VoIPHelper {
 		intent.putExtra("video_call", Build.VERSION.SDK_INT >= 18 && videoCall);
 		intent.putExtra("can_video_call", Build.VERSION.SDK_INT >= 18 && canVideoCall);
 		intent.putExtra("account", UserConfig.selectedAccount);
+		org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForCallWithReconnectAsync(activity);
 		try {
 			activity.startService(intent);
 		} catch (Throwable e) {

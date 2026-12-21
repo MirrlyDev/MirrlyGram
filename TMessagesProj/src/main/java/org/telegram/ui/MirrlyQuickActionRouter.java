@@ -257,7 +257,8 @@ public final class MirrlyQuickActionRouter {
             }
         }
 
-        final boolean toDark = activeTheme == null || dayThemeName.equals(activeTheme.getKey());
+        final boolean isCurrentlyDark = activeTheme != null ? activeTheme.isDark() : Theme.isCurrentThemeDark();
+        final boolean toDark = !isCurrentlyDark;
         Theme.ThemeInfo targetInfo = Theme.getTheme(toDark ? nightThemeName : dayThemeName);
         if (targetInfo == null) {
             targetInfo = Theme.getTheme(toDark ? "Dark Blue" : "Blue");
@@ -281,6 +282,9 @@ public final class MirrlyQuickActionRouter {
             pos[1] = AndroidUtilities.displaySize.y / 2;
         }
 
+        Theme.turnOffAutoNight(BulletinFactory.of(host), () ->
+                host.presentFragment(new ThemeActivity(ThemeActivity.THEME_TYPE_NIGHT))
+        );
         NotificationCenter.getGlobalInstance().postNotificationName(
                 NotificationCenter.needSetDayNightTheme,
                 targetInfo,
@@ -292,9 +296,6 @@ public final class MirrlyQuickActionRouter {
                 null,
                 null,
                 true
-        );
-        Theme.turnOffAutoNight(BulletinFactory.of(host), () ->
-                host.presentFragment(new ThemeActivity(ThemeActivity.THEME_TYPE_NIGHT))
         );
     }
 
@@ -387,15 +388,22 @@ public final class MirrlyQuickActionRouter {
         }
         final MessagesController mc = MessagesController.getInstance(account);
         final MessagesStorage ms = allowStorageFallback ? MessagesStorage.getInstance(account) : null;
+        final boolean onStorageQueue = ms != null && Thread.currentThread() == ms.getStorageQueue();
         if (DialogObject.isEncryptedDialog(dialogId)) {
             final int encId = DialogObject.getEncryptedChatId(dialogId);
-            final TLRPC.EncryptedChat encChat = mc.getEncryptedChat(encId);
+            TLRPC.EncryptedChat encChat = mc.getEncryptedChat(encId);
+            if (encChat == null && ms != null) {
+                encChat = onStorageQueue ? ms.getEncryptedChat(encId) : mc.getEncryptedChatDB(encId, false);
+                if (encChat != null && onStorageQueue) {
+                    mc.putEncryptedChat(encChat, true);
+                }
+            }
             if (encChat == null) {
                 return null;
             }
             TLRPC.User user = mc.getUser(encChat.user_id);
             if (user == null && ms != null) {
-                user = ms.getUserSync(encChat.user_id);
+                user = onStorageQueue ? ms.getUser(encChat.user_id) : ms.getUserSync(encChat.user_id);
                 if (user != null) {
                     mc.putUser(user, true);
                 }
@@ -405,7 +413,7 @@ public final class MirrlyQuickActionRouter {
         if (DialogObject.isUserDialog(dialogId)) {
             TLRPC.User user = mc.getUser(dialogId);
             if (user == null && ms != null) {
-                user = ms.getUserSync(dialogId);
+                user = onStorageQueue ? ms.getUser(dialogId) : ms.getUserSync(dialogId);
                 if (user != null) {
                     mc.putUser(user, true);
                 }
@@ -415,12 +423,49 @@ public final class MirrlyQuickActionRouter {
         final long chatId = -dialogId;
         TLRPC.Chat chat = mc.getChat(chatId);
         if (chat == null && ms != null) {
-            chat = ms.getChatSync(chatId);
+            chat = onStorageQueue ? ms.getChat(chatId) : ms.getChatSync(chatId);
             if (chat != null) {
                 mc.putChat(chat, true);
             }
         }
         return chat;
+    }
+
+    @Nullable
+    private static TLRPC.EncryptedChat loadEncryptedChatDirectIfNeeded(
+            @NonNull MessagesController mc,
+            @NonNull MessagesStorage ms,
+            long dialogId
+    ) {
+        if (!DialogObject.isEncryptedDialog(dialogId)) {
+            return null;
+        }
+        final int encId = DialogObject.getEncryptedChatId(dialogId);
+        TLRPC.EncryptedChat encChat = mc.getEncryptedChat(encId);
+        return encChat != null ? encChat : ms.getEncryptedChat(encId);
+    }
+
+    @Nullable
+    private static TLObject loadCustomPeerOnStorageQueue(
+            @NonNull MessagesController mc,
+            @NonNull MessagesStorage ms,
+            long dialogId,
+            @Nullable TLRPC.EncryptedChat encChat
+    ) {
+        if (DialogObject.isEncryptedDialog(dialogId)) {
+            if (encChat == null) {
+                return null;
+            }
+            TLRPC.User user = mc.getUser(encChat.user_id);
+            return user != null ? user : ms.getUser(encChat.user_id);
+        }
+        if (DialogObject.isUserDialog(dialogId)) {
+            TLRPC.User user = mc.getUser(dialogId);
+            return user != null ? user : ms.getUser(dialogId);
+        }
+        final long chatId = -dialogId;
+        TLRPC.Chat chat = mc.getChat(chatId);
+        return chat != null ? chat : ms.getChat(chatId);
     }
 
     @NonNull
@@ -629,7 +674,7 @@ public final class MirrlyQuickActionRouter {
             case MirrlyInterfaceConfig.QUICK_WALLET:
                 return LocaleController.getString(R.string.MirrlyQuickNameWallet);
             case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
-                return LocaleController.getString(R.string.MirrlySettingsGhostTitle);
+                return LocaleController.getString(R.string.MirrlyQuickNameGhostToggle);
             case MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT: {
                 String title = resolveCustomChatTitle(account, customDialogId, storedChatTitle);
                 return !TextUtils.isEmpty(title)
@@ -655,10 +700,45 @@ public final class MirrlyQuickActionRouter {
         if (MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT.equals(action)) {
             final TLObject chatObj = resolveCustomChatObject(account, customDialogId, false);
             tab.setCustomAvatar(chatObj, account, shortLabel, R.drawable.msg_openin);
+            tab.setBoundCustomAvatarDialogId(customDialogId);
+            if (chatObj == null && customDialogId != 0L) {
+                final long requestedDialogId = customDialogId;
+                final MessagesController mc = MessagesController.getInstance(account);
+                final MessagesStorage ms = MessagesStorage.getInstance(account);
+                ms.getStorageQueue().postRunnable(() -> {
+                    final TLRPC.EncryptedChat loadedEncChat = loadEncryptedChatDirectIfNeeded(mc, ms, requestedDialogId);
+                    final TLObject loaded = loadCustomPeerOnStorageQueue(mc, ms, requestedDialogId, loadedEncChat);
+                    if (loadedEncChat == null && loaded == null) {
+                        return;
+                    }
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (loadedEncChat != null) {
+                            mc.putEncryptedChat(loadedEncChat, true);
+                        }
+                        if (loaded instanceof TLRPC.User) {
+                            mc.putUser((TLRPC.User) loaded, true);
+                        } else if (loaded instanceof TLRPC.Chat) {
+                            mc.putChat((TLRPC.Chat) loaded, true);
+                        }
+                        if (loaded == null || tab.getBoundCustomAvatarDialogId() != requestedDialogId) {
+                            return;
+                        }
+                        final String resolvedLabel = resolveShortLabel(account, action, requestedDialogId, storedChatTitle);
+                        tab.setCustomAvatar(loaded, account, resolvedLabel, R.drawable.msg_openin);
+                        tab.setBoundCustomAvatarDialogId(requestedDialogId);
+                        tab.setContentDescription(resolveFullLabel(account, action, requestedDialogId, storedChatTitle));
+                    });
+                });
+            }
         } else if (MirrlyInterfaceConfig.QUICK_PROFILE.equals(action)) {
-            final TLRPC.User self = MessagesController.getInstance(account).getUser(UserConfig.getInstance(account).getClientUserId());
+            TLRPC.User self = MessagesController.getInstance(account).getUser(UserConfig.getInstance(account).getClientUserId());
+            if (self == null) {
+                self = UserConfig.getInstance(account).getCurrentUser();
+            }
             tab.setCustomAvatar(self, account, shortLabel, R.drawable.msg_openprofile);
+            tab.setBoundCustomAvatarDialogId(0L);
         } else {
+            tab.setBoundCustomAvatarDialogId(0L);
             tab.setCustomStaticIcon(resolveIconRes(action), shortLabel);
         }
         tab.setContentDescription(resolveFullLabel(account, action, customDialogId, storedChatTitle));

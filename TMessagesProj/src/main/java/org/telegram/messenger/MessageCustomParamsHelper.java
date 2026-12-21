@@ -36,6 +36,7 @@ public class MessageCustomParamsHelper {
             !message.mirrlyTranslatedOpen &&
             !message.mirrlyDeleted &&
             message.mirrlySavedAttachPath == null &&
+            message.mirrlyMediaMissingKind == null &&
             message.translatedPoll == null &&
             message.translatedText == null &&
             message.translatedRichMessage == null &&
@@ -61,6 +62,8 @@ public class MessageCustomParamsHelper {
         toMessage.mirrlyDeletedAt = fromMessage.mirrlyDeletedAt;
         toMessage.mirrlyDeletedByMe = fromMessage.mirrlyDeletedByMe;
         toMessage.mirrlySavedAttachPath = fromMessage.mirrlySavedAttachPath;
+        toMessage.mirrlyMediaMissingKind = fromMessage.mirrlyMediaMissingKind;
+        toMessage.mirrlyMissingNoticeApplied = fromMessage.mirrlyMissingNoticeApplied;
         toMessage.translatedPoll = fromMessage.translatedPoll;
         toMessage.translatedText = fromMessage.translatedText;
         toMessage.translatedRichMessage = fromMessage.translatedRichMessage;
@@ -144,6 +147,7 @@ public class MessageCustomParamsHelper {
             flags = setFlag(flags, FLAG_25, message.mirrlyDeleted);
             flags = setFlag(flags, FLAG_26, message.mirrlyDeleted && message.mirrlyDeletedByMe);
             flags = setFlag(flags, FLAG_27, !android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath));
+            flags = setFlag(flags, FLAG_28, !android.text.TextUtils.isEmpty(message.mirrlyMediaMissingKind));
         }
 
         @Override
@@ -207,6 +211,9 @@ public class MessageCustomParamsHelper {
             }
             if (hasFlag(flags, FLAG_27)) {
                 stream.writeString(message.mirrlySavedAttachPath);
+            }
+            if (hasFlag(flags, FLAG_28)) {
+                stream.writeString(message.mirrlyMediaMissingKind);
             }
         }
 
@@ -288,6 +295,9 @@ public class MessageCustomParamsHelper {
                     if (!android.text.TextUtils.isEmpty(message.mirrlySavedAttachPath) && android.text.TextUtils.isEmpty(message.attachPath)) {
                         message.attachPath = message.mirrlySavedAttachPath;
                     }
+                }
+                if (hasFlag(flags, FLAG_28)) {
+                    message.mirrlyMediaMissingKind = stream.readString(exception);
                 }
             } else {
                 message.voiceTranscriptionLocal = false;

@@ -39,7 +39,7 @@
 
 <h3>حمایت از توسعه</h3>
 
-Mirrlygram یک برنامه رایگان و متن‌باز است. می‌توانید از ادامه توسعه پروژه با کارت بانکی، SBP، Mir Pay یا Yandex Pay حمایت کنید:
+Mirrlygram یک برنامه رایگان و متن‌باز است. می‌توانید از ادامه توسعه پروژه با کارت بانکی، SBP، Mir Pay، Yandex Pay یا رمزارز حمایت کنید:
 
 <br/>
 
@@ -48,6 +48,23 @@ Mirrlygram یک برنامه رایگان و متن‌باز است. می‌تو
 [![Yandex Tips](https://img.shields.io/badge/Yandex_Tips-SBP_%C2%B7_Yandex_Pay-1E293B?style=for-the-badge&labelColor=0F172A&logo=lightning&logoColor=FFCC00)](https://tips.yandex.ru/guest/payment/3754149)
 &nbsp;
 [![DaLink](https://img.shields.io/badge/DaLink-Cards_%C2%B7_Wallets-1E293B?style=for-the-badge&labelColor=0F172A&logo=githubsponsors&logoColor=26A5E4)](https://dalink.to/cartneyzix)
+
+<br/>
+
+<details>
+<summary><b>رمزارز (USDT: TON · TRC20 · ERC20)</b></summary>
+
+<br/>
+
+| رمزارز | شبکه | آدرس |
+| :--- | :--- | :--- |
+| **USDT** | TON | `UQB7l819Ov3h35PGVn2O35xiDZhMSenXbTVyDFYmA22OOOiN` |
+| **USDT** | TRON (TRC20) | `TJM5rwzE3YDn6txr9mA85BkVpoaQ1gNHdX` |
+| **USDT** | Ethereum (ERC20) | `0x8b84c9364e9098EB001815ad6ccDcf0Ac336c2D6` |
+
+<sub>لطفاً فقط USDT را در شبکه انتخاب‌شده ارسال کنید.</sub>
+
+</details>
 
 ---
 

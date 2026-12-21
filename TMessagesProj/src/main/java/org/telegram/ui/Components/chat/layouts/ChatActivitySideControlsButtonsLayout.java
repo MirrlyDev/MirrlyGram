@@ -134,12 +134,17 @@ public class ChatActivitySideControlsButtonsLayout extends FrameLayout implement
     ) {
         final int baseBgColor = colorProvider != null ? colorProvider.getBackgroundColor() : 0xD8FFFFFF;
         final int baseIcon = Theme.getColor(Theme.key_glass_defaultIcon, resourcesProvider);
+        final boolean zoneActive = org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_INPUT);
         for (int i = 0; i < buttonHolders.length; i++) {
             final ButtonHolder holder = buttonHolders[i];
             if (holder == null || holder.button == null || holder.button.getVisibility() != VISIBLE || holder.button.getAlpha() <= 0.05f) {
                 continue;
             }
             final ChatActivityBlurredRoundPageDownButton btn = holder.button;
+            if (!zoneActive) {
+                btn.applyAdaptiveIconColor(baseIcon);
+                continue;
+            }
             if (btn.getWidth() <= 0 || btn.getHeight() <= 0) {
                 continue;
             }

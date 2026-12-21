@@ -32,6 +32,7 @@ import android.view.View;
 import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.view.NestedScrollingParent3;
 import androidx.core.view.NestedScrollingParentHelper;
 import androidx.core.view.ViewCompat;
@@ -56,7 +57,10 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.mirrly.MirrlyDatacenterController;
+import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager;
+import org.telegram.messenger.mirrly.MirrlyRegDateController;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_fragment;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -207,9 +211,11 @@ public class ProfileActivity2 extends BaseFragment implements
         getNotificationCenter().updateObserver(add, this, NotificationCenter.userInfoDidLoad);
         getNotificationCenter().updateObserver(add, this, NotificationCenter.chatInfoDidLoad);
         NotificationCenter.getGlobalInstance().updateObserver(add, this, NotificationCenter.mirrlyPhonePrivacyChanged);
+        NotificationCenter.getGlobalInstance().updateObserver(add, this, NotificationCenter.mirrlyInterfaceSettingsChanged);
     }
 
     private boolean phoneTempRevealed;
+    private org.telegram.ui.Components.MirrlyPhoneEyeDrawable phoneEyeDrawable;
 
     private UniversalRecyclerView listView;
     private LinearSnapHelper snapHelper;
@@ -498,6 +504,8 @@ public class ProfileActivity2 extends BaseFragment implements
     private static final int ID_BIZ_HOURS = 9;
     private static final int ID_BIZ_LOCATION = 10;
     private static final int ID_NOTE = 11;
+    private static final int ID_REGISTRATION_DATE = 12;
+    private static final int ID_PEER_ID = 13;
 
     private boolean isSection(View view) {
         if (view == null) return false;
@@ -514,6 +522,8 @@ public class ProfileActivity2 extends BaseFragment implements
         if (user != null) {
             addPhoneRow(items);
             addUsernameRow(items);
+            addPeerIdRow(items);
+            addRegistrationDateRow(items);
             if (userInfo != null) {
                 if (userInfo.birthday != null) {
                     final boolean today = BirthdayController.isToday(userInfo);
@@ -544,7 +554,8 @@ public class ProfileActivity2 extends BaseFragment implements
                 }
             }
         } else if (chat != null) {
-            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(chat)) {
+            final boolean showChatId = MirrlyInterfaceConfig.isShowProfileId() && chat.id != 0;
+            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(chat) || showChatId) {
                 if (chatInfo != null) {
                     if (!TextUtils.isEmpty(chatInfo.about)) {
 //                        channelInfoRow = rowCount++;
@@ -557,6 +568,10 @@ public class ProfileActivity2 extends BaseFragment implements
                 if (ChatObject.isPublic(chat)) {
                     addUsernameRow(items);
                 }
+                addPeerIdRow(items);
+                addRegistrationDateRow(items);
+            } else if (MirrlyInterfaceConfig.isShowRegistrationDate() && chat.date != 0) {
+                addRegistrationDateRow(items);
             }
             items.add(UItem.asSpace(dp(10)));
         }
@@ -576,12 +591,77 @@ public class ProfileActivity2 extends BaseFragment implements
         if (user.bot || !hasPhone || !hasInfo)
             return;
 
-        final MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
-        items.add(TextDetailCell.Factory.of(
-            ID_PHONE,
-            resolved.displayText,
-            resolved.isFragmentNumber ? getString(R.string.AnonymousNumber) : getString(R.string.PhoneMobile)
+        final MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        final MirrlyPhonePrivacyManager.ResolvedPhone effectiveResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        final boolean effectiveRevealed = MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed);
+        CharSequence displaySeq = baseResolved.spoilered ? baseResolved.displayText : effectiveResolved.displayText;
+        String label = effectiveResolved.isFragmentNumber ? getString(R.string.AnonymousNumber) : getString(R.string.PhoneMobile);
+        items.add(PhoneDetailFactory.of(
+                ID_PHONE,
+                displaySeq,
+                label,
+                baseResolved.canEyeToggle,
+                effectiveRevealed,
+                baseResolved.spoilered,
+                this::togglePhoneEyeFromCell
         ));
+    }
+
+    private void addPeerIdRow(ArrayList<UItem> items) {
+        if (!MirrlyInterfaceConfig.isShowProfileId()) {
+            return;
+        }
+        CharSequence[] parts = resolvePeerIdDisplay();
+        if (parts != null) {
+            items.add(TextDetailCell.Factory.of(ID_PEER_ID, parts[0], parts[1]));
+        }
+    }
+
+    @Nullable
+    private CharSequence[] resolvePeerIdDisplay() {
+        long targetId = user != null ? user.id : (chat != null ? chat.id : 0);
+        if (targetId == 0) {
+            return null;
+        }
+        int dc = MirrlyDatacenterController.resolvePeerDatacenterId(currentAccount, user, userInfo, chat, chatInfo);
+        String subtitle;
+        if (dc > 0) {
+            subtitle = MirrlyDatacenterController.formatDCDetailedLabel(dc);
+        } else if (user != null) {
+            subtitle = LocaleController.getString(user.bot ? R.string.MirrlyProfileIdBot : R.string.MirrlyProfileIdAccount);
+        } else {
+            boolean isChannel = ChatObject.isChannelAndNotMegaGroup(chat);
+            subtitle = LocaleController.getString(isChannel ? R.string.MirrlyProfileIdChannel : R.string.MirrlyProfileIdGroup);
+        }
+        return new CharSequence[]{String.valueOf(targetId), subtitle};
+    }
+
+    private void addRegistrationDateRow(ArrayList<UItem> items) {
+        if (!MirrlyInterfaceConfig.isShowRegistrationDate()) {
+            return;
+        }
+        final String label = LocaleController.getString("MirrlyRegistrationDate", R.string.MirrlyRegistrationDate);
+        if (user != null) {
+            final long targetUserId = user.id;
+            final MirrlyRegDateController controller = MirrlyRegDateController.getInstance(currentAccount);
+            MirrlyRegDateController.RegDateResult cached = controller.getCachedRegistrationDate(targetUserId);
+            if (cached != null) {
+                items.add(TextDetailCell.Factory.of(ID_REGISTRATION_DATE, controller.formatRegistrationDateShort(cached), label));
+            } else {
+                items.add(TextDetailCell.Factory.of(ID_REGISTRATION_DATE, LocaleController.getString(R.string.Loading), label));
+                controller.fetchRegistrationDate(targetUserId, result -> {
+                    if (result != null && user != null && user.id == targetUserId && listView != null && listView.adapter != null) {
+                        listView.adapter.update(true);
+                    }
+                });
+            }
+        } else if (chat != null && chat.date != 0) {
+            items.add(TextDetailCell.Factory.of(ID_REGISTRATION_DATE, LocaleController.formatDateChat(chat.date), label));
+        }
     }
     private void addUsernameRow(ArrayList<UItem> items) {
         String username = null;
@@ -697,7 +777,7 @@ public class ProfileActivity2 extends BaseFragment implements
                 } else {
                     setLoadingSpan(null);
                     String urlFinal = getMessagesController().linkPrefix + "/" + usernameRaw;
-                    if (chat == null || !chat.noforwards) {
+                    if (chat == null || !getMessagesController().isChatNoForwards(chat)) {
                         AndroidUtilities.addToClipboard(urlFinal);
                         BulletinFactory.of(ProfileActivity2.this).createCopyBulletin(getString(R.string.UsernameCopied)).show();
                     }
@@ -731,30 +811,163 @@ public class ProfileActivity2 extends BaseFragment implements
             hoursExpanded = !hoursExpanded;
             listView.adapter.update(true);
         } else if (item.id == ID_PHONE && user != null) {
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
+            MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                    currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                    currentAccount, user, vcardPhone, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
             if (resolved.isSelf) {
-                if (resolved.hiddenLabel) {
-                    presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
+                if (!MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed)
+                        && (baseResolved.hiddenLabel || baseResolved.spoilered || baseResolved.masked)) {
+                    if (baseResolved.canEyeToggle) {
+                        togglePhoneEyeFromCell(view, x, y);
+                    } else {
+                        AndroidUtilities.shakeViewSpring(view, 5f);
+                        org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPhoneEyeDisabledHint)).show();
+                    }
+                    return;
+                }
+                if (resolved.copyBlockedByPolicy) {
+                    AndroidUtilities.shakeViewSpring(view, 5f);
+                    org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.MirrlyPhoneCopyBlockedToast)).show();
                 } else if (resolved.canCopy) {
                     AndroidUtilities.vibrateCursor(view);
                     MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
                 }
             } else if (resolved.spoilered && view instanceof TextDetailCell) {
-                TextDetailCell cell = (TextDetailCell) view;
-                if (!cell.textView.isSpoilerAnimating()) {
-                    AndroidUtilities.vibrateCursor(view);
-                    phoneTempRevealed = true;
-                    cell.textView.revealAt(x - cell.textView.getLeft(), y - cell.textView.getTop());
+                if (baseResolved.canEyeToggle) {
+                    togglePhoneEyeFromCell(view, x, y);
+                } else {
+                    AndroidUtilities.shakeViewSpring(view, 5f);
+                    org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPhoneEyeDisabledHint)).show();
                 }
+            } else if (baseResolved.canEyeToggle && !resolved.canCopy) {
+                togglePhoneEyeFromCell(view, x, y);
             } else if (resolved.canCopy) {
                 AndroidUtilities.vibrateCursor(view);
                 MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
             }
+        } else if (item.id == ID_PEER_ID) {
+            long targetId = user != null ? user.id : (chat != null ? chat.id : 0);
+            if (targetId != 0) {
+                AndroidUtilities.vibrateCursor(view);
+                MirrlyUiKit.copyTextWithBulletin(
+                        this,
+                        String.valueOf(targetId),
+                        LocaleController.getString(R.string.MirrlyProfileIdCopied),
+                        null,
+                        resourceProvider
+                );
+            }
+        } else if (item.id == ID_REGISTRATION_DATE) {
+            String text = null;
+            if (user != null) {
+                MirrlyRegDateController.RegDateResult res = MirrlyRegDateController.getInstance(currentAccount).getCachedRegistrationDate(user.id);
+                if (res != null) {
+                    text = MirrlyRegDateController.getInstance(currentAccount).formatRegistrationDateFull(user.id, res);
+                } else {
+                    text = LocaleController.getString("MirrlyRegistrationDateHintDesc", R.string.MirrlyRegistrationDateHintDesc);
+                }
+            } else if (chat != null && chat.date != 0) {
+                text = LocaleController.formatString("MirrlyRegistrationDateChatCreated", R.string.MirrlyRegistrationDateChatCreated, LocaleController.formatDateChat(chat.date));
+            }
+            if (text != null) {
+                BulletinFactory.of(this).createSimpleBulletin(R.drawable.msg_calendar2, text).show();
+            }
         }
     }
 
+    private boolean onPeerIdRowLongPress(View view) {
+        long targetId = user != null ? user.id : (chat != null ? chat.id : 0);
+        if (targetId == 0 || view == null) {
+            return false;
+        }
+        final String rawId = String.valueOf(targetId);
+        final int dc = MirrlyDatacenterController.resolvePeerDatacenterId(currentAccount, user, userInfo, chat, chatInfo);
+        org.telegram.ui.Components.ItemOptions options = org.telegram.ui.Components.ItemOptions.makeOptions(this, view);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(view));
+        }
+        options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileIdCopyAction), () -> {
+            AndroidUtilities.vibrateCursor(view);
+            MirrlyUiKit.copyTextWithBulletin(this, rawId, LocaleController.getString(R.string.MirrlyProfileIdCopied), null, resourceProvider);
+        });
+        if (chat != null) {
+            final String botApiId = ChatObject.isChannel(chat) ? ("-100" + chat.id) : ("-" + chat.id);
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileBotApiIdCopyAction), () -> {
+                AndroidUtilities.vibrateCursor(view);
+                MirrlyUiKit.copyTextWithBulletin(this, botApiId, LocaleController.getString(R.string.MirrlyProfileBotApiIdCopied), null, resourceProvider);
+            });
+        }
+        if (isTopic && topicId != 0) {
+            final String topicIdText = String.valueOf(topicId);
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileTopicIdCopyAction), () -> {
+                AndroidUtilities.vibrateCursor(view);
+                MirrlyUiKit.copyTextWithBulletin(this, topicIdText, LocaleController.getString(R.string.MirrlyProfileTopicIdCopied), null, resourceProvider);
+            });
+        }
+        if (dc > 0) {
+            options.add(R.drawable.msg_stats, LocaleController.getString(R.string.MirrlyDatacenterStatusTitle), () ->
+                    presentFragment(new MirrlyDatacenterActivity(dc)));
+        }
+        options.show();
+        return true;
+    }
+
     private boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        if (item.id == ID_PHONE && user != null && !self) {
+        if (item.id == ID_PEER_ID) {
+            return onPeerIdRowLongPress(view);
+        }
+        if (item.id == ID_REGISTRATION_DATE) {
+            String toCopy = null;
+            if (user != null) {
+                MirrlyRegDateController.RegDateResult res = MirrlyRegDateController.getInstance(currentAccount).getCachedRegistrationDate(user.id);
+                if (res != null) {
+                    toCopy = MirrlyRegDateController.getInstance(currentAccount).formatRegistrationDateShort(res);
+                }
+            } else if (chat != null && chat.date != 0) {
+                toCopy = LocaleController.formatDateChat(chat.date);
+            }
+            if (!TextUtils.isEmpty(toCopy)) {
+                AndroidUtilities.addToClipboard(toCopy);
+                BulletinFactory.of(this).createCopyBulletin(LocaleController.getString("MirrlyRegistrationDateCopied", R.string.MirrlyRegistrationDateCopied)).show();
+                return true;
+            }
+            return false;
+        }
+        if (item.id == ID_PHONE && user != null) {
+            if (self) {
+                MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                        currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                );
+                MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                        currentAccount, user, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                );
+                org.telegram.ui.Components.ItemOptions o = org.telegram.ui.Components.ItemOptions.makeOptions(this, view);
+                if (listView != null) {
+                    o.setScrimViewBackground(listView.getClipBackground(view));
+                }
+                if (baseResolved.canEyeToggle) {
+                    boolean shown = MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed);
+                    o.add(shown ? R.drawable.msg_spoiler : R.drawable.msg_spoiler_off,
+                            LocaleController.getString(shown ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc),
+                            () -> togglePhoneEyeFromCell(view, x, y));
+                }
+                if (resolved.canCopy) {
+                    o.add(R.drawable.msg_copy, getString(R.string.Copy), () ->
+                            MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider));
+                }
+                o.add(R.drawable.msg_spoiler, LocaleController.getString(R.string.MirrlyPhoneActionOpenPrivacy), () ->
+                        presentFragment(new MirrlyProfileSettingsActivity()));
+                o.add(R.drawable.menu_storage_path, getString(R.string.ProfilePhoneEdit), () ->
+                        presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER)));
+                o.show();
+                return true;
+            }
             MirrlyPhonePrivacySheets.showPeerRuleSheet(
                     this,
                     resourceProvider,
@@ -924,6 +1137,9 @@ public class ProfileActivity2 extends BaseFragment implements
             if (sharedMediaLayout != null) {
                 sharedMediaLayout.setUserInfo(userInfo);
             }
+            if (listView != null && listView.adapter != null && MirrlyInterfaceConfig.isShowProfileId()) {
+                listView.adapter.update(true);
+            }
 
         } else if (id == NotificationCenter.chatInfoDidLoad) {
             final TLRPC.ChatFull chatFull = (TLRPC.ChatFull) args[0];
@@ -938,8 +1154,21 @@ public class ProfileActivity2 extends BaseFragment implements
             if (avatarsViewPager != null) {
                 avatarsViewPager.setChatInfo(chatInfo);
             }
+            if (listView != null && listView.adapter != null && MirrlyInterfaceConfig.isShowProfileId()) {
+                listView.adapter.update(true);
+            }
         } else if (id == NotificationCenter.mirrlyPhonePrivacyChanged) {
+            int reason = args != null && args.length > 1 && args[1] instanceof Integer
+                    ? (Integer) args[1]
+                    : MirrlyPhonePrivacyManager.REASON_SETTINGS_CHANGED;
+            if (reason == MirrlyPhonePrivacyManager.REASON_TEMP_REVEAL_STARTED) {
+                return;
+            }
             phoneTempRevealed = false;
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(true);
+            }
+        } else if (id == NotificationCenter.mirrlyInterfaceSettingsChanged) {
             if (listView != null && listView.adapter != null) {
                 listView.adapter.update(true);
             }
@@ -1185,5 +1414,166 @@ public class ProfileActivity2 extends BaseFragment implements
         }
     }
 
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (phoneTempRevealed && (!self || MirrlyPhonePrivacyManager.isAutoRehideOnLeave(currentAccount))) {
+            phoneTempRevealed = false;
+            if (listView != null && listView.adapter != null) {
+                listView.adapter.update(false);
+            }
+        }
+    }
 
+    private void togglePhoneEyeFromCell(View view) {
+        togglePhoneEyeFromCell(view, view != null ? view.getWidth() * 0.8f : 0f, view != null ? view.getHeight() * 0.5f : 0f);
+    }
+
+    private void togglePhoneEyeFromCell(View view, float x, float y) {
+        if (user == null) {
+            return;
+        }
+        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        if (!baseResolved.canEyeToggle) {
+            return;
+        }
+        boolean nextRevealed = !MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed);
+        phoneTempRevealed = nextRevealed;
+        if (nextRevealed) {
+            MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+        } else {
+            MirrlyPhonePrivacyManager.revokeTempReveal(currentAccount);
+        }
+        if (view != null) {
+            AndroidUtilities.vibrateCursor(view);
+        }
+        if (baseResolved.spoilered && view instanceof TextDetailCell && !((TextDetailCell) view).textView.isSpoilerAnimating()) {
+            TextDetailCell cell = (TextDetailCell) view;
+            float rx = x - cell.textView.getLeft();
+            float ry = y - cell.textView.getTop();
+            if (nextRevealed) {
+                cell.textView.revealAt(rx, ry);
+            } else {
+                cell.textView.hideWithRipple(rx, ry);
+            }
+            if (cell.getTag() instanceof org.telegram.ui.Components.MirrlyPhoneEyeDrawable) {
+                org.telegram.ui.Components.MirrlyPhoneEyeDrawable eye = (org.telegram.ui.Components.MirrlyPhoneEyeDrawable) cell.getTag();
+                eye.setSlashed(nextRevealed, true);
+                cell.setImage(eye, LocaleController.getString(nextRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc));
+            }
+            return;
+        }
+        if (listView != null && listView.adapter != null) {
+            listView.adapter.update(true);
+        }
+    }
+
+    private static final class PhoneDetailPayload {
+        final CharSequence text;
+        final CharSequence value;
+        final boolean showEye;
+        final boolean revealed;
+        final boolean spoilered;
+        final Utilities.Callback<View> onToggleEye;
+
+        PhoneDetailPayload(
+                CharSequence text,
+                CharSequence value,
+                boolean showEye,
+                boolean revealed,
+                boolean spoilered,
+                Utilities.Callback<View> onToggleEye
+        ) {
+            this.text = text;
+            this.value = value;
+            this.showEye = showEye;
+            this.revealed = revealed;
+            this.spoilered = spoilered;
+            this.onToggleEye = onToggleEye;
+        }
+    }
+
+    public static final class PhoneDetailFactory extends UItem.UItemFactory<TextDetailCell> {
+        static {
+            setup(new PhoneDetailFactory());
+        }
+
+        @Override
+        public TextDetailCell createView(Context context, RecyclerListView listView, int currentAccount, int classGuid, Theme.ResourcesProvider resourcesProvider) {
+            return new TextDetailCell(context, 18, resourcesProvider, false, false);
+        }
+
+        @Override
+        public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
+            TextDetailCell cell = (TextDetailCell) view;
+            cell.setId(item.id);
+            if (!(item.object instanceof PhoneDetailPayload)) {
+                return;
+            }
+            PhoneDetailPayload payload = (PhoneDetailPayload) item.object;
+            cell.textView.allowClickSpoilers = false;
+            cell.setTextAndValue(payload.text, payload.value, divider);
+            if (payload.spoilered) {
+                cell.textView.setSpoilersRevealedImmediate(payload.revealed);
+            }
+            if (payload.showEye) {
+                org.telegram.ui.Components.MirrlyPhoneEyeDrawable eye;
+                boolean animateEye;
+                if (cell.getTag() instanceof org.telegram.ui.Components.MirrlyPhoneEyeDrawable) {
+                    eye = (org.telegram.ui.Components.MirrlyPhoneEyeDrawable) cell.getTag();
+                    animateEye = true;
+                } else {
+                    eye = new org.telegram.ui.Components.MirrlyPhoneEyeDrawable(18);
+                    cell.setTag(eye);
+                    animateEye = false;
+                }
+                eye.setColor(cell.valueTextView.getCurrentTextColor());
+                eye.setSlashed(payload.revealed, animateEye);
+                cell.setImage(eye, LocaleController.getString(payload.revealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc));
+                cell.setImageClickListener(v -> {
+                    if (payload.onToggleEye != null) {
+                        payload.onToggleEye.run(cell);
+                    }
+                });
+            } else {
+                cell.setImage(null);
+                cell.setImageClickListener(null);
+            }
+        }
+
+        @Override
+        public boolean equals(UItem a, UItem b) {
+            return a != null && b != null && a.id == b.id && a.viewType == b.viewType;
+        }
+
+        @Override
+        public boolean contentsEquals(UItem a, UItem b) {
+            if (a == null || b == null || a.id != b.id) return false;
+            if (!(a.object instanceof PhoneDetailPayload) || !(b.object instanceof PhoneDetailPayload)) return false;
+            PhoneDetailPayload pa = (PhoneDetailPayload) a.object;
+            PhoneDetailPayload pb = (PhoneDetailPayload) b.object;
+            return pa.showEye == pb.showEye
+                    && pa.revealed == pb.revealed
+                    && pa.spoilered == pb.spoilered
+                    && TextUtils.equals(pa.text, pb.text)
+                    && TextUtils.equals(pa.value, pb.value);
+        }
+
+        public static UItem of(
+                int id,
+                CharSequence text,
+                CharSequence value,
+                boolean showEye,
+                boolean revealed,
+                boolean spoilered,
+                Utilities.Callback<View> onToggleEye
+        ) {
+            UItem item = UItem.ofFactory(PhoneDetailFactory.class);
+            item.id = id;
+            item.object = new PhoneDetailPayload(text, value, showEye, revealed, spoilered, onToggleEye);
+            return item;
+        }
+    }
 }

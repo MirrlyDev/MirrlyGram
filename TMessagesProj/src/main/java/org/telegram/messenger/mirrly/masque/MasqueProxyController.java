@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import androidx.annotation.Keep;
@@ -15,6 +16,7 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 
 import java.util.Locale;
@@ -25,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Coordinates the isolated MASQUE Connect-IP SOCKS5/HTTP proxy engine lifecycle,
@@ -33,10 +36,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class MasqueProxyController {
 
-    private static final long IDLE_SHUTDOWN_GRACE_MS = 25_000L;
     private static final long CALL_ACQUIRE_BG_TIMEOUT_MS = 10_000L;
     private static final long CALL_ACQUIRE_UI_TIMEOUT_MS = 1_600L;
+    private static final long CALL_PREPARE_WINDOW_MS = 25_000L;
+    private static final long NATIVE_READY_WAIT_MS = 21_000L;
     private static final long STATUS_POLL_INTERVAL_MS = 650L;
+    private static final long TRIGGER_RECONNECT_COALESCE_WINDOW_MS = 4_000L;
+    private static final long NETWORK_HANDOVER_DEBOUNCE_MS = 650L;
 
     public interface StateListener {
         void onMasqueStateChanged();
@@ -54,6 +60,11 @@ public final class MasqueProxyController {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArraySet<StateListener> listeners = new CopyOnWriteArraySet<>();
     private final AtomicInteger activeCallLeases = new AtomicInteger(0);
+    private final AtomicInteger pendingDestructiveTransitions = new AtomicInteger(0);
+    private final AtomicInteger autoRecoveryFailures = new AtomicInteger(0);
+    private final AtomicLong idleScheduleSeq = new AtomicLong(0L);
+    private final AtomicLong recoveryScheduleSeq = new AtomicLong(0L);
+    private final AtomicLong networkReconnectSeq = new AtomicLong(0L);
     private final AtomicBoolean statusPolling = new AtomicBoolean(false);
 
     private volatile @Nullable Context appContext;
@@ -70,13 +81,22 @@ public final class MasqueProxyController {
     private volatile @NonNull String regStage = "";
     private volatile @NonNull String regError = "";
     private volatile @Nullable CountDownLatch activeRegLatch;
+    private volatile boolean lastObservedSystemVpn;
+    private volatile boolean appInForeground = !ApplicationLoader.mainInterfacePaused;
+    private volatile long callPrepareDeadlineMs;
+    private volatile long lastHealthyReadyElapsedMs;
+    private volatile boolean pendingNetworkHandoverReconnect;
+    private volatile @Nullable Runnable pendingIdleStopRunnable;
+    private volatile @Nullable Runnable pendingPrepareExpiryRunnable;
+    private volatile @Nullable Runnable pendingAutoRecoveryRunnable;
+    private volatile @Nullable Runnable pendingNetworkReconnectRunnable;
     private static final AtomicBoolean identityWarmupQueued = new AtomicBoolean(false);
 
-    private final Runnable delayedIdleStopRunnable = () -> {
-        if (!shouldStayAlive()) {
-            executor.execute(() -> stopLocked("idle_grace_expired"));
+    private void onPrepareWindowElapsed() {
+        if (!isCallPrepareActive() && !shouldStayAlive()) {
+            scheduleIdleShutdownIfUnused();
         }
-    };
+    }
 
     private final Runnable statusPollRunnable = new Runnable() {
         @Override
@@ -110,6 +130,28 @@ public final class MasqueProxyController {
                     lastObservedError = st.errorCode;
                     changed = true;
                 }
+                if (changed) {
+                    String logMsg = "status phase=" + st.phase
+                            + " transport=" + st.transport
+                            + " family=" + st.endpointFamily
+                            + " v4=" + st.ipv4Available
+                            + " v6=" + st.ipv6Available
+                            + " socks=" + st.socksPort
+                            + " tx=" + st.txBytes
+                            + " rx=" + st.rxBytes
+                            + " reconnects=" + st.reconnectCount
+                            + " err=" + st.errorCode;
+                    android.util.Log.i("MasqueProxy", logMsg);
+                    if (org.telegram.messenger.BuildVars.LOGS_ENABLED) {
+                        FileLog.d("MasqueProxy: " + logMsg);
+                    }
+                }
+                if (st.isReady()) {
+                    lastHealthyReadyElapsedMs = SystemClock.elapsedRealtime();
+                    pendingNetworkHandoverReconnect = false;
+                    autoRecoveryFailures.set(0);
+                    cancelAutoRecovery();
+                }
                 if (!st.hasLiveSession() && !st.isConnectingOrReconnecting()) {
                     if (socksPort != 0 || httpPort != 0) {
                         socksPort = 0;
@@ -117,6 +159,16 @@ public final class MasqueProxyController {
                         changed = true;
                     }
                     statusPolling.set(false);
+                    Context ctx = resolveContext(null);
+                    if (ctx != null && MasqueLifecyclePolicy.shouldAutoRecoverAfterUnexpectedStop(
+                            shouldStayAlive(),
+                            MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx),
+                            pendingDestructiveTransitions.get(),
+                            st.phase,
+                            st.socksPort
+                    )) {
+                        scheduleAutoRecovery(ctx, "session_ended_" + st.phase, null);
+                    }
                 }
                 if (changed) {
                     notifyStateChanged();
@@ -139,10 +191,16 @@ public final class MasqueProxyController {
                 return;
             }
             // Warm up Keystore decrypt cache off UI thread.
-            MasqueIdentityStore.hasIdentity(ctx);
-            if (MirrlyConfig.isMasqueKeepWarm()
-                    && (MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled())
-                    && MasqueIdentityStore.hasIdentity(ctx)) {
+            boolean hasId = MasqueIdentityStore.hasIdentity(ctx);
+            INSTANCE.lastObservedSystemVpn = MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx);
+            boolean anyBypassEnabled = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
+            if (!INSTANCE.lastObservedSystemVpn && anyBypassEnabled) {
+                INSTANCE.ensureNetworkMonitorStartedLocked(ctx);
+            }
+            if (!INSTANCE.lastObservedSystemVpn
+                    && anyBypassEnabled
+                    && MirrlyConfig.isMasqueAlwaysActive()
+                    && hasId) {
                 INSTANCE.ensureStartedLocked(ctx);
             }
         });
@@ -153,17 +211,107 @@ public final class MasqueProxyController {
     }
 
     public static void prewarmForCallAsync(@Nullable Context context) {
-        INSTANCE.ensureContext(context);
-        if (!MirrlyConfig.isVoipProxyEnabled()) {
+        if (!MirrlyConfig.isMasquePrewarmOnCall()) {
+            return;
+        }
+        prepareForCallWithReconnectAsync(context);
+    }
+
+    public static void onAppForegroundChanged(boolean foreground) {
+        INSTANCE.appInForeground = foreground;
+        if (!foreground) {
+            INSTANCE.scheduleIdleShutdownIfUnused();
             return;
         }
         INSTANCE.cancelIdleShutdown();
+        INSTANCE.autoRecoveryFailures.set(0);
+        if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
+            return;
+        }
         INSTANCE.executor.execute(() -> {
-            Context ctx = INSTANCE.resolveContext(context);
-            if (ctx != null) {
-                INSTANCE.ensureIdentityAndStartedLocked(ctx, true);
+            Context ctx = INSTANCE.resolveContext(null);
+            if (ctx == null || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                return;
+            }
+            INSTANCE.ensureNetworkMonitorStartedLocked(ctx);
+            if (INSTANCE.shouldStayAlive() && MasqueIdentityStore.hasIdentity(ctx)) {
+                INSTANCE.ensureStartedLocked(ctx);
             }
         });
+    }
+
+    public static void prepareForActiveCallAsync(@Nullable Context context) {
+        prepareForCallWithReconnectAsync(context);
+    }
+
+    public static void prepareForCallWithReconnectAsync(@Nullable Context context) {
+        INSTANCE.ensureContext(context);
+        if (!MirrlyConfig.isVoipProxyEffective() || !MasqueNativeEngine.isLibraryLoaded()) {
+            return;
+        }
+        INSTANCE.markCallPreparing(CALL_PREPARE_WINDOW_MS);
+        INSTANCE.executor.execute(() -> {
+            Context ctx = INSTANCE.resolveContext(context);
+            if (ctx != null && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                INSTANCE.ensureFreshSessionLocked(
+                        ctx,
+                        true,
+                        MirrlyConfig.isMasquePrewarmOnCall(),
+                        false,
+                        "call_trigger"
+                );
+            }
+        });
+    }
+
+    public static void onVideoCallActivatedAsync(@Nullable Context context) {
+        INSTANCE.ensureContext(context);
+        if (!MirrlyConfig.isVoipProxyEffective() || !MasqueNativeEngine.isLibraryLoaded()) {
+            return;
+        }
+        INSTANCE.markCallPreparing(CALL_PREPARE_WINDOW_MS);
+        INSTANCE.executor.execute(() -> {
+            Context ctx = INSTANCE.resolveContext(context);
+            if (ctx != null && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                boolean preservePort = INSTANCE.activeCallLeases.get() > 0;
+                INSTANCE.ensureFreshSessionLocked(
+                        ctx,
+                        true,
+                        MirrlyConfig.isMasquePrewarmOnCall(),
+                        preservePort,
+                        "video_call_trigger"
+                );
+            }
+        });
+    }
+
+    public static boolean needsPreparationBeforeCallStart() {
+        if (!MirrlyConfig.isVoipProxyEffective() || !MasqueNativeEngine.isLibraryLoaded()) {
+            return false;
+        }
+        if (INSTANCE.pendingDestructiveTransitions.get() > 0) {
+            return true;
+        }
+        MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
+        boolean ready = st.isReady();
+        if (!MirrlyConfig.isMasquePrewarmOnCall()) {
+            return !ready || INSTANCE.pendingNetworkHandoverReconnect;
+        }
+        long elapsed = ready && INSTANCE.lastHealthyReadyElapsedMs > 0L
+                ? Math.max(0L, SystemClock.elapsedRealtime() - INSTANCE.lastHealthyReadyElapsedMs)
+                : -1L;
+        return MasqueLifecyclePolicy.shouldReconnectOnTrigger(
+                false,
+                ready,
+                elapsed,
+                TRIGGER_RECONNECT_COALESCE_WINDOW_MS,
+                INSTANCE.pendingNetworkHandoverReconnect
+        );
+    }
+
+    public static void cancelCallPreparation() {
+        INSTANCE.clearCallPreparing();
+        INSTANCE.scheduleIdleShutdownIfUnused();
     }
 
     public static void warmupIdentityAsync(@Nullable Context context) {
@@ -195,7 +343,7 @@ public final class MasqueProxyController {
             if (MirrlyConfig.isMasqueSetupDismissed()) {
                 return;
             }
-            if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
+            if (!MirrlyConfig.isVoipProxyEffective() && !MirrlyConfig.isMiniAppsProxyEffective()) {
                 return;
             }
             if (!MasqueIdentityStore.hasIdentity(ctx)) {
@@ -204,45 +352,86 @@ public final class MasqueProxyController {
         });
     }
 
+    public static void ensureReadyForCallAsync(
+            @Nullable Context context,
+            @NonNull Utilities.Callback<Boolean> callback
+    ) {
+        if (!MirrlyConfig.isVoipProxyEffective() || !MasqueNativeEngine.isLibraryLoaded()) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(false));
+            return;
+        }
+        Context ctx = INSTANCE.resolveContext(context);
+        if (ctx == null || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(false));
+            return;
+        }
+        INSTANCE.ensureContext(ctx);
+        INSTANCE.markCallPreparing(CALL_PREPARE_WINDOW_MS);
+        if (!needsPreparationBeforeCallStart()) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                callback.run(true);
+            } else {
+                AndroidUtilities.runOnUIThread(() -> callback.run(true));
+            }
+            return;
+        }
+        INSTANCE.executor.execute(() -> {
+            if (MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                INSTANCE.clearCallPreparing();
+                INSTANCE.scheduleIdleShutdownIfUnused();
+                AndroidUtilities.runOnUIThread(() -> callback.run(false));
+                return;
+            }
+            INSTANCE.ensureFreshSessionLocked(
+                    ctx,
+                    true,
+                    MirrlyConfig.isMasquePrewarmOnCall(),
+                    false,
+                    "call_ready_gate"
+            );
+            boolean ready = isRunning();
+            if (!ready) {
+                INSTANCE.clearCallPreparing();
+                INSTANCE.scheduleIdleShutdownIfUnused();
+            }
+            AndroidUtilities.runOnUIThread(() -> callback.run(ready));
+        });
+    }
+
     public static boolean acquireForCall(@Nullable Context context) {
-        if (!MirrlyConfig.isVoipProxyEnabled()) {
+        if (!MirrlyConfig.isVoipProxyEffective()) {
             return false;
         }
         Context ctx = INSTANCE.resolveContext(context);
-        if (ctx == null) {
+        if (ctx == null || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
             return false;
         }
         INSTANCE.ensureContext(ctx);
         INSTANCE.cancelIdleShutdown();
         INSTANCE.activeCallLeases.incrementAndGet();
+        INSTANCE.clearCallPreparing();
         boolean acquired = false;
         try {
-            MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
-            if (st.isReady()) {
-                INSTANCE.socksPort = st.socksPort;
-                INSTANCE.httpPort = st.httpPort;
-                acquired = true;
-                return true;
-            }
-
-            final CountDownLatch latch = new CountDownLatch(1);
-            INSTANCE.executor.execute(() -> {
-                try {
-                    INSTANCE.ensureIdentityAndStartedLocked(ctx, true);
-                } finally {
-                    latch.countDown();
+            if (INSTANCE.pendingDestructiveTransitions.get() == 0) {
+                MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
+                if (st.isReady()) {
+                    INSTANCE.socksPort = st.socksPort;
+                    INSTANCE.httpPort = st.httpPort;
+                    INSTANCE.startStatusPolling();
+                    acquired = true;
+                    return true;
                 }
-            });
-
-            long timeoutMs = Looper.myLooper() == Looper.getMainLooper()
-                    ? CALL_ACQUIRE_UI_TIMEOUT_MS
-                    : CALL_ACQUIRE_BG_TIMEOUT_MS;
-            try {
-                latch.await(timeoutMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException ignore) {
-                Thread.currentThread().interrupt();
             }
-            acquired = isRunning();
+
+            acquired = INSTANCE.awaitStartOnExecutor(ctx);
+            if (acquired) {
+                INSTANCE.startStatusPolling();
+            }
+            android.util.Log.i("MasqueProxy", "acquireForCall result=" + acquired
+                    + " socks=" + getSocksPort()
+                    + " http=" + getHttpPort()
+                    + " phase=" + MasqueNativeEngine.getStatus().phase
+                    + " transport=" + MasqueNativeEngine.getStatus().transport);
             return acquired;
         } finally {
             if (!acquired) {
@@ -252,22 +441,39 @@ public final class MasqueProxyController {
     }
 
     public static boolean ensureRunningForExistingLease(@Nullable Context context) {
-        if (!MirrlyConfig.isVoipProxyEnabled()) {
+        if (!MirrlyConfig.isVoipProxyEffective()) {
             return false;
         }
         Context ctx = INSTANCE.resolveContext(context);
-        if (ctx == null) {
+        if (ctx == null || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
             return false;
         }
         INSTANCE.ensureContext(ctx);
         INSTANCE.cancelIdleShutdown();
-        if (isRunning()) {
+        if (INSTANCE.pendingDestructiveTransitions.get() == 0 && isRunning()) {
             return true;
         }
-        final CountDownLatch latch = new CountDownLatch(1);
-        INSTANCE.executor.execute(() -> {
+        return INSTANCE.awaitStartOnExecutor(ctx);
+    }
+
+    private void executeDestructiveTransition(@NonNull Runnable task) {
+        pendingDestructiveTransitions.incrementAndGet();
+        executor.execute(() -> {
             try {
-                INSTANCE.ensureIdentityAndStartedLocked(ctx, true);
+                task.run();
+            } finally {
+                pendingDestructiveTransitions.decrementAndGet();
+            }
+        });
+    }
+
+    private boolean awaitStartOnExecutor(@NonNull Context ctx) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        executor.execute(() -> {
+            try {
+                if (!MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                    ensureIdentityAndStartedLocked(ctx, true);
+                }
             } finally {
                 latch.countDown();
             }
@@ -284,13 +490,76 @@ public final class MasqueProxyController {
     }
 
     public static void releaseForCall() {
+        INSTANCE.clearCallPreparing();
         int remaining = INSTANCE.activeCallLeases.updateAndGet(cur -> cur > 0 ? cur - 1 : 0);
         if (remaining == 0) {
             INSTANCE.scheduleIdleShutdownIfUnused();
         }
     }
 
+    public static boolean acquireForBotApi(@Nullable Context context) {
+        return acquireForBotApi(context, 8_500L);
+    }
+
+    public static boolean acquireForBotApi(@Nullable Context context, long maxWaitMs) {
+        if (!MasqueNativeEngine.isLibraryLoaded()) {
+            return false;
+        }
+        Context ctx = INSTANCE.resolveContext(context);
+        if (ctx == null) {
+            return false;
+        }
+        INSTANCE.ensureContext(ctx);
+        INSTANCE.cancelIdleShutdown();
+        INSTANCE.activeCallLeases.incrementAndGet();
+        boolean acquired = false;
+        try {
+            if (isRunning()) {
+                acquired = true;
+                return true;
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            INSTANCE.executor.execute(() -> {
+                try {
+                    if (!MasqueIdentityStore.hasIdentity(ctx)) {
+                        INSTANCE.registerBlockingLocked(ctx, false);
+                    }
+                    if (MasqueIdentityStore.hasIdentity(ctx)) {
+                        INSTANCE.ensureStartedLocked(ctx);
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+            long clampedBgWait = Math.max(2_000L, Math.min(14_000L, maxWaitMs));
+            long timeoutMs = Looper.myLooper() == Looper.getMainLooper()
+                    ? CALL_ACQUIRE_UI_TIMEOUT_MS
+                    : clampedBgWait;
+            try {
+                latch.await(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignore) {
+                Thread.currentThread().interrupt();
+            }
+            acquired = isRunning();
+            FileLog.d("MasqueProxyController: acquireForBotApi result=" + acquired
+                    + " httpPort=" + getHttpPort() + " phase=" + MasqueNativeEngine.getStatus().phase);
+            return acquired;
+        } finally {
+            if (!acquired) {
+                releaseForBotApi();
+            }
+        }
+    }
+
+    public static void releaseForBotApi() {
+        releaseForCall();
+    }
+
     public static void setMiniAppsLease(@Nullable Context context, boolean active, @Nullable Runnable onReady) {
+        setMiniAppsLease(context, active, false, onReady);
+    }
+
+    public static void setMiniAppsLease(@Nullable Context context, boolean active, boolean forceFreshOnLaunch, @Nullable Runnable onReady) {
         INSTANCE.ensureContext(context);
         INSTANCE.miniAppsLeaseActive = active;
         if (!active) {
@@ -298,7 +567,21 @@ public final class MasqueProxyController {
             return;
         }
         INSTANCE.cancelIdleShutdown();
-        if (isRunning()) {
+        boolean wantFreshReconnect = forceFreshOnLaunch && MirrlyConfig.isMasquePrewarmOnCall() && INSTANCE.activeCallLeases.get() == 0;
+        long elapsed = INSTANCE.lastHealthyReadyElapsedMs > 0L
+                ? Math.max(0L, SystemClock.elapsedRealtime() - INSTANCE.lastHealthyReadyElapsedMs)
+                : -1L;
+        MasqueNativeEngine.EngineStatus snap = MasqueNativeEngine.getStatus();
+        boolean needsFresh = wantFreshReconnect
+                ? MasqueLifecyclePolicy.shouldReconnectOnTrigger(
+                        false,
+                        snap.isReady(),
+                        elapsed,
+                        TRIGGER_RECONNECT_COALESCE_WINDOW_MS,
+                        INSTANCE.pendingNetworkHandoverReconnect
+                )
+                : (!snap.isReady() || INSTANCE.pendingNetworkHandoverReconnect);
+        if (INSTANCE.pendingDestructiveTransitions.get() == 0 && !needsFresh && isRunning()) {
             if (onReady != null) {
                 AndroidUtilities.runOnUIThread(onReady);
             }
@@ -307,12 +590,63 @@ public final class MasqueProxyController {
         INSTANCE.executor.execute(() -> {
             Context ctx = INSTANCE.resolveContext(context);
             if (ctx != null) {
-                INSTANCE.ensureIdentityAndStartedLocked(ctx, false);
+                boolean preservePort = INSTANCE.activeCallLeases.get() > 0;
+                boolean allowRestart = MirrlyConfig.isMasquePrewarmOnCall() && !preservePort;
+                INSTANCE.ensureFreshSessionLocked(ctx, false, allowRestart, preservePort, "miniapp_trigger");
             }
             if (onReady != null) {
                 AndroidUtilities.runOnUIThread(onReady);
             }
         });
+    }
+
+    public static void onSystemNetworkStateChanged(@Nullable Context context) {
+        Context ctx = INSTANCE.resolveContext(context);
+        if (ctx == null) {
+            return;
+        }
+        boolean vpnActive = MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx);
+        boolean changed = vpnActive != INSTANCE.lastObservedSystemVpn;
+        INSTANCE.lastObservedSystemVpn = vpnActive;
+        if (vpnActive) {
+            INSTANCE.cancelNetworkReconnect();
+            if (isRunning() || changed) {
+                INSTANCE.executor.execute(() -> {
+                    if (MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx) && !INSTANCE.shouldStayAlive()) {
+                        INSTANCE.stopLocked("system_vpn_active");
+                    } else if (changed) {
+                        INSTANCE.notifyStateChanged();
+                    }
+                });
+            }
+            org.telegram.messenger.mirrly.voip.MiniAppsProxyController.reconcile(ctx);
+            if (changed) {
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged)
+                );
+            }
+        } else {
+            INSTANCE.autoRecoveryFailures.set(0);
+            boolean networkUpdated = false;
+            if (INSTANCE.networkMonitor != null) {
+                networkUpdated = INSTANCE.networkMonitor.refreshAndNotifyIfChanged();
+            } else if (MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled()) {
+                INSTANCE.executor.execute(() -> {
+                    if (!MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                        INSTANCE.ensureNetworkMonitorStartedLocked(ctx);
+                    }
+                });
+            }
+            if (changed || (!networkUpdated && INSTANCE.shouldStayAlive() && !isRunning())) {
+                reconcileAsync(ctx);
+                org.telegram.messenger.mirrly.voip.MiniAppsProxyController.reconcile(ctx);
+                if (changed) {
+                    AndroidUtilities.runOnUIThread(() ->
+                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged)
+                    );
+                }
+            }
+        }
     }
 
     public static void reconcileAsync(@Nullable Context context) {
@@ -322,20 +656,26 @@ public final class MasqueProxyController {
             if (ctx == null) {
                 return;
             }
+            boolean anyBypassEnabled = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
+            if (anyBypassEnabled && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                INSTANCE.ensureNetworkMonitorStartedLocked(ctx);
+            }
             if (INSTANCE.shouldStayAlive()) {
                 INSTANCE.cancelIdleShutdown();
                 if (MasqueIdentityStore.hasIdentity(ctx)) {
                     INSTANCE.ensureStartedLocked(ctx);
                 }
             } else {
-                INSTANCE.stopLocked("reconcile_disabled");
+                INSTANCE.stopLocked("reconcile_disabled", !anyBypassEnabled);
             }
         });
     }
 
     public static void reconnectAsync(@Nullable Context context, @Nullable Runnable onDone) {
         INSTANCE.ensureContext(context);
-        INSTANCE.executor.execute(() -> {
+        INSTANCE.autoRecoveryFailures.set(0);
+        INSTANCE.cancelAutoRecovery();
+        INSTANCE.executeDestructiveTransition(() -> {
             Context ctx = INSTANCE.resolveContext(context);
             if (ctx != null) {
                 INSTANCE.stopLocked("user_reconnect");
@@ -352,24 +692,26 @@ public final class MasqueProxyController {
 
     public static void applyConfigAndRestartIfRunningAsync(@Nullable Context context) {
         INSTANCE.ensureContext(context);
-        INSTANCE.executor.execute(() -> {
+        INSTANCE.executeDestructiveTransition(() -> {
             Context ctx = INSTANCE.resolveContext(context);
             if (ctx == null) {
                 return;
             }
             MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
-            if (st.hasLiveSession() || INSTANCE.shouldStayAlive()) {
+            if ((st.hasLiveSession() || INSTANCE.shouldStayAlive()) && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
                 INSTANCE.stopLocked("config_changed");
                 if (MasqueIdentityStore.hasIdentity(ctx)) {
                     INSTANCE.ensureStartedLocked(ctx);
                 }
+            } else if (st.hasLiveSession() && !INSTANCE.shouldStayAlive()) {
+                INSTANCE.stopLocked("config_disabled");
             }
         });
     }
 
     public static void startRegistrationAsync(@Nullable Context context, boolean forceResetIdentity) {
         INSTANCE.ensureContext(context);
-        INSTANCE.executor.execute(() -> {
+        INSTANCE.executeDestructiveTransition(() -> {
             Context ctx = INSTANCE.resolveContext(context);
             if (ctx == null) {
                 return;
@@ -453,10 +795,25 @@ public final class MasqueProxyController {
         sb.append("MirrlyGram MASQUE Engine Report\n");
         sb.append("Native Loaded: ").append(MasqueNativeEngine.isLibraryLoaded()).append('\n');
         sb.append("Phase: ").append(st.phase).append('\n');
+        sb.append("Calls Bypass Enabled: ").append(MirrlyConfig.isVoipProxyEnabled()).append('\n');
+        sb.append("System VPN Active: ").append(MirrlyConfig.isMasqueBypassedBySystemVpn()).append('\n');
+        sb.append("Mini Apps Proxy: ").append(MirrlyConfig.isMiniAppsProxyEnabled()).append('\n');
         sb.append("Transport: ").append(TextUtils.isEmpty(st.transport) ? MirrlyConfig.getMasqueTransportPolicy() : st.transport).append('\n');
         sb.append("TLS Fingerprint: ").append(MirrlyConfig.isMasqueChromeFingerprint() ? "chrome155" : "native").append('\n');
         sb.append("Congestion Control: ").append(MirrlyConfig.getMasqueCongestionControl()).append('\n');
         sb.append("IP Policy: ").append(MirrlyConfig.getMasqueIpPolicy()).append('\n');
+        sb.append("MTU: ").append(MirrlyConfig.getMasqueMtu()).append('\n');
+        String customSni = MirrlyConfig.getMasqueCustomSni();
+        sb.append("Custom SNI: ").append(TextUtils.isEmpty(customSni) ? "default" : customSni).append('\n');
+        sb.append("Always Active: ").append(MirrlyConfig.isMasqueAlwaysActive()).append('\n');
+        sb.append("Reconnect On Trigger: ").append(MirrlyConfig.isMasquePrewarmOnCall()).append('\n');
+        sb.append("Auto Reconnect On Network Change: ").append(MirrlyConfig.isMasqueAutoReconnectNetwork()).append('\n');
+        sb.append("Idle Grace: ").append(MirrlyConfig.getMasqueIdleGraceSeconds()).append("s\n");
+        sb.append("Configured Ports (SOCKS5 / HTTP): ")
+                .append(MirrlyConfig.getMasqueSocksPort() > 0 ? MirrlyConfig.getMasqueSocksPort() : "auto")
+                .append(" / ")
+                .append(MirrlyConfig.getMasqueHttpPort() > 0 ? MirrlyConfig.getMasqueHttpPort() : "auto")
+                .append('\n');
         sb.append("Endpoint Family: ").append(TextUtils.isEmpty(st.endpointFamily) ? "auto" : st.endpointFamily).append('\n');
         sb.append("SOCKS5 Port: ").append(st.socksPort > 0 ? st.socksPort : "inactive").append('\n');
         sb.append("HTTP Port: ").append(st.httpPort > 0 ? st.httpPort : "inactive").append('\n');
@@ -476,39 +833,139 @@ public final class MasqueProxyController {
         return sb.toString();
     }
 
+    private boolean isCallPrepareActive() {
+        long deadline = callPrepareDeadlineMs;
+        return deadline > 0L && SystemClock.elapsedRealtime() < deadline;
+    }
+
+    private void markCallPreparing(long windowMs) {
+        long now = SystemClock.elapsedRealtime();
+        long newDeadline = now + Math.max(1_000L, windowMs);
+        if (newDeadline > callPrepareDeadlineMs) {
+            callPrepareDeadlineMs = newDeadline;
+        }
+        cancelIdleShutdown();
+        Runnable prevExpiry = pendingPrepareExpiryRunnable;
+        if (prevExpiry != null) {
+            mainHandler.removeCallbacks(prevExpiry);
+        }
+        Runnable expiry = this::onPrepareWindowElapsed;
+        pendingPrepareExpiryRunnable = expiry;
+        mainHandler.postDelayed(expiry, Math.max(1_000L, windowMs) + 50L);
+    }
+
+    private void clearCallPreparing() {
+        callPrepareDeadlineMs = 0L;
+        Runnable prevExpiry = pendingPrepareExpiryRunnable;
+        if (prevExpiry != null) {
+            mainHandler.removeCallbacks(prevExpiry);
+            pendingPrepareExpiryRunnable = null;
+        }
+    }
+
     private boolean shouldStayAlive() {
         boolean anyBypassEnabled = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
-        if (!anyBypassEnabled) {
-            return false;
-        }
-        if (activeCallLeases.get() > 0) {
-            return true;
-        }
-        if (miniAppsLeaseActive && MirrlyConfig.isMiniAppsProxyEnabled()) {
-            return true;
-        }
-        return MirrlyConfig.isMasqueKeepWarm();
+        return MasqueLifecyclePolicy.shouldStayAlive(
+                MirrlyConfig.isMasqueBypassedBySystemVpn(),
+                anyBypassEnabled,
+                activeCallLeases.get(),
+                isCallPrepareActive(),
+                miniAppsLeaseActive,
+                MirrlyConfig.isMiniAppsProxyEnabled(),
+                MirrlyConfig.isMasqueAlwaysActive()
+        );
     }
 
     private void cancelIdleShutdown() {
-        mainHandler.removeCallbacks(delayedIdleStopRunnable);
+        idleScheduleSeq.incrementAndGet();
+        Runnable pending = pendingIdleStopRunnable;
+        if (pending != null) {
+            mainHandler.removeCallbacks(pending);
+            pendingIdleStopRunnable = null;
+        }
     }
 
     private void scheduleIdleShutdownIfUnused() {
         cancelIdleShutdown();
         if (!shouldStayAlive()) {
-            mainHandler.postDelayed(delayedIdleStopRunnable, IDLE_SHUTDOWN_GRACE_MS);
+            final long scheduledSeq = idleScheduleSeq.get();
+            long delayMs = Math.max(0L, MirrlyConfig.getMasqueIdleGraceSeconds() * 1000L);
+            Runnable task = () -> {
+                if (MasqueLifecyclePolicy.isIdleStopStillValid(scheduledSeq, idleScheduleSeq.get(), shouldStayAlive())) {
+                    executor.execute(() -> {
+                        if (MasqueLifecyclePolicy.isIdleStopStillValid(scheduledSeq, idleScheduleSeq.get(), shouldStayAlive())) {
+                            stopLocked("idle_grace_expired", false);
+                        }
+                    });
+                }
+            };
+            pendingIdleStopRunnable = task;
+            mainHandler.postDelayed(task, delayMs);
         }
     }
 
     private void ensureIdentityAndStartedLocked(@NonNull Context ctx, boolean isCall) {
+        ensureIdentityAndStartedLocked(ctx, isCall, 0, 0);
+    }
+
+    private void ensureIdentityAndStartedLocked(
+            @NonNull Context ctx,
+            boolean isCall,
+            int preferredSocksPort,
+            int preferredHttpPort
+    ) {
+        if (MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+            return;
+        }
         if (!MasqueIdentityStore.hasIdentity(ctx)) {
             if (!registerBlockingLocked(ctx, false)) {
                 return;
             }
         }
-        if (isCall || MirrlyConfig.isMiniAppsProxyEnabled() || MirrlyConfig.isMasqueKeepWarm()) {
-            ensureStartedLocked(ctx);
+        boolean keepWarmAllowed = MirrlyConfig.isMasqueAlwaysActive();
+        if (isCall || MirrlyConfig.isMiniAppsProxyEffective() || keepWarmAllowed) {
+            ensureStartedLocked(ctx, preferredSocksPort, preferredHttpPort);
+        }
+    }
+
+    private void ensureFreshSessionLocked(
+            @NonNull Context ctx,
+            boolean isCall,
+            boolean allowTriggerReconnect,
+            boolean preserveRuntimePort,
+            @NonNull String reason
+    ) {
+        if (MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+            return;
+        }
+        ensureNetworkMonitorStartedLocked(ctx);
+        MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
+        boolean ready = st.isReady();
+        long elapsed = ready && lastHealthyReadyElapsedMs > 0L
+                ? Math.max(0L, SystemClock.elapsedRealtime() - lastHealthyReadyElapsedMs)
+                : -1L;
+        boolean shouldRestart = allowTriggerReconnect && MasqueLifecyclePolicy.shouldReconnectOnTrigger(
+                false,
+                ready,
+                elapsed,
+                TRIGGER_RECONNECT_COALESCE_WINDOW_MS,
+                pendingNetworkHandoverReconnect
+        );
+        if (!shouldRestart && ready && pendingNetworkHandoverReconnect) {
+            shouldRestart = true;
+        }
+        if (shouldRestart && ready) {
+            int preferredSocks = preserveRuntimePort ? st.socksPort : 0;
+            int preferredHttp = preserveRuntimePort ? st.httpPort : 0;
+            pendingDestructiveTransitions.incrementAndGet();
+            try {
+                stopNativeForCleanRestartLocked(reason, false);
+                ensureIdentityAndStartedLocked(ctx, isCall, preferredSocks, preferredHttp);
+            } finally {
+                pendingDestructiveTransitions.decrementAndGet();
+            }
+        } else {
+            ensureIdentityAndStartedLocked(ctx, isCall, 0, 0);
         }
     }
 
@@ -588,19 +1045,183 @@ public final class MasqueProxyController {
         return success;
     }
 
+    private void cancelAutoRecovery() {
+        recoveryScheduleSeq.incrementAndGet();
+        Runnable pending = pendingAutoRecoveryRunnable;
+        if (pending != null) {
+            mainHandler.removeCallbacks(pending);
+            pendingAutoRecoveryRunnable = null;
+        }
+    }
+
+    private void scheduleAutoRecovery(@NonNull Context ctx, @NonNull String reason, @Nullable Long overrideDelayMs) {
+        if (!shouldStayAlive()
+                || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)
+                || pendingDestructiveTransitions.get() > 0
+                || !MasqueIdentityStore.hasIdentityNonBlocking(ctx)) {
+            return;
+        }
+        cancelAutoRecovery();
+        final long seq = recoveryScheduleSeq.get();
+        int failures = autoRecoveryFailures.getAndIncrement();
+        long delayMs = overrideDelayMs != null
+                ? Math.max(100L, overrideDelayMs)
+                : MasqueLifecyclePolicy.computeRecoveryBackoffMs(failures);
+        FileLog.d("MasqueProxyController: scheduling auto-recovery (" + reason + ") attempt=" + (failures + 1) + " delay=" + delayMs + "ms");
+        Runnable task = () -> {
+            if (recoveryScheduleSeq.get() != seq) {
+                return;
+            }
+            pendingAutoRecoveryRunnable = null;
+            executor.execute(() -> {
+                if (recoveryScheduleSeq.get() != seq) {
+                    return;
+                }
+                if (!shouldStayAlive()
+                        || MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)
+                        || pendingDestructiveTransitions.get() > 0) {
+                    return;
+                }
+                if (!org.telegram.messenger.mirrly.MirrlyEngineController.isNetworkAvailableForProxy()) {
+                    scheduleAutoRecovery(ctx, "offline_defer", 12_000L);
+                    return;
+                }
+                ensureStartedLocked(ctx);
+            });
+        };
+        pendingAutoRecoveryRunnable = task;
+        mainHandler.postDelayed(task, delayMs);
+    }
+
+    private void ensureNetworkMonitorStartedLocked(@NonNull Context ctx) {
+        if (networkMonitor == null) {
+            Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            networkMonitor = new MasquePhysicalNetworkMonitor(appCtx, (newGen, handover) ->
+                    onPhysicalNetworkGenerationChanged(appCtx, newGen, handover));
+        }
+        networkMonitor.start();
+    }
+
+    private void cancelNetworkReconnect() {
+        networkReconnectSeq.incrementAndGet();
+        Runnable pending = pendingNetworkReconnectRunnable;
+        if (pending != null) {
+            mainHandler.removeCallbacks(pending);
+            pendingNetworkReconnectRunnable = null;
+        }
+    }
+
+    private void scheduleNetworkChangeReconnect(@NonNull Context ctx) {
+        cancelNetworkReconnect();
+        final long seq = networkReconnectSeq.get();
+        Runnable task = () -> {
+            if (networkReconnectSeq.get() != seq) {
+                return;
+            }
+            pendingNetworkReconnectRunnable = null;
+            executor.execute(() -> {
+                if (networkReconnectSeq.get() != seq) {
+                    return;
+                }
+                if (pendingDestructiveTransitions.get() > 0) {
+                    return;
+                }
+                boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
+                boolean networkOnline = org.telegram.messenger.mirrly.MirrlyEngineController.isNetworkAvailableForProxy();
+                MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
+                boolean stayAlive = shouldStayAlive();
+                if (!MasqueLifecyclePolicy.shouldAutoReconnectOnNetworkChange(
+                        MirrlyConfig.isMasqueBypassedBySystemVpn(),
+                        anyBypass,
+                        MirrlyConfig.isMasqueAutoReconnectNetwork(),
+                        networkOnline,
+                        stayAlive,
+                        st.hasLiveSession(),
+                        true
+                )) {
+                    if (stayAlive && !networkOnline && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                        scheduleAutoRecovery(ctx, "network_handover_offline", 4_000L);
+                    }
+                    return;
+                }
+                int preferredSocks = activeCallLeases.get() > 0 && st.socksPort > 0 ? st.socksPort : 0;
+                int preferredHttp = activeCallLeases.get() > 0 && st.httpPort > 0 ? st.httpPort : 0;
+                pendingDestructiveTransitions.incrementAndGet();
+                try {
+                    stopNativeForCleanRestartLocked("network_handover_reconnect", false);
+                    ensureIdentityAndStartedLocked(ctx, true, preferredSocks, preferredHttp);
+                } finally {
+                    pendingDestructiveTransitions.decrementAndGet();
+                }
+                org.telegram.messenger.mirrly.voip.MiniAppsProxyController.reconcile(ctx);
+                notifyStateChanged();
+            });
+        };
+        pendingNetworkReconnectRunnable = task;
+        mainHandler.postDelayed(task, NETWORK_HANDOVER_DEBOUNCE_MS);
+    }
+
+    private void onPhysicalNetworkGenerationChanged(@NonNull Context ctx, long newGeneration, boolean interfaceHandover) {
+        MasqueNativeEngine.notifyNetworkChanged(newGeneration);
+        autoRecoveryFailures.set(0);
+        if (interfaceHandover) {
+            lastHealthyReadyElapsedMs = 0L;
+            pendingNetworkHandoverReconnect = true;
+        }
+        if (MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+            cancelNetworkReconnect();
+            return;
+        }
+        if (interfaceHandover && MirrlyConfig.isMasqueAutoReconnectNetwork()) {
+            scheduleNetworkChangeReconnect(ctx);
+            return;
+        }
+        if (!shouldStayAlive() || pendingDestructiveTransitions.get() > 0) {
+            return;
+        }
+        MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
+        if (st.isConnectingOrReconnecting()) {
+            MasqueNativeEngine.wakeRecovery();
+        } else if (!st.isReady()) {
+            scheduleAutoRecovery(ctx, "physical_network_changed", 180L);
+        }
+    }
+
     private void ensureStartedLocked(@NonNull Context ctx) {
+        ensureStartedLocked(ctx, 0, 0);
+    }
+
+    private void ensureStartedLocked(@NonNull Context ctx, int preferredSocksPort, int preferredHttpPort) {
         synchronized (lifecycleLock) {
             MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
             if (st.isReady()) {
                 socksPort = st.socksPort;
                 httpPort = st.httpPort;
+                lastHealthyReadyElapsedMs = SystemClock.elapsedRealtime();
+                pendingNetworkHandoverReconnect = false;
+                autoRecoveryFailures.set(0);
+                cancelAutoRecovery();
+                ensureNetworkMonitorStartedLocked(ctx);
                 startStatusPolling();
                 return;
             }
             if (st.isConnectingOrReconnecting()) {
                 MasqueNativeEngine.wakeRecovery();
                 waitForReadyBoundedLocked();
-                return;
+                MasqueNativeEngine.EngineStatus afterRecovery = MasqueNativeEngine.getStatus();
+                if (afterRecovery.isReady()) {
+                    socksPort = afterRecovery.socksPort;
+                    httpPort = afterRecovery.httpPort;
+                    lastHealthyReadyElapsedMs = SystemClock.elapsedRealtime();
+                    pendingNetworkHandoverReconnect = false;
+                    autoRecoveryFailures.set(0);
+                    cancelAutoRecovery();
+                    startStatusPolling();
+                    return;
+                }
+                stopNativeForCleanRestartLocked("recovery_timeout", false);
+            } else if (MasqueLifecyclePolicy.shouldCleanRestartBeforeStart(st.phase, st.socksPort, st.isReady())) {
+                stopNativeForCleanRestartLocked("stale_error_state", false);
             }
             String identityJson = MasqueIdentityStore.loadIdentityJson(ctx);
             if (TextUtils.isEmpty(identityJson)) {
@@ -610,43 +1231,116 @@ public final class MasqueProxyController {
                 FileLog.e("MasqueProxyController: stored MASQUE identity invalid, skipping start");
                 return;
             }
-            if (networkMonitor == null) {
-                networkMonitor = new MasquePhysicalNetworkMonitor(ctx, MasqueNativeEngine::notifyNetworkChanged);
-            }
-            networkMonitor.start();
+            ensureNetworkMonitorStartedLocked(ctx);
 
+            String customSni = MirrlyConfig.getMasqueCustomSni();
+            int configuredSocks = MirrlyConfig.getMasqueSocksPort();
+            int configuredHttp = MirrlyConfig.getMasqueHttpPort();
+            int requestedSocks = MasqueLifecyclePolicy.resolvePreferredSocksPortOnRestart(
+                    configuredSocks,
+                    preferredSocksPort,
+                    preferredSocksPort > 0
+            );
+            int requestedHttp = configuredHttp > 0
+                    ? configuredHttp
+                    : (requestedSocks > 0 && preferredHttpPort > 0 && preferredHttpPort != requestedSocks ? preferredHttpPort : 0);
             String configJson = MasqueNativeEngine.buildStartConfigJson(
                     MirrlyConfig.getMasqueTransportPolicy(),
                     MirrlyConfig.isMasqueChromeFingerprint() ? "chrome155" : "native",
                     MirrlyConfig.getMasqueCongestionControl(),
                     MirrlyConfig.getMasqueIpPolicy(),
-                    1280,
-                    0,
-                    0
+                    MirrlyConfig.getMasqueMtu(),
+                    requestedSocks,
+                    requestedHttp,
+                    TextUtils.isEmpty(customSni) ? null : customSni
             );
+            android.util.Log.i("MasqueProxy", "startProxy config=" + configJson);
+            if (org.telegram.messenger.BuildVars.LOGS_ENABLED) {
+                FileLog.d("MasqueProxy: startProxy config=" + configJson);
+            }
 
             int code = MasqueNativeEngine.startProxy(identityJson, configJson, new EngineServiceCallback(ctx, networkMonitor));
+            if (MasqueLifecyclePolicy.shouldRetryAfterStartResult(code, MasqueNativeEngine.getStatus().isReady())) {
+                FileLog.w("MasqueProxyController: native start returned START_ALREADY_RUNNING while not ready; cleaning stale handle and retrying");
+                stopNativeForCleanRestartLocked("zombie_handle_recovery", false);
+                ensureNetworkMonitorStartedLocked(ctx);
+                code = MasqueNativeEngine.startProxy(identityJson, configJson, new EngineServiceCallback(ctx, networkMonitor));
+            }
+            if (MasqueLifecyclePolicy.shouldAttemptPortFallbackOnStartFailure(code, requestedSocks, configuredSocks)) {
+                FileLog.w("MasqueProxyController: preserved port " + requestedSocks + " bind failed (" + code + "), retrying ephemeral port");
+                stopNativeForCleanRestartLocked("port_fallback_retry", false);
+                ensureNetworkMonitorStartedLocked(ctx);
+                String fallbackConfigJson = MasqueNativeEngine.buildStartConfigJson(
+                        MirrlyConfig.getMasqueTransportPolicy(),
+                        MirrlyConfig.isMasqueChromeFingerprint() ? "chrome155" : "native",
+                        MirrlyConfig.getMasqueCongestionControl(),
+                        MirrlyConfig.getMasqueIpPolicy(),
+                        MirrlyConfig.getMasqueMtu(),
+                        0,
+                        configuredHttp,
+                        TextUtils.isEmpty(customSni) ? null : customSni
+                );
+                code = MasqueNativeEngine.startProxy(identityJson, fallbackConfigJson, new EngineServiceCallback(ctx, networkMonitor));
+            }
+            android.util.Log.i("MasqueProxy", "startProxy returned code=" + code);
+            if (org.telegram.messenger.BuildVars.LOGS_ENABLED) {
+                FileLog.d("MasqueProxy: startProxy returned code=" + code);
+            }
+            boolean readyNow = false;
             if (code == MasqueNativeEngine.START_OK || code == MasqueNativeEngine.START_ALREADY_RUNNING) {
                 waitForReadyBoundedLocked();
-                startStatusPolling();
+                MasqueNativeEngine.EngineStatus postStart = MasqueNativeEngine.getStatus();
+                readyNow = postStart.isReady();
+                if (readyNow || postStart.isConnectingOrReconnecting()) {
+                    if (readyNow) {
+                        lastHealthyReadyElapsedMs = SystemClock.elapsedRealtime();
+                        pendingNetworkHandoverReconnect = false;
+                        autoRecoveryFailures.set(0);
+                        cancelAutoRecovery();
+                    }
+                    startStatusPolling();
+                }
             } else {
                 FileLog.e("MasqueProxyController: nativeStartProxy returned code " + code);
+            }
+            if (!readyNow && shouldStayAlive() && !MasquePhysicalNetworkMonitor.isSystemVpnActive(ctx)) {
+                MasqueNativeEngine.EngineStatus postStart = MasqueNativeEngine.getStatus();
+                if (!postStart.isConnectingOrReconnecting()) {
+                    scheduleAutoRecovery(ctx, "start_incomplete_" + code, null);
+                }
             }
             notifyStateChanged();
         }
     }
 
+    private void stopNativeForCleanRestartLocked(@NonNull String reason, boolean stopNetworkMonitor) {
+        statusPolling.set(false);
+        mainHandler.removeCallbacks(statusPollRunnable);
+        lastHealthyReadyElapsedMs = 0L;
+        MasqueNativeEngine.stopProxy();
+        if (stopNetworkMonitor && networkMonitor != null) {
+            networkMonitor.stop();
+        }
+        socksPort = 0;
+        httpPort = 0;
+        if (org.telegram.messenger.BuildVars.LOGS_ENABLED) {
+            FileLog.d("MasqueProxy: clean restart reset (" + reason + ")");
+        }
+    }
+
     private void waitForReadyBoundedLocked() {
-        long deadline = System.currentTimeMillis() + 6_500L;
+        long deadline = System.currentTimeMillis() + NATIVE_READY_WAIT_MS;
         while (System.currentTimeMillis() < deadline) {
             MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
             if (st.isReady()) {
                 socksPort = st.socksPort;
                 httpPort = st.httpPort;
+                lastHealthyReadyElapsedMs = SystemClock.elapsedRealtime();
+                pendingNetworkHandoverReconnect = false;
                 notifyStateChanged();
                 return;
             }
-            if ("error".equals(st.phase) || "stopped".equals(st.phase)) {
+            if (MasqueLifecyclePolicy.isTerminalPhase(st.phase)) {
                 return;
             }
             try {
@@ -660,15 +1354,14 @@ public final class MasqueProxyController {
     }
 
     private void stopLocked(@NonNull String reason) {
+        stopLocked(reason, false);
+    }
+
+    private void stopLocked(@NonNull String reason, boolean stopNetworkMonitor) {
+        cancelAutoRecovery();
+        cancelNetworkReconnect();
         synchronized (lifecycleLock) {
-            statusPolling.set(false);
-            mainHandler.removeCallbacks(statusPollRunnable);
-            MasqueNativeEngine.stopProxy();
-            if (networkMonitor != null) {
-                networkMonitor.stop();
-            }
-            socksPort = 0;
-            httpPort = 0;
+            stopNativeForCleanRestartLocked(reason, stopNetworkMonitor);
             notifyStateChanged();
         }
     }
@@ -788,6 +1481,22 @@ public final class MasqueProxyController {
                 return false;
             }
             return MasqueIdentityStore.savePortableRefresh(context, portableJsonBytes);
+        }
+
+        @Override
+        @Keep
+        @Nullable
+        public byte[] loadWgIdentityJson() {
+            return MasqueIdentityStore.loadWgIdentityBytes(context);
+        }
+
+        @Override
+        @Keep
+        public boolean onWgIdentitySaved(byte[] wgJsonBytes) {
+            if (wgJsonBytes == null || wgJsonBytes.length == 0) {
+                return false;
+            }
+            return MasqueIdentityStore.saveWgIdentityBytes(context, wgJsonBytes);
         }
     }
 }

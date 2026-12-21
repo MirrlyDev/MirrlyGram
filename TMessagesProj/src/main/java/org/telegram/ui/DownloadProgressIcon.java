@@ -38,6 +38,8 @@ public class DownloadProgressIcon extends View implements NotificationCenter.Not
     boolean hasUnviewedDownloads;
     int currentColor;
     private boolean wasDrawn;
+    private boolean hasOverrideIconColor;
+    private int overrideIconColor;
 
     public DownloadProgressIcon(int currentAccount, Context context) {
         super(context);
@@ -56,19 +58,44 @@ public class DownloadProgressIcon extends View implements NotificationCenter.Not
         downloadDrawable.start();
     }
 
+    public void setOverrideIconColor(int color) {
+        if (hasOverrideIconColor && overrideIconColor == color) {
+            return;
+        }
+        hasOverrideIconColor = true;
+        overrideIconColor = color;
+        applyTintColor(color);
+        invalidate();
+    }
+
     @Override
     public void updateColors() {
         if (downloadDrawable == null || downloadCompleteDrawable == null) {
             return;
         }
-        final int color = Theme.getColor(Theme.key_actionBarDefaultIcon);
+        final int color = hasOverrideIconColor ? overrideIconColor : Theme.getColor(Theme.key_actionBarDefaultIcon);
         if (color == lastIconColor && downloadDrawable.getColorFilter() != null) {
             return; // every theme frame (Theme.Colorable): allocate filters only when the color changed
         }
-        lastIconColor = color;
-        downloadDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN));
-        downloadCompleteDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC));
+        applyTintColor(color);
         invalidate();
+    }
+
+    private void applyTintColor(int color) {
+        lastIconColor = color;
+        currentColor = color;
+        paint.setColor(color);
+        paint2.setColor(color);
+        paint2.setAlpha(100);
+        PorterDuffColorFilter srcIn = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+        downloadImageReceiver.setColorFilter(srcIn);
+        downloadCompleteImageReceiver.setColorFilter(srcIn);
+        if (downloadDrawable != null) {
+            downloadDrawable.setColorFilter(srcIn);
+        }
+        if (downloadCompleteDrawable != null) {
+            downloadCompleteDrawable.setColorFilter(new PorterDuffColorFilter(color, PorterDuff.Mode.SRC));
+        }
     }
 
     private int lastIconColor;
@@ -88,13 +115,9 @@ public class DownloadProgressIcon extends View implements NotificationCenter.Not
             return;
         }
 
-        if (currentColor != Theme.getColor(Theme.key_actionBarDefaultIcon)) {
-            currentColor = Theme.getColor(Theme.key_actionBarDefaultIcon);
-            paint.setColor(Theme.getColor(Theme.key_actionBarDefaultIcon));
-            paint2.setColor(Theme.getColor(Theme.key_actionBarDefaultIcon));
-            downloadImageReceiver.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_actionBarDefaultIcon), PorterDuff.Mode.SRC_IN));
-            downloadCompleteImageReceiver.setColorFilter(new PorterDuffColorFilter(Theme.getColor(Theme.key_actionBarDefaultIcon), PorterDuff.Mode.SRC_IN));
-            paint2.setAlpha(100);
+        final int targetColor = hasOverrideIconColor ? overrideIconColor : Theme.getColor(Theme.key_actionBarDefaultIcon);
+        if (currentColor != targetColor) {
+            applyTintColor(targetColor);
         }
 
         if (currentProgress != progress) {
@@ -108,36 +131,41 @@ public class DownloadProgressIcon extends View implements NotificationCenter.Not
             }
         }
 
-        int cy = getMeasuredHeight() / 2 + AndroidUtilities.dp(8);
-        float r = AndroidUtilities.dp(1f);
+        final boolean showTrack = !currentListeners.isEmpty() || currentProgress > 0.001f || showCompletedIcon;
+        if (showTrack) {
+            int cy = getMeasuredHeight() / 2 + AndroidUtilities.dp(8);
+            float r = AndroidUtilities.dp(1f);
 
-        float startPadding = AndroidUtilities.dp(16);
-        float width = getMeasuredWidth() - startPadding * 2;
-        AndroidUtilities.rectTmp.set(startPadding, cy - r, getMeasuredWidth() - startPadding, cy + r);
-        canvas.drawRoundRect(AndroidUtilities.rectTmp, r, r, paint2);
+            float startPadding = AndroidUtilities.dp(16);
+            float width = getMeasuredWidth() - startPadding * 2;
+            AndroidUtilities.rectTmp.set(startPadding, cy - r, getMeasuredWidth() - startPadding, cy + r);
+            canvas.drawRoundRect(AndroidUtilities.rectTmp, r, r, paint2);
 
-        AndroidUtilities.rectTmp.set(startPadding, cy - r, startPadding + width * currentProgress, cy + r);
-        canvas.drawRoundRect(AndroidUtilities.rectTmp, r, r, paint);
+            AndroidUtilities.rectTmp.set(startPadding, cy - r, startPadding + width * currentProgress, cy + r);
+            canvas.drawRoundRect(AndroidUtilities.rectTmp, r, r, paint);
 
-        canvas.save();
-        canvas.clipRect(0, 0, getMeasuredWidth(), cy - r);
-        if (progress != 1f) {
-            showCompletedIcon = false;
-        }
-        if (showCompletedIcon) {
-            downloadCompleteImageReceiver.draw(canvas);
+            canvas.save();
+            canvas.clipRect(0, 0, getMeasuredWidth(), cy - r);
+            if (progress != 1f) {
+                showCompletedIcon = false;
+            }
+            if (showCompletedIcon) {
+                downloadCompleteImageReceiver.draw(canvas);
+            } else {
+                downloadImageReceiver.draw(canvas);
+            }
+
+            if (progress == 1f && !showCompletedIcon) {
+                if (downloadDrawable.getCurrentFrame() == 0) {
+                    downloadCompleteDrawable.setCurrentFrame(0, false);
+                    downloadCompleteDrawable.start();
+                    showCompletedIcon = true;
+                }
+            }
+            canvas.restore();
         } else {
             downloadImageReceiver.draw(canvas);
         }
-
-        if (progress == 1f && !showCompletedIcon) {
-            if (downloadDrawable.getCurrentFrame() == 0) {
-                downloadCompleteDrawable.setCurrentFrame(0, false);
-                downloadCompleteDrawable.start();
-                showCompletedIcon = true;
-            }
-        }
-        canvas.restore();
         if (getAlpha() != 0) {
             wasDrawn = true;
         }
@@ -181,21 +209,52 @@ public class DownloadProgressIcon extends View implements NotificationCenter.Not
                 currentListeners.add(progressObserver);
             }
         }
-        if (currentListeners.size() == 0 && !wasDrawn) {
-            if (DownloadController.getInstance(currentAccount).hasUnviewedDownloads()) {
+        final boolean hasUnviewed = DownloadController.getInstance(currentAccount).hasUnviewedDownloads();
+        if (currentListeners.size() == 0) {
+            if (hasUnviewed) {
                 progress = 1f;
                 currentProgress = 1f;
                 showCompletedIcon = true;
             } else {
-                progress = 0;
-                currentProgress = 0;
+                progress = 0f;
+                currentProgress = 0f;
                 showCompletedIcon = false;
+                if (downloadDrawable != null) {
+                    downloadDrawable.setAutoRepeat(0);
+                    downloadDrawable.stop();
+                    downloadDrawable.setCurrentFrame(0, false);
+                }
+            }
+        } else {
+            showCompletedIcon = false;
+            if (downloadDrawable != null) {
+                downloadDrawable.setAutoRepeat(1);
+                if (!downloadDrawable.isRunning()) {
+                    downloadDrawable.start();
+                }
             }
         }
     }
 
     public void updateProgress() {
         MessagesStorage messagesStorage = MessagesStorage.getInstance(currentAccount);
+        if (currentListeners.isEmpty()) {
+            if (DownloadController.getInstance(currentAccount).hasUnviewedDownloads()) {
+                progress = 1f;
+            } else {
+                progress = 0f;
+                currentProgress = 0f;
+                showCompletedIcon = false;
+                if (downloadDrawable != null) {
+                    downloadDrawable.setAutoRepeat(0);
+                    downloadDrawable.stop();
+                    downloadDrawable.setCurrentFrame(0, false);
+                }
+            }
+            progressDt = (progress - currentProgress) * 16f / 150f;
+            invalidate();
+            return;
+        }
         long total = 0;
         long downloaded = 0;
         for (int i = 0; i < currentListeners.size(); i++) {

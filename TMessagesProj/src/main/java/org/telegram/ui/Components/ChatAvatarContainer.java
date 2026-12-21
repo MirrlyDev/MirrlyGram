@@ -877,6 +877,10 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             float fallbackBgLuma,
             boolean liquidShaderActive
     ) {
+        if (!org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_TOP_BARS)) {
+            applyAdaptiveGlassContrast(0f);
+            return;
+        }
         final int baseTitle = overrideTitleColor != null ? overrideTitleColor : getThemedColor(Theme.key_actionBarDefaultTitle);
         final int subKey = lastSubtitleColorKey >= 0 ? lastSubtitleColorKey : Theme.key_actionBarDefaultSubtitle;
         final int baseSubtitle = overrideSubtitleColor != null ? overrideSubtitleColor : getThemedColor(subKey);

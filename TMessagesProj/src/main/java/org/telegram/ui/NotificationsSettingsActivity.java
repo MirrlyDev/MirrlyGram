@@ -1022,10 +1022,10 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
         BulletinFactory.of(this).createSimpleBulletin(
                 R.raw.info,
                 LocaleController.getString(R.string.MirrlyVibrationDisableAll),
-                LocaleController.getString(R.string.MirrlySettingsChatsTitle),
+                LocaleController.getString(R.string.MirrlyPowerTitle),
                 () -> {
                     if (!isFinishing() && !isFinished && getParentLayout() != null) {
-                        presentFragment(new MirrlyChatsSettingsActivity());
+                        presentFragment(new MirrlyPowerActivity(MirrlyPowerActivity.TAB_CONTROL));
                     }
                 }
         ).show();

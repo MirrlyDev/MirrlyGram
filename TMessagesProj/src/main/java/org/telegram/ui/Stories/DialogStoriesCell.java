@@ -2308,7 +2308,8 @@ public class DialogStoriesCell extends FrameLayout implements NotificationCenter
             boolean resetToBase
     ) {
         final int baseLogoColor = getTextLogoColor();
-        if (resetToBase || getVisibility() != VISIBLE || compactHeaderAlpha <= 0.01f) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_DIALOGS_HEADER)
+                || getVisibility() != VISIBLE || compactHeaderAlpha <= 0.01f) {
             if (headerAdaptiveApplied) {
                 headerAdaptiveApplied = false;
                 if (telegramLogoView != null) {

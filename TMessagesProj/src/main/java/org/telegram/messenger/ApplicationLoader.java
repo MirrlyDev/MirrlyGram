@@ -270,6 +270,8 @@ public class ApplicationLoader extends Application {
 
         SharedConfig.loadConfig();
         SharedPrefsHelper.init(applicationContext);
+        org.telegram.messenger.mirrly.MirrlyBotPostStore.getStandaloneInstance().warmupAsync();
+        org.telegram.messenger.mirrly.MirrlyStandaloneBotStore.getInstance().warmupAsync();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) { //TODO improve account
             UserConfig.getInstance(a).loadConfig();
             MessagesController.getInstance(a);
@@ -283,6 +285,9 @@ public class ApplicationLoader extends Application {
                 MessagesController.getInstance(a).putUser(user, true);
                 SendMessagesHelper.getInstance(a).checkUnsentMessages();
                 FeedReports.resume(a);
+                if (user.bot) {
+                    org.telegram.messenger.mirrly.MirrlyBotPostStore.getInstance(a).warmupAsync();
+                }
             }
         }
 
@@ -374,6 +379,7 @@ public class ApplicationLoader extends Application {
         if (applicationContext == null) {
             applicationContext = getApplicationContext();
         }
+        org.telegram.messenger.mirrly.crash.MirrlyCrashReportManager.init(applicationContext);
 
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
         org.telegram.messenger.mirrly.MirrlyEngineController.ensureDefaultProxyPreconfigured();
@@ -394,6 +400,7 @@ public class ApplicationLoader extends Application {
                     ensureCurrentNetworkGet(true);
                     org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenWake();
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(true);
+                    org.telegram.messenger.mirrly.masque.MasqueProxyController.onAppForegroundChanged(true);
                     AndroidUtilities.runOnUIThread(() -> {
                         ApplicationLoader.startPushService();
                         org.telegram.messenger.voip.VoIPService voip = org.telegram.messenger.voip.VoIPService.getSharedInstance();
@@ -409,6 +416,7 @@ public class ApplicationLoader extends Application {
                 super.onActivityStopped(activity);
                 if (isBackground()) {
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(false);
+                    org.telegram.messenger.mirrly.masque.MasqueProxyController.onAppForegroundChanged(false);
                     org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.onAppEnteredBackground(applicationContext);
                     if (!isScreenOn) {
                         org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenSleep();
@@ -457,6 +465,7 @@ public class ApplicationLoader extends Application {
         applicationHandler = new Handler(applicationContext.getMainLooper());
 
         AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
+        AndroidUtilities.runOnUIThread(() -> org.telegram.messenger.mirrly.MirrlyBotPostScheduler.initAndRecover(applicationContext));
 
         LauncherIconController.tryFixLauncherIconIfNeeded();
         ProxyRotationController.init();
@@ -561,6 +570,7 @@ public class ApplicationLoader extends Application {
     private static final Runnable networkStateRefreshRunnable = () -> {
         try {
             org.telegram.messenger.mirrly.MirrlyEngineController.notifyNetworkState();
+            org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(applicationContext);
             if (!applicationInited) {
                 return;
             }

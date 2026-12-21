@@ -1514,6 +1514,16 @@ public class ContactsController extends BaseController {
                 FileLog.d("load contacts from cache");
             }
             getMessagesStorage().getContacts();
+        } else if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            contactsLoaded = true;
+            getUserConfig().lastContactsSyncTime = (int) (System.currentTimeMillis() / 1000);
+            getUserConfig().saveConfig(false);
+            AndroidUtilities.runOnUIThread(() -> {
+                synchronized (loadContactsSync) {
+                    loadingContacts = false;
+                }
+                getNotificationCenter().postNotificationName(NotificationCenter.contactsDidLoad);
+            });
         } else {
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("load contacts from server");
@@ -1547,6 +1557,13 @@ public class ContactsController extends BaseController {
                         getUserConfig().saveConfig(false);
                     }
                     processLoadedContacts(res.contacts, res.users, 0);
+                } else {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        synchronized (loadContactsSync) {
+                            loadingContacts = false;
+                        }
+                        getNotificationCenter().postNotificationName(NotificationCenter.contactsDidLoad);
+                    });
                 }
             });
         }
@@ -2646,6 +2663,9 @@ public class ContactsController extends BaseController {
     }
 
     private void reloadContactsStatuses() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return;
+        }
         saveContactsLoadTime();
         getMessagesController().clearFullUsers();
         SharedPreferences preferences = MessagesController.getMainSettings(currentAccount);
@@ -2690,6 +2710,10 @@ public class ContactsController extends BaseController {
     }
 
     public void loadGlobalPrivacySetting() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            loadingGlobalSettings = 2;
+            return;
+        }
         if (loadingGlobalSettings == 0) {
             loadingGlobalSettings = 1;
             TL_account.getGlobalPrivacySettings req = new TL_account.getGlobalPrivacySettings();

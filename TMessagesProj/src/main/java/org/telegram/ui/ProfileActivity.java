@@ -681,6 +681,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     private int userInfoRow;
     private int channelInfoRow;
     private int usernameRow;
+    private int peerIdRow;
     private int registrationDateRow;
     private int notificationsDividerRow;
     private int notificationsRow;
@@ -2168,9 +2169,11 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 imageUpdater.setOpenWithFrontfaceCamera(true);
                 imageUpdater.parentFragment = this;
                 imageUpdater.setDelegate(this);
-                getMediaDataController().checkFeaturedStickers();
-                getMessagesController().loadSuggestedFilters();
-                getMessagesController().loadUserInfo(getUserConfig().getCurrentUser(), true, classGuid);
+                if (!org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                    getMediaDataController().checkFeaturedStickers();
+                    getMessagesController().loadSuggestedFilters();
+                    getMessagesController().loadUserInfo(getUserConfig().getCurrentUser(), true, classGuid);
+                }
             }
             actionBarAnimationColorFrom = arguments.getInt("actionBarColor", 0);
         } else if (chatId != 0) {
@@ -2262,6 +2265,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.emojiLoaded);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.mirrlyBottomBarConfigChanged);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.mirrlyGhostModeChanged);
+        NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.mirrlyInterfaceSettingsChanged);
         updateRowsIds();
         if (listAdapter != null) {
             listAdapter.notifyDataSetChanged();
@@ -2274,7 +2278,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (userId != 0) {
             TLRPC.User user = getMessagesController().getUser(userId);
 
-            if (UserObject.isUserSelf(user)) {
+            if (UserObject.isUserSelf(user) && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
                 TL_account.getPassword req = new TL_account.getPassword();
                 getConnectionsManager().sendRequest(req, (response, error) -> {
                     if (response instanceof TL_account.TL_password) {
@@ -2315,7 +2319,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             }
         });
 
-        if (userId != 0 && UserObject.isUserSelf(getMessagesController().getUser(userId)) && !myProfile) {
+        if (userId != 0 && UserObject.isUserSelf(getMessagesController().getUser(userId)) && !myProfile && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
             getMessagesController().getContentSettings(null);
         }
 
@@ -2420,6 +2424,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyBottomBarConfigChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyGhostModeChanged);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyInterfaceSettingsChanged);
         if (avatarsViewPager != null) {
             avatarsViewPager.onDestroy();
         }
@@ -2565,7 +2570,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             flagSecure = null;
         }
         if (layout != null && layout.getParentActivity() != null) {
-            flagSecure = new FlagSecureReason(layout.getParentActivity().getWindow(), () -> currentEncryptedChat != null || isPeerNoForwards());
+            flagSecure = new FlagSecureReason(layout.getParentActivity().getWindow(), () ->
+                    !org.telegram.messenger.mirrly.MirrlyGhostConfig.isDisableScreenshotProtection(currentAccount)
+                    && (currentEncryptedChat != null || isRawPeerNoForwards()));
         }
     }
 
@@ -4711,6 +4718,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
             } else if (position == noteRow) {
                 editNotes(view, position);
+            } else if (position == peerIdRow) {
+                onPeerIdRowTap(view);
             } else if (position == registrationDateRow) {
                 onRegistrationDateRowTap(view);
             } else if (position == phoneRow) {
@@ -5093,6 +5102,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         FileLog.e(e);
                     }
                     return true;
+                } else if (position == peerIdRow) {
+                    return onPeerIdRowLongPress(view);
                 } else if (position == registrationDateRow) {
                     return onRegistrationDateRowLongPress(view);
                 } else if (position == noteRow) {
@@ -6195,7 +6206,10 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         }
         final float simpleFactor = getHeaderSimpleFactor();
         final float activeWeight = MathUtils.clamp((simpleFactor - 0.45f) / 0.35f, 0f, 1f);
-        if (activeWeight <= 0.005f || !BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourcesProvider)) {
+        final boolean blurOn = BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourcesProvider);
+        final boolean zoneActive = org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_PROFILE_AND_SETTINGS)
+                && (blurOn || org.telegram.messenger.mirrly.GlassContrastConfig.isWorkWithoutBlur());
+        if (activeWeight <= 0.005f || !zoneActive) {
             if (profileBackFactor > 0.001f || profileTitleFactor > 0.001f || profileMenuFactor > 0.001f) {
                 profileBackTarget = profileTitleTarget = profileMenuTarget = 0f;
                 profileBackFactor = profileTitleFactor = profileMenuFactor = 0f;
@@ -6213,7 +6227,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     sampleContainer = mediaList;
                 }
             }
-            final int glassBg = headerButtonsGlassColors.getBackgroundColor();
+            final int glassBg = blurOn
+                    ? headerButtonsGlassColors.getBackgroundColor()
+                    : Theme.multAlpha(getThemedColor(Theme.key_windowBackgroundWhite), 0.92f);
             final float backdropLuma = GlassContrastHelper.computeLuminance(getThemedColor(Theme.key_windowBackgroundWhite));
             final boolean liquidActive = org.telegram.messenger.mirrly.MirrlyConfig.isGlassLiquidEnabled();
             final boolean expectDark = GlassContrastHelper.computeLuminance(headerIconsColor != 0 ? headerIconsColor : getThemedColor(Theme.key_windowBackgroundWhiteBlackText)) < 0.5f;
@@ -6237,7 +6253,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             profileMenuTarget = GlassContrastHelper.updateContrastInvertFactor(profileMenuTarget, menuEff, expectDark, 1f) * activeWeight;
         }
 
-        final float step = forceSample ? 1f : 0.28f;
+        final int smoothMs = org.telegram.messenger.mirrly.GlassContrastConfig.getTransitionSmoothMs();
+        final float step = (forceSample || smoothMs <= 8) ? 1f : MathUtils.clamp(0.28f * (140f / smoothMs), 0.08f, 1f);
         profileBackFactor = stepProfileFactor(profileBackFactor, profileBackTarget, step);
         profileTitleFactor = stepProfileFactor(profileTitleFactor, profileTitleTarget, step);
         profileMenuFactor = stepProfileFactor(profileMenuFactor, profileMenuTarget, step);
@@ -9577,7 +9594,13 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     @Override
     public void didReceivedNotification(int id, int account, final Object... args) {
         if (id == NotificationCenter.mirrlyGhostModeChanged) {
+            if (flagSecure != null) {
+                flagSecure.invalidate();
+            }
             updateProfileData(true);
+        } else if (id == NotificationCenter.mirrlyInterfaceSettingsChanged) {
+            updateListAnimated(false);
+            needLayout(true);
         } else if (id == NotificationCenter.mirrlyBottomBarConfigChanged) {
             updateMainTabsOffsets();
             if (bottomButtonsContainer != null) {
@@ -9882,6 +9905,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         } else if (id == NotificationCenter.reloadInterface) {
             updateListAnimated(false);
         } else if (id == NotificationCenter.mirrlyPhonePrivacyChanged) {
+            int reason = args != null && args.length > 1 && args[1] instanceof Integer
+                    ? (Integer) args[1]
+                    : MirrlyPhonePrivacyManager.REASON_SETTINGS_CHANGED;
+            if (reason == MirrlyPhonePrivacyManager.REASON_TEMP_REVEAL_STARTED) {
+                return;
+            }
             phoneTempRevealed = false;
             updateRowsIds();
             if (listAdapter != null) {
@@ -11218,6 +11247,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         locationRow = -1;
         channelInfoRow = -1;
         usernameRow = -1;
+        peerIdRow = -1;
         registrationDateRow = -1;
         settingsTimerRow = -1;
         settingsKeyRow = -1;
@@ -11417,6 +11447,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 if (user != null && username != null) {
                     usernameRow = rowCount++;
                 }
+                if (org.telegram.messenger.mirrly.MirrlyInterfaceConfig.isShowProfileId() && userId != 0) {
+                    peerIdRow = rowCount++;
+                }
                 if (org.telegram.messenger.mirrly.MirrlyInterfaceConfig.isShowRegistrationDate() && (user != null || userId != 0)) {
                     registrationDateRow = rowCount++;
                 }
@@ -11497,7 +11530,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     inviteToBotRow = rowCount++;
                     inviteToBotDividerRow = rowCount++;
                 }
-                if (user != null && user.bot) {
+                if (user != null && user.bot && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
                     if (userInfo != null && userInfo.can_view_revenue && BotStarsController.getInstance(currentAccount).getTONBalance(userId) > 0) {
                         botTonBalanceRow = rowCount++;
                     }
@@ -11549,6 +11582,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
             }
             usernameRow = rowCount++;
+            if (org.telegram.messenger.mirrly.MirrlyInterfaceConfig.isShowProfileId() && chatId != 0) {
+                peerIdRow = rowCount++;
+            }
             if (actionsView == null) {
                 notificationsSimpleRow = rowCount++;
             }
@@ -11560,7 +11596,8 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 sharedMediaRow = rowCount++;
             }
         } else if (chatId != 0) {
-            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat)) {
+            final boolean showChatId = org.telegram.messenger.mirrly.MirrlyInterfaceConfig.isShowProfileId() && chatId != 0;
+            if (chatInfo != null && (!TextUtils.isEmpty(chatInfo.about) || chatInfo.location instanceof TLRPC.TL_channelLocation) || ChatObject.isPublic(currentChat) || showChatId) {
                 if (emptyRow < 0 && emptyRow2 < 0) {
                     if (hasMusic || hasBalance || peerColor != null || actionsView == null) {
                         emptyRow2 = rowCount++;
@@ -11582,6 +11619,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 }
                 if (ChatObject.isPublic(currentChat)) {
                     usernameRow = rowCount++;
+                }
+                if (showChatId) {
+                    peerIdRow = rowCount++;
                 }
                 if (org.telegram.messenger.mirrly.MirrlyInterfaceConfig.isShowRegistrationDate() && currentChat != null && currentChat.date != 0) {
                     registrationDateRow = rowCount++;
@@ -12943,7 +12983,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             otherItem.addSubItem(report, R.drawable.msg_report, LocaleController.getString(R.string.ReportBot)).setColorKeys(Theme.key_text_RedRegular, Theme.key_text_RedRegular);
         }
 
-        if (selfUser && !myProfile) {
+        if (selfUser && (!myProfile || org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount))) {
             otherItem.addSubItem(logout, R.drawable.msg_leave, LocaleController.getString(R.string.LogOut));
         }
         if (!isPulledDown) {
@@ -12991,29 +13031,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
     }
 
     private int resolveProfileDatacenterId() {
-        int dc = 0;
-        if (userId != 0 || userInfo != null) {
-            TLRPC.User user = userInfo != null && userInfo.user != null ? userInfo.user : getMessagesController().getUser(userId);
-            if (user != null) {
-                if (UserObject.isUserSelf(user)) {
-                    dc = getConnectionsManager().getCurrentDatacenterId();
-                } else if (user.photo != null && user.photo.dc_id > 0) {
-                    dc = user.photo.dc_id;
-                }
-            }
-            if (dc <= 0 && userInfo != null && userInfo.profile_photo != null && userInfo.profile_photo.dc_id > 0) {
-                dc = userInfo.profile_photo.dc_id;
-            }
-        } else if (chatId != 0 || chatInfo != null) {
-            TLRPC.Chat chat = getMessagesController().getChat(chatId);
-            if (chat != null && chat.photo != null && chat.photo.dc_id > 0) {
-                dc = chat.photo.dc_id;
-            }
-            if (dc <= 0 && chatInfo != null && chatInfo.chat_photo != null && chatInfo.chat_photo.dc_id > 0) {
-                dc = chatInfo.chat_photo.dc_id;
-            }
-        }
-        return dc >= 1 && dc <= org.telegram.messenger.mirrly.MirrlyDatacenterController.DC_COUNT ? dc : 0;
+        TLRPC.User user = (userId != 0 || userInfo != null)
+                ? (userInfo != null && userInfo.user != null ? userInfo.user : getMessagesController().getUser(userId))
+                : null;
+        TLRPC.Chat chat = (chatId != 0 || chatInfo != null)
+                ? (getMessagesController().getChat(chatId) != null ? getMessagesController().getChat(chatId) : currentChat)
+                : null;
+        return org.telegram.messenger.mirrly.MirrlyDatacenterController.resolvePeerDatacenterId(
+                currentAccount, user, userInfo, chat, chatInfo
+        );
     }
 
     private void createAutoDeleteItem(Context context) {
@@ -14062,15 +14088,29 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         if (user == null && userId == getUserConfig().getClientUserId()) {
                             user = getUserConfig().getCurrentUser();
                         }
-                        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, false);
-                        MirrlyPhonePrivacyManager.ResolvedPhone effectiveResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
+                        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                        );
+                        MirrlyPhonePrivacyManager.ResolvedPhone effectiveResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                                currentAccount, user, vcardPhone, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                        );
                         isFragmentPhoneNumber = effectiveResolved.isFragmentNumber;
                         containsPhoneEye = baseResolved.canEyeToggle;
                         detailCell.textView.allowClickSpoilers = false;
                         CharSequence displaySeq = baseResolved.spoilered ? baseResolved.displayText : effectiveResolved.displayText;
                         detailCell.setTextAndValue(displaySeq, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
                         if (baseResolved.spoilered) {
-                            detailCell.textView.setSpoilersRevealedImmediate(phoneTempRevealed);
+                            detailCell.textView.setSpoilersRevealedImmediate(MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed));
+                        }
+                    } else if (position == peerIdRow) {
+                        detailCell.setImage(null);
+                        detailCell.setImageClickListener(null);
+                        detailCell.textView.allowClickSpoilers = false;
+                        CharSequence[] idParts = resolvePeerIdDisplay();
+                        if (idParts != null) {
+                            detailCell.setTextAndValue(idParts[0], idParts[1], isTopic && notificationsSimpleRow != -1);
+                        } else {
+                            detailCell.setTextAndValue("", "", isTopic && notificationsSimpleRow != -1);
                         }
                     } else if (position == registrationDateRow) {
                         detailCell.setImage(null);
@@ -14181,7 +14221,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                             value = "";
                             usernames = new ArrayList<>();
                         }
-                        detailCell.setTextAndValue(text, alsoUsernamesString(username, usernames, value), infoEndRowEmpty == -1 && (isTopic || bizHoursRow != -1 || bizLocationRow != -1) && birthdayRow < 0);
+                        detailCell.setTextAndValue(text, alsoUsernamesString(username, usernames, value), infoEndRowEmpty == -1 && ((isTopic && peerIdRow == -1) || bizHoursRow != -1 || bizLocationRow != -1) && birthdayRow < 0);
                     } else if (position == locationRow) {
                         if (chatInfo != null && chatInfo.location instanceof TLRPC.TL_channelLocation) {
                             TLRPC.TL_channelLocation location = (TLRPC.TL_channelLocation) chatInfo.location;
@@ -14189,9 +14229,19 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         }
                     } else if (position == numberRow) {
                         TLRPC.User user = UserConfig.getInstance(currentAccount).getCurrentUser();
-                        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, phoneTempRevealed);
-                        containsPhoneEye = resolved.canEyeToggle;
-                        detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(R.string.TapToChangePhone), true);
+                        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                                currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                        );
+                        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                                currentAccount, user, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                        );
+                        containsPhoneEye = baseResolved.canEyeToggle;
+                        detailCell.textView.allowClickSpoilers = false;
+                        CharSequence displaySeq = baseResolved.spoilered ? baseResolved.displayText : resolved.displayText;
+                        detailCell.setTextAndValue(displaySeq, LocaleController.getString(R.string.TapToChangePhone), true);
+                        if (baseResolved.spoilered) {
+                            detailCell.textView.setSpoilersRevealedImmediate(MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed));
+                        }
                         detailCell.setContentDescriptionValueFirst(false);
                     } else if (position == setUsernameRow) {
                         TLRPC.User user = UserConfig.getInstance(currentAccount).getCurrentUser();
@@ -14273,11 +14323,15 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                         }
                         aboutLinkCell.setTextAndValue(text, LocaleController.getString(R.string.DescriptionPlaceholder), ChatObject.isChannel(currentChat) && !currentChat.megagroup);
                     } else if (position == bioRow) {
-                        String value;
-                        if (userInfo == null || !TextUtils.isEmpty(userInfo.about)) {
-                            value = userInfo == null ? LocaleController.getString(R.string.Loading) : userInfo.about;
-                            aboutLinkCell.setTextAndValue(value, LocaleController.getString(R.string.UserBio), getUserConfig().isPremium());
-                            currentBio = userInfo != null ? userInfo.about : null;
+                        final boolean isBotSession = org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount);
+                        String bioFallback = isBotSession && botInfo != null && !TextUtils.isEmpty(botInfo.description) ? botInfo.description : null;
+                        String effectiveBio = userInfo != null && !TextUtils.isEmpty(userInfo.about) ? userInfo.about : bioFallback;
+                        if (userInfo == null && !isBotSession) {
+                            aboutLinkCell.setTextAndValue(LocaleController.getString(R.string.Loading), LocaleController.getString(R.string.UserBio), getUserConfig().isPremium());
+                            currentBio = null;
+                        } else if (!TextUtils.isEmpty(effectiveBio)) {
+                            aboutLinkCell.setTextAndValue(effectiveBio, LocaleController.getString(R.string.UserBio), getUserConfig().isPremium());
+                            currentBio = effectiveBio;
                         } else {
                             aboutLinkCell.setTextAndValue(LocaleController.getString(R.string.UserBio), LocaleController.getString(R.string.UserBioDetail), false);
                             currentBio = null;
@@ -14896,7 +14950,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                     } else {
                         setLoadingSpan(null);
                         String urlFinal = getMessagesController().linkPrefix + "/" + usernameRaw;
-                        if (currentChat == null || !currentChat.noforwards) {
+                        if (currentChat == null || !getMessagesController().isChatNoForwards(currentChat)) {
                             AndroidUtilities.addToClipboard(urlFinal);
                             undoView.showWithAction(0, UndoView.ACTION_USERNAME_COPIED, null);
                         }
@@ -14960,7 +15014,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             if (position == infoHeaderRow || position == membersHeaderRow || position == settingsSectionRow2 ||
                     position == numberSectionRow || position == helpHeaderRow || position == debugHeaderRow || position == botPermissionsHeader) {
                 return VIEW_TYPE_HEADER;
-            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow || position == registrationDateRow) {
+            } else if (position == phoneRow || position == locationRow || position == numberRow || position == birthdayRow || position == peerIdRow || position == registrationDateRow) {
                 return VIEW_TYPE_TEXT_DETAIL;
             } else if (position == usernameRow || position == setUsernameRow) {
                 return VIEW_TYPE_TEXT_DETAIL_MULTILINE;
@@ -16398,6 +16452,7 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             put(++pointer, bizHoursRow, sparseIntArray);
             put(++pointer, bizLocationRow, sparseIntArray);
             put(++pointer, birthdayRow, sparseIntArray);
+            put(++pointer, peerIdRow, sparseIntArray);
             put(++pointer, registrationDateRow, sparseIntArray);
             put(++pointer, channelRow, sparseIntArray);
             put(++pointer, botStarsBalanceRow, sparseIntArray);
@@ -16952,33 +17007,60 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (user == null && userId == getUserConfig().getClientUserId()) {
             user = getUserConfig().getCurrentUser();
         }
-        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
+        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
         if (resolved.isSelf) {
-            if (resolved.hiddenLabel) {
-                editRow(view, phoneRow);
+            if (!MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed)
+                    && (baseResolved.spoilered || baseResolved.hiddenLabel || baseResolved.masked)) {
+                if (baseResolved.canEyeToggle && view instanceof TextDetailCell) {
+                    togglePhoneRowVisibility((TextDetailCell) view);
+                } else {
+                    AndroidUtilities.shakeViewSpring(view, 5f);
+                    org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPhoneEyeDisabledHint)).show();
+                }
+                return;
+            }
+            if (resolved.copyBlockedByPolicy) {
+                AndroidUtilities.shakeViewSpring(view, 5f);
+                org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.MirrlyPhoneCopyBlockedToast)).show();
                 return;
             }
             if (resolved.canCopy) {
                 AndroidUtilities.vibrateCursor(view);
                 MirrlyUiKit.copyTextWithBulletin(ProfileActivity.this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourcesProvider);
+                return;
             }
+            editRow(view, phoneRow);
             return;
         }
-        if (resolved.spoilered && view instanceof TextDetailCell) {
+        if (resolved.spoilered && view instanceof TextDetailCell && baseResolved.canEyeToggle) {
             TextDetailCell cell = (TextDetailCell) view;
             if (!cell.textView.isSpoilerAnimating()) {
                 AndroidUtilities.vibrateCursor(view);
                 phoneTempRevealed = true;
+                MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
                 float rx = x - cell.textView.getLeft();
                 float ry = y - cell.textView.getTop();
                 cell.textView.revealAt(rx, ry);
-                MirrlyPhonePrivacyManager.ResolvedPhone revealedResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, true);
+                MirrlyPhonePrivacyManager.ResolvedPhone revealedResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                        currentAccount, user, vcardPhone, true, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                );
                 isFragmentPhoneNumber = revealedResolved.isFragmentNumber;
                 if (phoneEyeDrawable != null) {
                     phoneEyeDrawable.setSlashed(true, true);
                     cell.setImage(phoneEyeDrawable, LocaleController.getString(R.string.MirrlyPhoneHideDesc));
                 }
             }
+            return;
+        }
+        if (baseResolved.canEyeToggle && !resolved.canCopy && view instanceof TextDetailCell) {
+            togglePhoneRowVisibility((TextDetailCell) view);
             return;
         }
         processOnClickOrPress(phoneRow, view, x, y);
@@ -16989,12 +17071,14 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (user == null && userId == getUserConfig().getClientUserId()) {
             user = getUserConfig().getCurrentUser();
         }
-        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
+        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
         if (resolved.isSelf) {
             if (editRow(view, position)) {
                 return true;
             }
-            if (resolved.hiddenLabel) {
+            if (resolved.hiddenLabel || resolved.copyBlockedByPolicy) {
                 return false;
             }
             return processOnClickOrPress(position, view, view.getWidth() / 2f, (int) (view.getHeight() * .75f));
@@ -17013,14 +17097,20 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         ItemOptions o = ItemOptions.makeOptions(this, view);
         o.setScrimViewBackground(listView.getClipBackground(view));
         o.setLongPressSelectionEnabled(false);
-        if (view instanceof TextDetailCell) {
+        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        if (view instanceof TextDetailCell && baseResolved.canEyeToggle) {
             TextDetailCell cell = (TextDetailCell) view;
             o.add(R.drawable.msg_spoiler_off, LocaleController.getString(R.string.MirrlyPhonePeerReveal), () -> {
                 if (!cell.textView.isSpoilerAnimating()) {
                     AndroidUtilities.vibrateCursor(cell);
                     phoneTempRevealed = true;
+                    MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
                     cell.textView.reveal();
-                    MirrlyPhonePrivacyManager.ResolvedPhone revealedResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, true);
+                    MirrlyPhonePrivacyManager.ResolvedPhone revealedResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                            currentAccount, user, vcardPhone, true, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+                    );
                     isFragmentPhoneNumber = revealedResolved.isFragmentNumber;
                     if (phoneEyeDrawable != null) {
                         phoneEyeDrawable.setSlashed(true, true);
@@ -17061,66 +17151,81 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         if (user == null && userId == getUserConfig().getClientUserId()) {
             user = getUserConfig().getCurrentUser();
         }
-        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, false);
-        if (baseResolved.isSelf) {
-            phoneTempRevealed = !phoneTempRevealed;
-            AndroidUtilities.vibrateCursor(detailCell.getImageView());
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, phoneTempRevealed);
-            isFragmentPhoneNumber = resolved.isFragmentNumber;
-            if (phoneEyeDrawable != null) {
-                phoneEyeDrawable.setSlashed(phoneTempRevealed, true);
-                detailCell.getImageView().setContentDescription(LocaleController.getString(
-                        phoneTempRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
-                ));
-            }
-            if (SharedConfig.animationsEnabled()) {
-                detailCell.textView.animate().cancel();
-                detailCell.textView.animate()
-                        .alpha(0f)
-                        .setDuration(85)
-                        .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
-                        .withEndAction(() -> {
-                            Object tag = detailCell.getTag();
-                            if (tag instanceof Integer && (int) tag == numberRow) {
-                                detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(R.string.TapToChangePhone), true);
-                            } else {
-                                detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
-                            }
-                            detailCell.textView.animate()
-                                    .alpha(1f)
-                                    .setDuration(165)
-                                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
-                                    .start();
-                        })
-                        .start();
+        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, false, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        if (!baseResolved.canEyeToggle) {
+            AndroidUtilities.shakeViewSpring(detailCell, 5f);
+            org.telegram.messenger.BotWebViewVibrationEffect.APP_ERROR.vibrate();
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPhoneEyeDisabledHint)).show();
+            return;
+        }
+        boolean nextRevealed = !MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, phoneTempRevealed);
+        phoneTempRevealed = nextRevealed;
+        if (nextRevealed) {
+            MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+        } else {
+            MirrlyPhonePrivacyManager.revokeTempReveal(currentAccount);
+        }
+        AndroidUtilities.vibrateCursor(detailCell.getImageView());
+
+        if (baseResolved.spoilered && !detailCell.textView.isSpoilerAnimating()) {
+            float rx = detailCell.getImageView().getLeft() + detailCell.getImageView().getWidth() / 2f - detailCell.textView.getLeft();
+            float ry = detailCell.getImageView().getTop() + detailCell.getImageView().getHeight() / 2f - detailCell.textView.getTop();
+            if (nextRevealed) {
+                detailCell.textView.revealAt(rx, ry);
             } else {
-                Object tag = detailCell.getTag();
-                if (tag instanceof Integer && (int) tag == numberRow) {
-                    detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(R.string.TapToChangePhone), true);
-                } else {
-                    detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
-                }
+                detailCell.textView.hideWithRipple(rx, ry);
+            }
+            MirrlyPhonePrivacyManager.ResolvedPhone effectiveResolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                    currentAccount, user, vcardPhone, nextRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
+            isFragmentPhoneNumber = effectiveResolved.isFragmentNumber;
+            if (phoneEyeDrawable != null) {
+                phoneEyeDrawable.setSlashed(nextRevealed, true);
+                detailCell.getImageView().setContentDescription(LocaleController.getString(
+                        nextRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
+                ));
             }
             return;
         }
-        if (baseResolved.spoilered && !detailCell.textView.isSpoilerAnimating()) {
-            AndroidUtilities.vibrateCursor(detailCell.getImageView());
-            float rx = detailCell.getImageView().getLeft() + detailCell.getImageView().getWidth() / 2f - detailCell.textView.getLeft();
-            float ry = detailCell.getImageView().getTop() + detailCell.getImageView().getHeight() / 2f - detailCell.textView.getTop();
-            if (!phoneTempRevealed) {
-                phoneTempRevealed = true;
-                detailCell.textView.revealAt(rx, ry);
+
+        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveUserPhone(
+                currentAccount, user, vcardPhone, nextRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+        );
+        isFragmentPhoneNumber = resolved.isFragmentNumber;
+        if (phoneEyeDrawable != null) {
+            phoneEyeDrawable.setSlashed(nextRevealed, true);
+            detailCell.getImageView().setContentDescription(LocaleController.getString(
+                    nextRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
+            ));
+        }
+        if (SharedConfig.animationsEnabled()) {
+            detailCell.textView.animate().cancel();
+            detailCell.textView.animate()
+                    .alpha(0f)
+                    .setDuration(85)
+                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                    .withEndAction(() -> {
+                        Object tag = detailCell.getTag();
+                        if (tag instanceof Integer && (int) tag == numberRow) {
+                            detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(R.string.TapToChangePhone), true);
+                        } else {
+                            detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
+                        }
+                        detailCell.textView.animate()
+                                .alpha(1f)
+                                .setDuration(165)
+                                .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                                .start();
+                    })
+                    .start();
+        } else {
+            Object tag = detailCell.getTag();
+            if (tag instanceof Integer && (int) tag == numberRow) {
+                detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(R.string.TapToChangePhone), true);
             } else {
-                phoneTempRevealed = false;
-                detailCell.textView.hideWithRipple(rx, ry);
-            }
-            MirrlyPhonePrivacyManager.ResolvedPhone effectiveResolved = MirrlyPhonePrivacyManager.resolveUserPhone(currentAccount, user, vcardPhone, phoneTempRevealed);
-            isFragmentPhoneNumber = effectiveResolved.isFragmentNumber;
-            if (phoneEyeDrawable != null) {
-                phoneEyeDrawable.setSlashed(phoneTempRevealed, true);
-                detailCell.getImageView().setContentDescription(LocaleController.getString(
-                        phoneTempRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
-                ));
+                detailCell.setTextAndValue(resolved.displayText, LocaleController.getString(isFragmentPhoneNumber ? R.string.AnonymousNumber : R.string.PhoneMobile), false);
             }
         }
     }
@@ -17187,6 +17292,87 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         return false;
     }
 
+    @Nullable
+    private CharSequence[] resolvePeerIdDisplay() {
+        long targetId = userId != 0 ? userId : chatId;
+        if (targetId == 0) {
+            return null;
+        }
+        int dc = resolveProfileDatacenterId();
+        String subtitle;
+        if (dc > 0) {
+            subtitle = org.telegram.messenger.mirrly.MirrlyDatacenterController.formatDCDetailedLabel(dc);
+        } else if (userId != 0) {
+            TLRPC.User targetUser = getMessagesController().getUser(userId);
+            boolean bot = targetUser != null ? targetUser.bot : isBot;
+            subtitle = LocaleController.getString(bot ? R.string.MirrlyProfileIdBot : R.string.MirrlyProfileIdAccount);
+        } else {
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            if (chat == null) {
+                chat = currentChat;
+            }
+            boolean isChannel = ChatObject.isChannelAndNotMegaGroup(chat);
+            subtitle = LocaleController.getString(isChannel ? R.string.MirrlyProfileIdChannel : R.string.MirrlyProfileIdGroup);
+        }
+        return new CharSequence[]{String.valueOf(targetId), subtitle};
+    }
+
+    private void onPeerIdRowTap(View view) {
+        long targetId = userId != 0 ? userId : chatId;
+        if (targetId == 0 || view == null) {
+            return;
+        }
+        AndroidUtilities.vibrateCursor(view);
+        MirrlyUiKit.copyTextWithBulletin(
+                this,
+                String.valueOf(targetId),
+                LocaleController.getString(R.string.MirrlyProfileIdCopied),
+                null,
+                resourcesProvider
+        );
+    }
+
+    private boolean onPeerIdRowLongPress(View view) {
+        long targetId = userId != 0 ? userId : chatId;
+        if (targetId == 0 || view == null) {
+            return false;
+        }
+        final String rawId = String.valueOf(targetId);
+        final int dc = resolveProfileDatacenterId();
+        final ItemOptions options = ItemOptions.makeOptions(this, view);
+        if (listView != null) {
+            options.setScrimViewBackground(listView.getClipBackground(view));
+        }
+        options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileIdCopyAction), () -> {
+            AndroidUtilities.vibrateCursor(view);
+            MirrlyUiKit.copyTextWithBulletin(this, rawId, LocaleController.getString(R.string.MirrlyProfileIdCopied), null, resourcesProvider);
+        });
+        if (chatId != 0) {
+            TLRPC.Chat chat = getMessagesController().getChat(chatId);
+            if (chat == null) {
+                chat = currentChat;
+            }
+            final String botApiId = ChatObject.isChannel(chat) ? ("-100" + chatId) : ("-" + chatId);
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileBotApiIdCopyAction), () -> {
+                AndroidUtilities.vibrateCursor(view);
+                MirrlyUiKit.copyTextWithBulletin(this, botApiId, LocaleController.getString(R.string.MirrlyProfileBotApiIdCopied), null, resourcesProvider);
+            });
+        }
+        if (isTopic && topicId != 0) {
+            final String topicIdText = String.valueOf(topicId);
+            options.add(R.drawable.msg_copy, LocaleController.getString(R.string.MirrlyProfileTopicIdCopyAction), () -> {
+                AndroidUtilities.vibrateCursor(view);
+                MirrlyUiKit.copyTextWithBulletin(this, topicIdText, LocaleController.getString(R.string.MirrlyProfileTopicIdCopied), null, resourcesProvider);
+            });
+        }
+        if (dc > 0) {
+            options.add(R.drawable.msg_stats, LocaleController.getString(R.string.MirrlyDatacenterStatusTitle), () ->
+                    presentFragment(new MirrlyDatacenterActivity(dc)));
+        }
+        options.show();
+        return true;
+    }
+
     private boolean editRow(View view, int position) {
         if (!myProfile) return false;
 
@@ -17220,7 +17406,9 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
             copyButton = getString(R.string.ProfileCopyUsername);
             copiedText = getString(R.string.UsernameCopied);
         } else if (position == phoneRow) {
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, phoneTempRevealed);
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, phoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_PROFILE
+            );
             textToCopy = resolved.canCopy ? resolved.copyValue : null;
             copiedText = getString(R.string.PhoneCopied);
         } else if (position == birthdayRow) {
@@ -17319,15 +17507,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
                 presentFragment(new UserInfoActivity());
             });
         } else if (position == phoneRow) {
+            itemOptions.add(R.drawable.msg_spoiler, LocaleController.getString(R.string.MirrlyPhoneActionOpenPrivacy), () -> {
+                presentFragment(new MirrlyProfileSettingsActivity());
+            });
             itemOptions.add(R.drawable.menu_storage_path, getString(R.string.ProfilePhoneEdit), () -> {
                 presentFragment(new ActionIntroActivity(ActionIntroActivity.ACTION_TYPE_CHANGE_PHONE_NUMBER));
             });
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, phoneTempRevealed);
-            if (!resolved.hiddenLabel) {
-                itemOptions.add(R.drawable.msg_spoiler, LocaleController.getString(R.string.MirrlySettingsProfileTitle), () -> {
-                    presentFragment(new MirrlyProfileSettingsActivity());
-                });
-            }
         } else if (position == birthdayRow) {
             itemOptions.add(R.drawable.msg_edit, getString(R.string.ProfileBirthdayChange), () -> {
                 showDialog(AlertsCreator.createBirthdayPickerDialog(getContext(), getString(R.string.EditProfileBirthdayTitle), getString(R.string.EditProfileBirthdayButton), userFull.birthday, birthday -> {
@@ -17773,6 +17958,12 @@ public class ProfileActivity extends BaseFragment implements NotificationCenter.
         span.setColor(color);
         spannableStringBuilder.setSpan(span, 0, spannableStringBuilder.length(), 0);
         return spannableStringBuilder;
+    }
+
+    public boolean isRawPeerNoForwards() {
+        return currentChat != null ?
+            getMessagesController().isRawChatNoForwards(currentChat) :
+            getMessagesController().isRawUserNoForwards(userInfo);
     }
 
     public boolean isPeerNoForwards() {

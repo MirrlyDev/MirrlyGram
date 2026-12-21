@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Telegram Channel & Announcements (@WhyOKyHb)
+    url: https://t.me/WhyOKyHb
+    about: Releases, news, and quick feedback in Telegram
+  - name: Mirrly TG Proxy Repository
+    url: https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy
+    about: Standalone anti-DPI SOCKS5/MTProto proxy companion app

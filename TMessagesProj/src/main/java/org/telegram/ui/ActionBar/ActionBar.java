@@ -991,7 +991,7 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
             boolean liquidShaderActive,
             boolean resetToBase
     ) {
-        if (resetToBase) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()) {
             applyAdaptiveGlassContrast(0f);
             return;
         }
@@ -1097,19 +1097,19 @@ public class ActionBar extends FrameLayout implements FactorAnimator.Target, The
             for (SimpleTextView tv : titleTextView) {
                 if (tv != null) {
                     tv.clearAdaptiveHorizontalGradient();
-                    tv.setGlassOpticalHaloStrength(glassMode ? 0.35f : 0f);
+                    tv.setGlassOpticalHaloStrength(glassMode && org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled() ? 0.35f : 0f);
                     tv.setTextColor(baseTitle);
                     tv.setEmojiColor(baseTitle);
                 }
             }
             if (subtitleTextView != null) {
                 subtitleTextView.clearAdaptiveHorizontalGradient();
-                subtitleTextView.setGlassOpticalHaloStrength(glassMode ? 0.30f : 0f);
+                subtitleTextView.setGlassOpticalHaloStrength(glassMode && org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled() ? 0.30f : 0f);
                 subtitleTextView.setTextColor(baseSub);
             }
             if (additionalSubtitleTextView != null) {
                 additionalSubtitleTextView.clearAdaptiveHorizontalGradient();
-                additionalSubtitleTextView.setGlassOpticalHaloStrength(glassMode ? 0.30f : 0f);
+                additionalSubtitleTextView.setGlassOpticalHaloStrength(glassMode && org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled() ? 0.30f : 0f);
                 additionalSubtitleTextView.setTextColor(baseSub);
             }
             applyBackIconColorInternal(baseIcon);

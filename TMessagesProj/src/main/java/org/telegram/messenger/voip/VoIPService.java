@@ -946,6 +946,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		VoIPGroupNotification.hide(this);
 
 		if (joinConference != null) {
+			if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(true)) {
+				org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForActiveCallAsync(this);
+			}
 			final boolean mic = MessagesController.getGlobalMainSettings().getBoolean("callmiconstart", true);
 			if (!mic) {
 				micMute = true;
@@ -983,6 +986,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					AndroidUtilities.runOnUIThread(delayedStartOutgoingCall, 2000);
 				}
 			} else {
+				if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(true)) {
+					org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForActiveCallAsync(this);
+				}
 				micMute = true;
 				startGroupCall(0, null, false);
 				if (!isBtHeadsetConnected && !isHeadsetPlugged) {
@@ -1135,6 +1141,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void startOutgoingCall() {
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(false)) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForActiveCallAsync(this);
+		}
 		if (USE_CONNECTION_SERVICE && systemCallConnection != null) {
 			systemCallConnection.setDialing();
 		}
@@ -1309,6 +1318,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void requestVideoCall(boolean screencast) {
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(groupCall != null)) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.onVideoCallActivatedAsync(this);
+		}
 		if (tgVoip[CAPTURE_DEVICE_CAMERA] == null) {
 			return;
 		}
@@ -1419,6 +1431,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void setVideoState(boolean screencast, int state) {
+		if (state == Instance.VIDEO_STATE_ACTIVE
+				&& org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(groupCall != null)) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.onVideoCallActivatedAsync(this);
+		}
 		int index = screencast ? CAPTURE_DEVICE_SCREEN : CAPTURE_DEVICE_CAMERA;
 		int trueIndex = groupCall != null ? index : CAPTURE_DEVICE_CAMERA;
 		if (tgVoip[trueIndex] == null) {
@@ -2415,6 +2431,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 							TL_update.TL_updateGroupCallConnection updateGroupCallConnection = (TL_update.TL_updateGroupCallConnection) update;
 							if (!updateGroupCallConnection.presentation) {
 								myParams = updateGroupCallConnection.params;
+								logGroupCallTransportSummary("groupJoinUpdate", myParams);
 							}
 						}
 					}
@@ -2727,6 +2744,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 						for (TL_update.TL_updateGroupCallConnection upd : findUpdates(updates, TL_update.TL_updateGroupCallConnection.class)) {
 							if (!upd.presentation) {
 								myParams = upd.params;
+								logGroupCallTransportSummary("groupPollUpdate", myParams);
 							}
 						}
 
@@ -3261,6 +3279,28 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			createGroupInstance(CAPTURE_DEVICE_CAMERA, false, true);
 			return;
 		}
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(true)
+				&& org.telegram.messenger.mirrly.masque.MasqueProxyController.needsPreparationBeforeCallStart()) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureReadyForCallAsync(this, masqueReady -> {
+				if (sharedInstance != this || tgVoip[CAPTURE_DEVICE_CAMERA] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
+					return;
+				}
+				if (!masqueReady && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+					if (BuildVars.LOGS_ENABLED) {
+						FileLog.e("MASQUE not ready for group call; aborting to enforce strict MASQUE-only policy");
+					}
+					callFailed(Instance.ERROR_CONNECTION_SERVICE);
+					return;
+				}
+				OpusDred.whenReadyForGroupCall(currentAccount, () -> {
+					if (sharedInstance != this || tgVoip[CAPTURE_DEVICE_CAMERA] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
+						return;
+					}
+					createGroupInstance(CAPTURE_DEVICE_CAMERA, false, true);
+				});
+			});
+			return;
+		}
 		OpusDred.whenReadyForGroupCall(currentAccount, () -> {
 			if (sharedInstance != this || tgVoip[CAPTURE_DEVICE_CAMERA] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
 				return;
@@ -3270,6 +3310,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void createGroupInstance(int type, boolean switchAccount, boolean isFirst) {
+		createGroupInstance(type, switchAccount, isFirst, true);
+	}
+
+	private void createGroupInstance(int type, boolean switchAccount, boolean isFirst, boolean allowMasqueRetry) {
 		if (switchAccount) {
 			mySource[type] = 0;
 			if (type == CAPTURE_DEVICE_CAMERA) {
@@ -3305,7 +3349,26 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 			final boolean[] first = new boolean[] { isFirst };
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip_" + type + "_" + logId) : VoIPHelper.getLogFilePath(logId, false);
-			Instance.Proxy voipProxy = obtainVoipProxyIfEnabled();
+			Instance.Proxy voipProxy = obtainVoipProxyIfEnabled(true);
+			if (voipProxy == null && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+				if (allowMasqueRetry) {
+					org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureReadyForCallAsync(this, masqueReady -> {
+						if (sharedInstance != this || tgVoip[type] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
+							return;
+						}
+						if (!masqueReady && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+							FileLog.e("VoIPService: aborting group call because MASQUE proxy is unavailable");
+							callFailed(Instance.ERROR_CONNECTION_SERVICE);
+							return;
+						}
+						createGroupInstance(type, switchAccount, isFirst, false);
+					});
+					return;
+				}
+				FileLog.e("VoIPService: aborting group call because MASQUE proxy is unavailable");
+				callFailed(Instance.ERROR_CONNECTION_SERVICE);
+				return;
+			}
 			boolean groupNs = type == CAPTURE_DEVICE_CAMERA && SharedConfig.noiseSupression && org.telegram.messenger.mirrly.MirrlyConfig.isCallNoiseSuppressionEnabled();
 			tgVoip[type] = NativeInstance.makeGroup(logFilePath, captureDevice[type], type == CAPTURE_DEVICE_SCREEN, groupNs, (ssrc, json) -> {
 				if (type == CAPTURE_DEVICE_CAMERA) {
@@ -3359,7 +3422,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					broadcastUnknownParticipants(taskPtr, unknown);
 				});
 			}, conference != null, type == CAPTURE_DEVICE_SCREEN ? CallAudioDevice.MODE_LEGACY : CallAudioDevice.getMode(currentAccount), GroupCallEngine.isReference(currentAccount),
-				type == CAPTURE_DEVICE_SCREEN ? OpusDred.GroupSettings.NONE : OpusDred.forGroupCall(currentAccount), voipProxy);
+				type == CAPTURE_DEVICE_SCREEN
+						? OpusDred.GroupSettings.NONE
+						: (org.telegram.messenger.mirrly.MirrlyConfig.getCallAudioBitrateKbps() >= 96 ? OpusDred.GroupSettings.NONE : OpusDred.forGroupCall(currentAccount)), voipProxy);
 			tgVoip[type].setOnStateUpdatedListener((state, inTransition) -> updateConnectionState(type, state, inTransition));
 			if (type == CAPTURE_DEVICE_CAMERA) {
 				tgVoip[type].setBroadcastStateCallback((playing, isUnified) -> AndroidUtilities.runOnUIThread(() -> onBroadcastStateChanged(playing, isUnified)));
@@ -3666,6 +3731,27 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			AndroidUtilities.cancelRunOnUIThread(timeoutRunnable);
 			timeoutRunnable = null;
 		}
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(false)
+				&& org.telegram.messenger.mirrly.masque.MasqueProxyController.needsPreparationBeforeCallStart()) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureReadyForCallAsync(this, masqueReady -> {
+				if (sharedInstance != VoIPService.this || privateCall == null || tgVoip[CAPTURE_DEVICE_CAMERA] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
+					return;
+				}
+				if (!masqueReady && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+					if (BuildVars.LOGS_ENABLED) {
+						FileLog.e("MASQUE not ready for 1:1 call; aborting to enforce strict MASQUE-only policy");
+					}
+					callFailed(Instance.ERROR_CONNECTION_SERVICE);
+					return;
+				}
+				initiateActualEncryptedCallInternal(true);
+			});
+			return;
+		}
+		initiateActualEncryptedCallInternal(true);
+	}
+
+	private void initiateActualEncryptedCallInternal(boolean allowMasqueRetry) {
 		try {
 			if (BuildVars.LOGS_ENABLED) {
 				FileLog.d("InitCall: keyID=" + keyFingerprint);
@@ -3720,33 +3806,75 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 
 			final SharedPreferences preferences = MessagesController.getGlobalMainSettings();
 
+			final Instance.Proxy voipProxy = obtainVoipProxyIfEnabled(false);
+			if (voipProxy == null && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+				if (allowMasqueRetry) {
+					org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureReadyForCallAsync(this, masqueReady -> {
+						if (sharedInstance != VoIPService.this || privateCall == null || tgVoip[CAPTURE_DEVICE_CAMERA] != null || currentState == STATE_ENDED || currentState == STATE_HANGING_UP) {
+							return;
+						}
+						if (!masqueReady && !org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()) {
+							if (BuildVars.LOGS_ENABLED) {
+								FileLog.e("MASQUE proxy unavailable for 1:1 call after recovery; aborting");
+							}
+							callFailed(Instance.ERROR_CONNECTION_SERVICE);
+							return;
+						}
+						initiateActualEncryptedCallInternal(false);
+					});
+					return;
+				}
+				if (BuildVars.LOGS_ENABLED) {
+					FileLog.e("MASQUE proxy unavailable for 1:1 call; aborting to enforce strict MASQUE-only policy");
+				}
+				callFailed(Instance.ERROR_CONNECTION_SERVICE);
+				return;
+			}
+			final boolean masqueAttached = voipProxy != null;
+
 			// config
 			final MessagesController messagesController = MessagesController.getInstance(currentAccount);
-			final double initializationTimeout = messagesController.callConnectTimeout / 1000.0;
-			final double receiveTimeout = messagesController.callPacketTimeout / 1000.0;
-			final int voipDataSaving = convertDataSavingMode(preferences.getInt("VoipDataSaving", VoIPHelper.getDataSavingDefault()));
+			final int timeoutBoostSec = org.telegram.messenger.mirrly.MirrlyConfig.getCallTimeoutBoostSec();
+			final double initializationTimeout = (messagesController.callConnectTimeout / 1000.0) + timeoutBoostSec;
+			final double receiveTimeout = (messagesController.callPacketTimeout / 1000.0) + timeoutBoostSec;
+			final int voipDataSaving = Instance.DATA_SAVING_NEVER;
 			final Instance.ServerConfig serverConfig = Instance.getGlobalServerConfig();
 			final boolean enableAec = org.telegram.messenger.mirrly.MirrlyConfig.isCallEchoCancellationEnabled() && !(sysAecAvailable && serverConfig.useSystemAec);
 			final boolean enableNs = org.telegram.messenger.mirrly.MirrlyConfig.isCallNoiseSuppressionEnabled() && !(sysNsAvailable && serverConfig.useSystemNs);
 			final boolean enableAgc = org.telegram.messenger.mirrly.MirrlyConfig.isCallAutoGainControlEnabled();
+			final boolean allowP2p = !masqueAttached && privateCall.p2p_allowed;
+			final boolean enableStunMarking = org.telegram.messenger.mirrly.MirrlyConfig.resolveCallEnableStunMarking(serverConfig.enableStunMarking);
 			final String logFilePath = BuildVars.DEBUG_VERSION ? VoIPHelper.getLogFilePath("voip" + privateCall.id) : VoIPHelper.getLogFilePath("" + privateCall.id, false);
 			final String statsLogFilePath = VoIPHelper.getLogFilePath("" + privateCall.id, true);
-			final String customParametersJson = org.telegram.messenger.mirrly.MirrlyConfig.buildVoipCustomParametersJson(privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data);
-			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, privateCall.p2p_allowed, enableAec, enableNs, enableAgc, false, serverConfig.enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, customParametersJson);
+			final String customParametersJson = org.telegram.messenger.mirrly.MirrlyConfig.buildVoipCustomParametersJson(privateCall.custom_parameters == null ? "" : privateCall.custom_parameters.data, masqueAttached);
+			final boolean allowTcp = true;
+			final Instance.Config config = new Instance.Config(initializationTimeout, receiveTimeout, voipDataSaving, allowP2p, enableAec, enableNs, enableAgc, false, enableStunMarking, logFilePath, statsLogFilePath, privateCall.protocol.max_layer, customParametersJson, allowTcp);
+			FileLog.d("VoIPService 1:1 config: masqueAttached=" + masqueAttached
+					+ " sysVpnBypass=" + org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn()
+					+ " allowP2p=" + allowP2p + " (server=" + privateCall.p2p_allowed + ")"
+					+ " allowTcp=" + allowTcp
+					+ " initTimeout=" + initializationTimeout + " recvTimeout=" + receiveTimeout
+					+ " endpointsCount=" + privateCall.connections.size()
+					+ " libVer=" + (privateCall.protocol.library_versions != null && !privateCall.protocol.library_versions.isEmpty() ? privateCall.protocol.library_versions.get(0) : "?"));
 			lastLogFilePath = logFilePath;
 
 			// persistent state
 			final String persistentStateFilePath = new File(ApplicationLoader.applicationContext.getCacheDir(), "voip_persistent_state.json").getAbsolutePath();
 
 			// endpoints
-			final boolean dbgForceTcp = preferences.getBoolean("dbg_force_tcp_in_calls", false);
-			final boolean forceTcp = org.telegram.messenger.mirrly.MirrlyConfig.isCallForceTcpEnabled() || dbgForceTcp;
-			final int endpointType = forceTcp ? Instance.ENDPOINT_TYPE_TCP_RELAY : Instance.ENDPOINT_TYPE_UDP_RELAY;
+			final boolean dbgForceTcp = false;
+			final int endpointType = dbgForceTcp ? Instance.ENDPOINT_TYPE_TCP_RELAY : Instance.ENDPOINT_TYPE_UDP_RELAY;
 			final Instance.Endpoint[] endpoints = new Instance.Endpoint[privateCall.connections.size()];
 			ArrayList<Long> reflectorIds = new ArrayList<>();
 			for (int i = 0; i < endpoints.length; i++) {
 				final TLRPC.PhoneConnection connection = privateCall.connections.get(i);
 				endpoints[i] = new Instance.Endpoint(connection instanceof TLRPC.TL_phoneConnectionWebrtc, connection.id, connection.ip, connection.ipv6, connection.port, endpointType, connection.peer_tag, connection.turn, connection.stun, connection.username, connection.password, connection.tcp);
+				if (BuildVars.LOGS_ENABLED) {
+					FileLog.d("VoIPService call endpoint[" + i + "]: rtc=" + (connection instanceof TLRPC.TL_phoneConnectionWebrtc)
+							+ " hasIp=" + !TextUtils.isEmpty(connection.ip)
+							+ " hasIpv6=" + !TextUtils.isEmpty(connection.ipv6)
+							+ " port=" + connection.port + " turn=" + connection.turn + " stun=" + connection.stun + " tcp=" + connection.tcp);
+				}
 				if (connection instanceof TLRPC.TL_phoneConnection) {
 					reflectorIds.add(((TLRPC.TL_phoneConnection) connection).id);
 				}
@@ -3761,7 +3889,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					endpoints[i].reflectorId = reflectorIdMapping.getOrDefault(endpoints[i].id, 0);
 				}
 			}
-			if (dbgForceTcp && !org.telegram.messenger.mirrly.MirrlyConfig.isCallForceTcpEnabled()) {
+			if (dbgForceTcp) {
 				AndroidUtilities.runOnUIThread(() -> Toast.makeText(VoIPService.this, "This call uses TCP which will degrade its quality.", Toast.LENGTH_SHORT).show());
 			}
 
@@ -3783,7 +3911,6 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				}
 			}
 			// init
-			Instance.Proxy voipProxy = obtainVoipProxyIfEnabled();
 			NativeInstance.setOwnAudioLevelMeter(true);
 			tgVoip[CAPTURE_DEVICE_CAMERA] = Instance.makeInstance(privateCall.protocol.library_versions.get(0), config, persistentStateFilePath, endpoints, voipProxy, getNetworkType(), encryptionKey, remoteSink[CAPTURE_DEVICE_CAMERA], captureDevice[CAPTURE_DEVICE_CAMERA], (uids, levels, voice) -> {
 				if (sharedInstance == null || privateCall == null) {
@@ -3792,7 +3919,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				// tgcalls gives the peer's level only: the own one is measured on the recorded samples
 				NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.webRtcMicAmplitudeEvent, Math.max(levels[0], NativeInstance.getOwnAudioLevel()));
 				NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.webRtcSpeakerAmplitudeEvent, levels[1]);
-			}, CallAudioDevice.getMode(currentAccount), OpusDred.weightsForPrivateCall(currentAccount));
+			}, CallAudioDevice.getMode(currentAccount), org.telegram.messenger.mirrly.MirrlyConfig.getCallAudioBitrateKbps() >= 96 ? null : OpusDred.weightsForPrivateCall(currentAccount));
 			tgVoip[CAPTURE_DEVICE_CAMERA].setOnStateUpdatedListener(this::onConnectionStateChanged);
 			tgVoip[CAPTURE_DEVICE_CAMERA].setOnSignalBarsUpdatedListener(this::onSignalBarCountChanged);
 			tgVoip[CAPTURE_DEVICE_CAMERA].setOnSignalDataListener(this::onSignalingData);
@@ -4412,7 +4539,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				} else {
 					vibrate = prefs.getInt("vibrate_calls", 0);
 				}
-				if (!MirrlyConfig.isDisableAllVibrations() && ((vibrate != 2 && vibrate != 4 && (am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL)) || (vibrate == 4 && am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE))) {
+				if (!org.telegram.messenger.mirrly.MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_CALLS) && ((vibrate != 2 && vibrate != 4 && (am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL)) || (vibrate == 4 && am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE))) {
 					vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
 					long duration = 700;
 					if (vibrate == 1) {
@@ -4437,8 +4564,45 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 	}
 
-	private Instance.Proxy obtainVoipProxyIfEnabled() {
-		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+	private void logGroupCallTransportSummary(String source, TLRPC.TL_dataJSON params) {
+		if (!BuildVars.LOGS_ENABLED || params == null || TextUtils.isEmpty(params.data)) {
+			return;
+		}
+		try {
+			org.json.JSONObject root = new org.json.JSONObject(params.data);
+			org.json.JSONObject transport = root.optJSONObject("transport");
+			org.json.JSONArray candidates = transport != null ? transport.optJSONArray("candidates") : null;
+			if (candidates == null) {
+				FileLog.d("VoIPService: " + source + " has no candidates");
+				return;
+			}
+			StringBuilder sb = new StringBuilder();
+			for (int i = 0; i < candidates.length(); i++) {
+				org.json.JSONObject c = candidates.optJSONObject(i);
+				if (c == null) continue;
+				if (sb.length() > 0) sb.append(", ");
+				String ipStr = c.optString("ip", "");
+				String fam = TextUtils.isEmpty(ipStr) ? "" : (ipStr.indexOf(':') >= 0 ? "/v6" : "/v4");
+				sb.append(c.optString("protocol", "?")).append(fam)
+						.append(':').append(c.optString("port", "?"));
+				String tcpType = c.optString("tcptype", "");
+				if (!TextUtils.isEmpty(tcpType)) {
+					sb.append('/').append(tcpType);
+				}
+			}
+			FileLog.d("VoIPService: " + source + " candidates=[" + sb + "]");
+		} catch (Throwable t) {
+			FileLog.d("VoIPService: " + source + " candidate parse err=" + t.getClass().getSimpleName());
+		}
+	}
+
+	private Instance.Proxy obtainVoipProxyIfEnabled(boolean isGroupCall) {
+		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(isGroupCall)) {
+			if (BuildVars.LOGS_ENABLED) {
+				FileLog.d("VoIPService: obtainVoipProxy bypassed (group=" + isGroupCall
+						+ ", voipEnabled=" + org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()
+						+ ", vpnBypass=" + org.telegram.messenger.mirrly.MirrlyConfig.isMasqueBypassedBySystemVpn() + ")");
+			}
 			return null;
 		}
 		if (!acquiredVoipProxy) {
@@ -4449,7 +4613,18 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			org.telegram.messenger.mirrly.masque.MasqueProxyController.ensureRunningForExistingLease(ApplicationLoader.applicationContext);
 		}
 		int port = org.telegram.messenger.mirrly.masque.MasqueProxyController.getSocksPort();
-		if (org.telegram.messenger.mirrly.masque.MasqueProxyController.isRunning() && port > 0) {
+		boolean running = org.telegram.messenger.mirrly.masque.MasqueProxyController.isRunning();
+		org.telegram.messenger.mirrly.masque.MasqueNativeEngine.EngineStatus masqueStatus = org.telegram.messenger.mirrly.masque.MasqueProxyController.getStatusSnapshot();
+		FileLog.d("VoIPService: obtainVoipProxy result (group=" + isGroupCall
+				+ ", running=" + running + ", port=" + port
+				+ ", phase=" + masqueStatus.phase
+				+ ", transport=" + masqueStatus.transport
+				+ ", v4=" + masqueStatus.ipv4Available
+				+ ", v6=" + masqueStatus.ipv6Available
+				+ ", tx=" + masqueStatus.txBytes
+				+ ", rx=" + masqueStatus.rxBytes
+				+ ", err=" + masqueStatus.errorMessage + ")");
+		if (running && port > 0) {
 			return new Instance.Proxy("127.0.0.1", port, "", "");
 		}
 		return null;
@@ -4460,6 +4635,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		if (acquiredVoipProxy) {
 			acquiredVoipProxy = false;
 			org.telegram.messenger.mirrly.masque.MasqueProxyController.releaseForCall();
+		} else {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.cancelCallPreparation();
 		}
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("=============== VoIPService STOPPING ===============");
@@ -4637,6 +4814,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void acceptIncomingCall() {
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(false)) {
+			org.telegram.messenger.mirrly.masque.MasqueProxyController.prepareForActiveCallAsync(this);
+		}
 		updateCurrentForegroundType();
 		MessagesController.getInstance(currentAccount).ignoreSetOnline = false;
 		stopRinging();
@@ -4881,7 +5061,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private static String sanitizeServerCallConfig(String rawJson) {
-		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled() || TextUtils.isEmpty(rawJson)) {
+		if (!org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEffective() || TextUtils.isEmpty(rawJson)) {
 			return rawJson;
 		}
 		try {
@@ -4978,7 +5158,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	@Override
 	public void onCreate() {
 		super.onCreate();
-		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+		if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(false)
+				&& org.telegram.messenger.mirrly.MirrlyConfig.isMasquePrewarmOnCall()) {
 			org.telegram.messenger.mirrly.masque.MasqueProxyController.prewarmForCallAsync(this);
 		}
 		if (BuildVars.LOGS_ENABLED) {
@@ -5760,6 +5941,16 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void callFailed(String error) {
+		org.telegram.messenger.mirrly.masque.MasqueNativeEngine.EngineStatus masqueStatus = org.telegram.messenger.mirrly.masque.MasqueProxyController.getStatusSnapshot();
+		FileLog.e("VoIPService: callFailed error=" + error
+				+ " group=" + (groupCall != null)
+				+ " currentState=" + currentState
+				+ " lastError=" + (tgVoip[CAPTURE_DEVICE_CAMERA] != null ? tgVoip[CAPTURE_DEVICE_CAMERA].getLastError() : "null")
+				+ " masquePhase=" + masqueStatus.phase
+				+ " masqueTransport=" + masqueStatus.transport
+				+ " masqueTx=" + masqueStatus.txBytes
+				+ " masqueRx=" + masqueStatus.rxBytes
+				+ " masqueErr=" + masqueStatus.errorMessage);
 		if (privateCall != null) {
 			if (BuildVars.LOGS_ENABLED) {
 				FileLog.d("Discarding failed call");
@@ -5813,6 +6004,13 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void onConnectionStateChanged(int newState, boolean inTransition) {
+		org.telegram.messenger.mirrly.masque.MasqueNativeEngine.EngineStatus masqueStatus = org.telegram.messenger.mirrly.masque.MasqueProxyController.getStatusSnapshot();
+		FileLog.d("VoIPService: onConnectionStateChanged newState=" + newState
+				+ " inTransition=" + inTransition
+				+ " group=" + (groupCall != null)
+				+ " masquePhase=" + masqueStatus.phase
+				+ " masqueTx=" + masqueStatus.txBytes
+				+ " masqueRx=" + masqueStatus.rxBytes);
 		AndroidUtilities.runOnUIThread(() -> {
 			if (convertingVoip != null) {
 				return;
@@ -5842,7 +6040,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					wasEstablished = true;
 					if (!isProximityNear && !privateCall.video) {
 						try {
-							LaunchActivity.getLastFragment().getFragmentView().performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+							org.telegram.messenger.mirrly.MirrlyHaptics.performKeyboardTap(LaunchActivity.getLastFragment().getFragmentView());
 						} catch (Exception ignore) {}
 					}
 					AndroidUtilities.runOnUIThread(new Runnable() {

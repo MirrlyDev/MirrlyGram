@@ -183,7 +183,7 @@ impl AutomaticEndpointPolicy {
 
     fn prefixes(self) -> Vec<u8> {
         match self.pool {
-            EndpointPool::Free => vec![198, 199],
+            EndpointPool::Free => vec![199, 198],
             EndpointPool::WarpPlus => vec![199],
         }
     }

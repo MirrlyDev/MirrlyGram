@@ -21,6 +21,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.mirrly.GlassContrastConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.SimpleActionBarMenu;
@@ -136,6 +137,7 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
     public void onResume() {
         super.onResume();
         updateParallaxState(true);
+        forceRefreshAdaptiveHeader();
         if (!hasResumedOnce) {
             hasResumedOnce = true;
             return;
@@ -333,21 +335,33 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
         adaptiveTickPosted = false;
     }
 
+    protected void forceRefreshAdaptiveHeader() {
+        lastSettingsAdaptiveScrollSig = Integer.MIN_VALUE;
+        updateSimpleActionBarAdaptiveContrast(true);
+    }
+
     private void updateSimpleActionBarAdaptiveContrast(boolean forceSample) {
         if (simpleActionBar == null || listView == null || contentView == null) {
             return;
         }
-        if (!BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, getResourceProvider())) {
-            if (adaptiveBackFactor > 0.001f || adaptiveTitleFactor > 0.001f || adaptiveMenuFactor > 0.001f) {
+        final boolean blurActive = BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, getResourceProvider());
+        final boolean zoneActive = GlassContrastConfig.isZoneEnabled(GlassContrastConfig.ZONE_PROFILE_AND_SETTINGS)
+                && (blurActive || GlassContrastConfig.isWorkWithoutBlur());
+        if (!zoneActive) {
+            if (adaptiveBackFactor > 0.001f || adaptiveTitleFactor > 0.001f || adaptiveMenuFactor > 0.001f || forceSample) {
                 adaptiveBackTarget = adaptiveTitleTarget = adaptiveMenuTarget = 0f;
                 adaptiveBackFactor = adaptiveTitleFactor = adaptiveMenuFactor = 0f;
-                simpleActionBar.applyAdaptiveGlassContrast(0f);
+                simpleActionBar.updateSmartAdaptiveGlassContrast(
+                        listView, 0, null, null,
+                        contentView.getWidth(), contentView.getHeight(),
+                        0f, false, true
+                );
             }
             return;
         }
 
         final long now = SystemClock.uptimeMillis();
-        if (forceSample || (now - lastAdaptiveSampleMs >= 115L)) {
+        if (forceSample || (now - lastAdaptiveSampleMs >= 95L)) {
             lastAdaptiveSampleMs = now;
             final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(listView);
             if (!forceSample && scrollSig == lastSettingsAdaptiveScrollSig) {
@@ -357,7 +371,9 @@ public abstract class MirrlyBaseSettingsFragment extends BaseFragment {
             if (adaptiveBarColors == null) {
                 adaptiveBarColors = BlurredBackgroundProviderImpl.simpleActionBar(getResourceProvider());
             }
-            final int glassBg = adaptiveBarColors.getBackgroundColor();
+            final int glassBg = blurActive
+                    ? adaptiveBarColors.getBackgroundColor()
+                    : Theme.multAlpha(Theme.getColor(Theme.key_windowBackgroundWhite, getResourceProvider()), 0.92f);
             final float backdropLuma = GlassContrastHelper.computeLuminance(Theme.getColor(Theme.key_windowBackgroundGray, getResourceProvider()));
             final boolean liquidActive = org.telegram.messenger.mirrly.MirrlyConfig.isGlassLiquidEnabled();
 

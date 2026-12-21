@@ -45,15 +45,19 @@ import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.mirrly.MirrlyBottomBarPluginRegistry;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
+import org.telegram.ui.ActionBar.SimpleActionBarMenu;
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem;
 import org.telegram.ui.ActionBar.SimpleTextView;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Components.AnimatedFloat;
+import org.telegram.ui.Components.BottomBarTutorialOverlay;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.IconBackgroundColors;
@@ -69,6 +73,7 @@ import org.telegram.ui.Components.UniversalRecyclerView;
 import org.telegram.ui.Components.ViewPagerFixed;
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl;
 import org.telegram.ui.Components.blur3.utils.Blur3Utils;
+import org.telegram.ui.Components.chat.ViewPositionWatcher;
 import org.telegram.ui.Components.voip.CellFlickerDrawable;
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
 import org.telegram.utils.glass.GlassEngine;
@@ -78,8 +83,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
-
-import me.vkryl.core.reference.ReferenceList;
 
 /**
  * Modular MirrlyGram interface customization screen featuring 4 liquid-glass tabs
@@ -96,7 +99,6 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
     private static final int ID_HOME_PREVIEW = 100;
     private static final int ID_HOME_HIDE_STORIES = 101;
-    private static final int ID_HOME_HIDE_ARCHIVE = 102;
     private static final int ID_HOME_TOP_THEME = 103;
     private static final int ID_HOME_SETTINGS_CIRCLE_MODE = 104;
     private static final int ID_HOME_RESET = 105;
@@ -105,9 +107,10 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     private static final int ID_HOME_TOP_PROXY = 108;
     private static final int ID_HOME_TOP_GHOST = 1081;
     private static final int ID_HOME_TOP_DONATE = 109;
+    private static final int ID_HOME_TOP_DOWNLOADS = 115;
     private static final int ID_HOME_TOP_MORE = 110;
-    private static final int ID_HOME_SHOW_REG_DATE = 111;
     private static final int ID_HOME_PREDICTIVE_BACK = 112;
+    private static final int ID_HOME_NEW_TOP_BAR = 114;
 
     private static final int ID_BAR_PREVIEW = 200;
     private static final int ID_BAR_DYNAMIC_STATUS = 201;
@@ -115,6 +118,8 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     private static final int ID_BAR_ALIGN_MODE = 203;
     private static final int ID_BAR_SLOT_BASE = 210;
     private static final int ID_BAR_RESET = 220;
+    private static final int ID_BAR_PLUGINS_EMPTY = 225;
+    private static final int ID_BAR_PLUGIN_BASE = 250;
 
     private static final int ID_DRAWER_PREVIEW = 300;
     private static final int ID_DRAWER_ITEM_BASE = 310;
@@ -129,6 +134,11 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     private static final int ID_SHEET_MODE_CUSTOM = 1003;
     private static final int ID_SHEET_PICK_CHAT = 1010;
     private static final int ID_SHEET_ACTION_BASE = 1100;
+    private static final int ID_PLUGIN_SHEET_MODE_BAR = 1201;
+    private static final int ID_PLUGIN_SHEET_MODE_CIRCLE = 1202;
+    private static final int ID_PLUGIN_SHEET_MODE_HIDDEN = 1203;
+    private static final int ID_PLUGIN_SHEET_FORGET = 1204;
+    private static final int ID_MENU_HELP = 1;
 
     private final int initialTab;
     private FrameLayout rootLayout;
@@ -136,13 +146,21 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     private IconTabSwitcher iconTabsView;
     private FrameLayout tabsContainer;
     private View listTopOverlay;
-    private final ReferenceList<TabListView> listViews = new ReferenceList<>();
+    @Nullable private SimpleActionBarMenuItem helpMenuItem;
+    @Nullable private BottomBarTutorialOverlay tutorialOverlay;
+    private final ArrayList<TabListView> listViews = new ArrayList<>();
+    private final ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> currentPluginBarTabs = new ArrayList<>();
+    private final RectF tmpAnchorBounds = new RectF();
+    private final RectF tmpLocalPreviewBounds = new RectF();
 
     private int insetTop;
     private int insetBottom;
     private boolean hasResumedOnce = false;
+    private boolean bottomBarTutorialShownThisSession = false;
     private int shakeShiftDp = 6;
     private int lastSubtitleTab = -1;
+
+    private final Runnable showBottomBarTutorialRunnable = this::showBottomBarTutorialIfReady;
 
     public MirrlyInterfaceSettingsActivity() {
         this(TAB_HOME);
@@ -167,18 +185,37 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         global.addObserver(this, NotificationCenter.mirrlyMessageMenuConfigChanged);
         global.addObserver(this, NotificationCenter.didSetNewTheme);
         global.addObserver(this, NotificationCenter.mirrlyGlassSettingsDidChange);
+        global.addObserver(this, NotificationCenter.pluginsUpdated);
+        NotificationCenter accountCenter = getNotificationCenter();
+        accountCenter.addObserver(this, NotificationCenter.callTabsVisibleToggled);
+        accountCenter.addObserver(this, NotificationCenter.appConfigUpdated);
         return super.onFragmentCreate();
     }
 
     @Override
     public void onFragmentDestroy() {
+        AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
+        if (tutorialOverlay != null) {
+            tutorialOverlay.resetImmediate();
+        }
+        listViews.clear();
         NotificationCenter global = NotificationCenter.getGlobalInstance();
         global.removeObserver(this, NotificationCenter.mirrlyInterfaceSettingsChanged);
         global.removeObserver(this, NotificationCenter.mirrlyBottomBarConfigChanged);
         global.removeObserver(this, NotificationCenter.mirrlyMessageMenuConfigChanged);
         global.removeObserver(this, NotificationCenter.didSetNewTheme);
         global.removeObserver(this, NotificationCenter.mirrlyGlassSettingsDidChange);
+        global.removeObserver(this, NotificationCenter.pluginsUpdated);
+        NotificationCenter accountCenter = getNotificationCenter();
+        accountCenter.removeObserver(this, NotificationCenter.callTabsVisibleToggled);
+        accountCenter.removeObserver(this, NotificationCenter.appConfigUpdated);
         super.onFragmentDestroy();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
     }
 
     @Override
@@ -186,13 +223,39 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         super.onResume();
         if (!hasResumedOnce) {
             hasResumedOnce = true;
+            if (pager != null && pager.getCurrentPosition() == TAB_BOTTOM_BAR) {
+                maybeScheduleBottomBarTutorial(240L);
+            }
             return;
         }
-        for (TabListView lv : listViews) {
-            if (lv.adapter != null) {
+        for (int i = 0; i < listViews.size(); i++) {
+            TabListView lv = listViews.get(i);
+            if (lv != null && lv.adapter != null) {
                 lv.adapter.update(true);
             }
         }
+        if (pager != null && pager.getCurrentPosition() == TAB_BOTTOM_BAR) {
+            maybeScheduleBottomBarTutorial(220L);
+        }
+    }
+
+    @Override
+    public void onTransitionAnimationEnd(boolean isOpen, boolean backward) {
+        super.onTransitionAnimationEnd(isOpen, backward);
+        if (isOpen && !backward && pager != null && pager.getCurrentPosition() == TAB_BOTTOM_BAR) {
+            maybeScheduleBottomBarTutorial(180L);
+        }
+    }
+
+    @Override
+    public boolean onBackPressed(boolean invoked) {
+        if (tutorialOverlay != null && tutorialOverlay.isShowing()) {
+            if (invoked) {
+                tutorialOverlay.dismiss(false, true);
+            }
+            return false;
+        }
+        return super.onBackPressed(invoked);
     }
 
     @Override
@@ -228,9 +291,17 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             public void onItemClick(int id) {
                 if (id == -1) {
                     finishFragment();
+                } else if (id == ID_MENU_HELP) {
+                    openBottomBarTutorialManual();
                 }
             }
         });
+        SimpleActionBarMenu menu = simpleActionBar.createMenu();
+        if (menu != null) {
+            helpMenuItem = menu.addItem(ID_MENU_HELP, R.drawable.outline_question_mark, getResourceProvider());
+            helpMenuItem.setContentDescription(LocaleController.getString(R.string.MirrlyBottomBarTutorialMenuAcc));
+            helpMenuItem.setShown(initialTab == TAB_BOTTOM_BAR, false);
+        }
 
         rootLayout = new FrameLayout(context) {
             @Override
@@ -245,7 +316,8 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             protected void dispatchDraw(@NonNull Canvas canvas) {
                 super.dispatchDraw(canvas);
                 if (!isPaused && ((pager != null && (pager.checkTabsAnimationInProgress() || pager.isManualScrolling() || isPagerTranslating()))
-                        || hasAnimatingPreviewUnderTabs())) {
+                        || hasAnimatingPreviewUnderTabs()
+                        || (tutorialOverlay != null && tutorialOverlay.isShowing() && tutorialOverlay.isAnimating()))) {
                     glassEngine.invalidate();
                 }
             }
@@ -359,6 +431,45 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         navigationBarFadeView.setBackground(getBaseSimpleGlass().createNavigationBarFadeDrawable(navigationBarFadeView));
         simpleActionBar.setBackground(null);
 
+        tutorialOverlay = new BottomBarTutorialOverlay(
+                context,
+                getResourceProvider(),
+                new BottomBarTutorialOverlay.Listener() {
+                    @Override
+                    public void onTutorialShownSettled() {
+                        MirrlyInterfaceConfig.consumeBottomBarTutorial();
+                    }
+
+                    @Override
+                    public void onTutorialDismissed(boolean neverShowAgain) {
+                        if (neverShowAgain) {
+                            MirrlyInterfaceConfig.dismissBottomBarTutorialForever();
+                        } else {
+                            MirrlyInterfaceConfig.consumeBottomBarTutorial();
+                        }
+                    }
+
+                    @Override
+                    public boolean resolveAnchorRect(@NonNull RectF outRect) {
+                        return resolveBottomBarPreviewRect(outRect);
+                    }
+                }
+        );
+        tutorialOverlay.setBlurredBackground(
+                getBaseSimpleGlass().factory,
+                BlurredBackgroundProviderImpl.simpleActionBar(getResourceProvider())
+        );
+        tutorialOverlay.setInsets(insetTop, insetBottom, ActionBar.getCurrentActionBarHeight() + dp(44));
+        rootLayout.addView(tutorialOverlay, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT,
+                LayoutHelper.MATCH_PARENT,
+                Gravity.FILL
+        ));
+
+        if (initialTab == TAB_BOTTOM_BAR) {
+            maybeScheduleBottomBarTutorial(460L);
+        }
+
         return fragmentView = rootLayout;
     }
 
@@ -403,6 +514,9 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
     @Override
     public boolean isSwipeBackEnabled(MotionEvent event) {
+        if (tutorialOverlay != null && tutorialOverlay.isShowing()) {
+            return false;
+        }
         if (event != null && event.getY() <= ActionBar.getCurrentActionBarHeight() + dp(48)) {
             return true;
         }
@@ -433,6 +547,9 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 navigationBarFadeView.requestLayout();
             }
         }
+        if (tutorialOverlay != null) {
+            tutorialOverlay.setInsets(insetTop, insetBottom, insetTop + ActionBar.getCurrentActionBarHeight() + dp(44));
+        }
         for (TabListView lv : listViews) {
             lv.checkInsets();
         }
@@ -440,7 +557,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.didSetNewTheme || id == NotificationCenter.mirrlyGlassSettingsDidChange) {
+        if (id == NotificationCenter.didSetNewTheme) {
             if (rootLayout != null) {
                 ThemeBind.backgroundColor(rootLayout, Theme.key_windowBackgroundGray, getResourceProvider());
                 rootLayout.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray, getResourceProvider()));
@@ -456,9 +573,39 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             if (iconTabsView != null) {
                 iconTabsView.updateColors();
             }
+            if (tutorialOverlay != null) {
+                tutorialOverlay.updateColors();
+            }
             for (TabListView lv : listViews) {
                 if (lv.adapter != null) {
-                    lv.adapter.updateWithoutNotify();
+                    lv.adapter.update(false);
+                }
+                for (int i = 0; i < lv.getChildCount(); i++) {
+                    View child = lv.getChildAt(i);
+                    if (child instanceof Theme.Colorable) {
+                        ((Theme.Colorable) child).updateColors();
+                    }
+                }
+                lv.invalidate();
+            }
+        } else if (id == NotificationCenter.mirrlyGlassSettingsDidChange) {
+            if (simpleActionBar != null) {
+                simpleActionBar.updateButtonsGlassColors();
+                simpleActionBar.updateColors();
+                simpleActionBar.invalidate();
+            }
+            if (tabsContainer != null) {
+                tabsContainer.invalidate();
+            }
+            if (iconTabsView != null) {
+                iconTabsView.updateColors();
+            }
+            if (tutorialOverlay != null) {
+                tutorialOverlay.updateColors();
+            }
+            for (TabListView lv : listViews) {
+                if (lv.adapter != null) {
+                    lv.adapter.update(true);
                 }
                 for (int i = 0; i < lv.getChildCount(); i++) {
                     View child = lv.getChildAt(i);
@@ -470,7 +617,10 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             }
         } else if (id == NotificationCenter.mirrlyInterfaceSettingsChanged
                 || id == NotificationCenter.mirrlyBottomBarConfigChanged
-                || id == NotificationCenter.mirrlyMessageMenuConfigChanged) {
+                || id == NotificationCenter.mirrlyMessageMenuConfigChanged
+                || id == NotificationCenter.pluginsUpdated
+                || id == NotificationCenter.callTabsVisibleToggled
+                || id == NotificationCenter.appConfigUpdated) {
             for (TabListView lv : listViews) {
                 if (lv.adapter != null) {
                     lv.adapter.update(true);
@@ -495,6 +645,144 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         if (iconTabsView != null) {
             iconTabsView.setTargetPosition(clamped);
         }
+        if (helpMenuItem != null) {
+            helpMenuItem.setShown(clamped == TAB_BOTTOM_BAR, animated);
+        }
+        if (clamped == TAB_BOTTOM_BAR) {
+            maybeScheduleBottomBarTutorial(280L);
+        } else {
+            AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
+            if (tutorialOverlay != null && tutorialOverlay.isShowing()) {
+                tutorialOverlay.dismiss(false, animated);
+            }
+        }
+    }
+
+    private void maybeScheduleBottomBarTutorial(long delayMs) {
+        if (isPaused
+                || bottomBarTutorialShownThisSession
+                || pager == null
+                || pager.getCurrentPosition() != TAB_BOTTOM_BAR
+                || !MirrlyInterfaceConfig.shouldShowBottomBarTutorial()) {
+            return;
+        }
+        AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
+        AndroidUtilities.runOnUIThread(showBottomBarTutorialRunnable, delayMs);
+    }
+
+    private void showBottomBarTutorialIfReady() {
+        if (isPaused
+                || bottomBarTutorialShownThisSession
+                || tutorialOverlay == null
+                || tutorialOverlay.isShowing()
+                || pager == null
+                || pager.getCurrentPosition() != TAB_BOTTOM_BAR
+                || !MirrlyInterfaceConfig.shouldShowBottomBarTutorial()) {
+            return;
+        }
+        if (pager.isManualScrolling() || isPagerTranslating()) {
+            AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
+            AndroidUtilities.runOnUIThread(showBottomBarTutorialRunnable, 140L);
+            return;
+        }
+        bottomBarTutorialShownThisSession = true;
+        TabListView barList = findTabListView(TAB_BOTTOM_BAR);
+        if (barList != null && barList.computeVerticalScrollOffset() > dp(12)) {
+            barList.scrollToPosition(0);
+        }
+        tutorialOverlay.show();
+        glassEngine.invalidate();
+    }
+
+    private void openBottomBarTutorialManual() {
+        if (tutorialOverlay == null || pager == null) {
+            return;
+        }
+        if (tutorialOverlay.isShowing()) {
+            tutorialOverlay.dismiss(false, true);
+            return;
+        }
+        if (pager.getCurrentPosition() != TAB_BOTTOM_BAR) {
+            pager.scrollToPosition(TAB_BOTTOM_BAR);
+        }
+        bottomBarTutorialShownThisSession = true;
+        TabListView barList = findTabListView(TAB_BOTTOM_BAR);
+        if (barList != null && barList.computeVerticalScrollOffset() > dp(12)) {
+            if (barList.computeVerticalScrollOffset() > dp(600)) {
+                barList.scrollToPosition(0);
+            } else {
+                barList.smoothScrollToPosition(0);
+            }
+            AndroidUtilities.cancelRunOnUIThread(showBottomBarTutorialRunnable);
+            AndroidUtilities.runOnUIThread(() -> {
+                if (!isPaused && tutorialOverlay != null && pager != null && pager.getCurrentPosition() == TAB_BOTTOM_BAR) {
+                    tutorialOverlay.show();
+                    glassEngine.invalidate();
+                }
+            }, 190L);
+            return;
+        }
+        tutorialOverlay.show();
+        glassEngine.invalidate();
+    }
+
+    @Nullable
+    private TabListView findTabListView(int tabType) {
+        if (pager != null) {
+            for (int i = 0, n = pager.getChildCount(); i < n; i++) {
+                View child = pager.getChildAt(i);
+                if (child instanceof TabListView && ((TabListView) child).tabType == tabType && child.getParent() != null) {
+                    return (TabListView) child;
+                }
+            }
+        }
+        for (int i = listViews.size() - 1; i >= 0; i--) {
+            TabListView lv = listViews.get(i);
+            if (lv != null && lv.tabType == tabType && lv.getParent() != null) {
+                return lv;
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private MirrlyInterfacePreviews.BottomBarPreviewCell findBottomBarPreviewCell() {
+        TabListView barList = findTabListView(TAB_BOTTOM_BAR);
+        if (barList == null) {
+            return null;
+        }
+        for (int i = 0, count = barList.getChildCount(); i < count; i++) {
+            View child = barList.getChildAt(i);
+            if (child instanceof MirrlyInterfacePreviews.BottomBarPreviewCell) {
+                return (MirrlyInterfacePreviews.BottomBarPreviewCell) child;
+            }
+        }
+        return null;
+    }
+
+    private boolean resolveBottomBarPreviewRect(@NonNull RectF outRect) {
+        MirrlyInterfacePreviews.BottomBarPreviewCell cell = findBottomBarPreviewCell();
+        if (cell == null || rootLayout == null || !cell.isAttachedToWindow()
+                || cell.getWidth() <= 0 || cell.getHeight() <= 0) {
+            return false;
+        }
+        if (!ViewPositionWatcher.computeRectInParent(cell, rootLayout, tmpAnchorBounds)) {
+            return false;
+        }
+        cell.getPreviewFrameRect(tmpLocalPreviewBounds);
+        if (tmpLocalPreviewBounds.isEmpty()) {
+            return false;
+        }
+        float left = tmpAnchorBounds.left + tmpLocalPreviewBounds.left;
+        float top = tmpAnchorBounds.top + tmpLocalPreviewBounds.top;
+        float right = tmpAnchorBounds.left + tmpLocalPreviewBounds.right;
+        float bottom = tmpAnchorBounds.top + tmpLocalPreviewBounds.bottom;
+        float headerBottom = insetTop + ActionBar.getCurrentActionBarHeight() + dp(44);
+        if (bottom <= headerBottom + dp(24)) {
+            return false;
+        }
+        outRect.set(left, Math.max(top, headerBottom + dp(4)), right, bottom);
+        return true;
     }
 
     private String getTabTitle(int position) {
@@ -546,6 +834,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
     private class TabListView extends UniversalRecyclerView {
 
+        final int tabType;
         private final RecyclerItemsEnterAnimator enterAnimator;
         private boolean enterAnimated = false;
 
@@ -560,6 +849,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                     null,
                     resourceProvider
             );
+            this.tabType = tabType;
             setCaptureSectionsDecoratorAllowed(true);
             adapter.setApplyBackground(false);
             setSections();
@@ -629,13 +919,15 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     }
 
     private void fillHomeTab(ArrayList<UItem> items) {
-        boolean showCallsTab = UserConfig.getInstance(currentAccount).showCallsTab;
+        boolean showCallsTab = getMessagesController().callsTabShown();
+        boolean floatingHeader = MirrlyConfig.isDialogsGlassHeader();
         boolean hideStories = MirrlyInterfaceConfig.isHideTopStories();
         boolean hideArchive = MirrlyInterfaceConfig.isHideArchiveFromChats();
         boolean showThemeBtn = MirrlyInterfaceConfig.isShowTopThemeToggle();
         boolean showProxyBtn = MirrlyInterfaceConfig.isShowTopProxyBtn();
         boolean showGhostBtn = MirrlyInterfaceConfig.isShowTopGhostBtn();
         boolean showDonateBtn = MirrlyInterfaceConfig.isShowTopDonateBtn();
+        boolean showDownloadsBtn = MirrlyInterfaceConfig.isShowTopDownloadsBtn();
         boolean showMoreBtn = MirrlyInterfaceConfig.isShowTopMoreBtn();
         boolean showSettingsCircle = MirrlyInterfaceConfig.shouldShowTopSettingsCircle(showCallsTab);
         boolean hideFabStories = MirrlyInterfaceConfig.isHideFabStories();
@@ -651,10 +943,12 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                         showProxyBtn,
                         showGhostBtn,
                         showDonateBtn,
+                        showDownloadsBtn,
                         showMoreBtn,
                         showSettingsCircle,
                         hideFabStories,
-                        hideFabNewChat
+                        hideFabNewChat,
+                        floatingHeader
                 ),
                 () -> BulletinFactory.of(this)
                         .createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyInterfacePreviewThemePulse))
@@ -664,16 +958,16 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyInterfaceHomeHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HOME_NEW_TOP_BAR,
+                R.drawable.msg_customize,
+                LocaleController.getString(R.string.MirrlyGlassDialogsHeader),
+                floatingHeader
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HOME_HIDE_STORIES,
                 R.drawable.msg_stories_myhide,
                 LocaleController.getString(R.string.MirrlyInterfaceHideStories),
                 hideStories
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_HOME_HIDE_ARCHIVE,
-                R.drawable.msg_archive_hide,
-                LocaleController.getString(R.string.MirrlyInterfaceHideArchive),
-                hideArchive
         ));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HOME_TOP_THEME,
@@ -700,16 +994,16 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 showDonateBtn
         ));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_HOME_TOP_DOWNLOADS,
+                R.drawable.msg_download,
+                LocaleController.getString(R.string.MirrlyInterfaceTopDownloadsBtn),
+                showDownloadsBtn
+        ));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HOME_TOP_MORE,
                 R.drawable.ic_ab_other,
                 LocaleController.getString(R.string.MirrlyInterfaceTopMoreBtn),
                 showMoreBtn
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_HOME_SHOW_REG_DATE,
-                R.drawable.msg_calendar2,
-                LocaleController.getString(R.string.MirrlyInterfaceShowRegDate),
-                MirrlyInterfaceConfig.isShowRegistrationDate()
         ));
         if (android.os.Build.VERSION.SDK_INT >= 34) {
             items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
@@ -746,10 +1040,11 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyInterfaceTopSettingsDesc)));
 
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_HOME_RESET,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyInterfaceHomeReset)
+                LocaleController.getString(R.string.MirrlyInterfaceHomeReset),
+                null
         ).accent());
         items.add(UItem.asShadow(null));
     }
@@ -791,7 +1086,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyInterfaceBarSlotsHeader)));
         for (int slot = 0; slot < MirrlyInterfaceConfig.SLOT_COUNT; slot++) {
             int mode = spec.slotModes[slot];
-            String slotTitle = getSlotTitle(slot);
+            String slotTitle = getSlotTitle(slot, spec.newsTabShown, spec.showCallsTab);
             int iconRes;
             int topColor;
             int bottomColor;
@@ -799,7 +1094,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             String badgeValue;
 
             if (mode == MirrlyInterfaceConfig.SLOT_MODE_HIDDEN) {
-                iconRes = resolveDefaultSlotIcon(slot, spec.showCallsTab);
+                iconRes = resolveDefaultSlotIcon(slot, spec.newsTabShown, spec.showCallsTab);
                 topColor = IconBackgroundColors.GRAY.top;
                 bottomColor = IconBackgroundColors.GRAY.bottom;
                 subtitle = LocaleController.getString(R.string.MirrlyInterfaceSlotModeHiddenFull);
@@ -818,7 +1113,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 }
                 badgeValue = LocaleController.getString(R.string.MirrlyInterfaceSlotModeCustom);
             } else {
-                iconRes = resolveDefaultSlotIcon(slot, spec.showCallsTab);
+                iconRes = resolveDefaultSlotIcon(slot, spec.newsTabShown, spec.showCallsTab);
                 IconBackgroundColors bg = resolveSlotBadgeColor(slot);
                 topColor = bg.top;
                 bottomColor = bg.bottom;
@@ -836,18 +1131,74 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                     badgeValue
             ));
         }
-        items.add(UItem.asShadow(null));
 
-        items.add(UItem.asButton(
+        ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> detectedPlugins =
+                MirrlyBottomBarPluginRegistry.getDetectedPluginTabs(true);
+        currentPluginBarTabs.clear();
+        currentPluginBarTabs.addAll(detectedPlugins);
+
+        if (detectedPlugins.isEmpty()) {
+            items.add(UItem.asShadow(
+                    ID_BAR_PLUGINS_EMPTY,
+                    LocaleController.getString(R.string.MirrlyInterfaceBarPluginsEmpty)
+            ));
+        } else {
+            items.add(UItem.asShadow(null));
+            items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyInterfaceBarPluginsHeader)));
+            int maxPlugins = Math.min(detectedPlugins.size(), 45);
+            for (int i = 0; i < maxPlugins; i++) {
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab pt = detectedPlugins.get(i);
+                int pIconRes = MirrlyBottomBarPluginRegistry.resolveSettingsIconRes(pt);
+                IconBackgroundColors pBg;
+                String modeFull;
+                String pBadge;
+                if (pt.mode == MirrlyInterfaceConfig.PLUGIN_MODE_HIDDEN) {
+                    pBg = IconBackgroundColors.GRAY;
+                    modeFull = LocaleController.getString(R.string.MirrlyInterfacePluginModeHiddenFull);
+                    pBadge = LocaleController.getString(R.string.MirrlyInterfacePluginModeHidden);
+                } else if (pt.mode == MirrlyInterfaceConfig.PLUGIN_MODE_CIRCLE_ONLY) {
+                    pBg = IconBackgroundColors.PURPLE;
+                    modeFull = LocaleController.getString(R.string.MirrlyInterfacePluginModeCircleFull);
+                    pBadge = LocaleController.getString(R.string.MirrlyInterfacePluginModeCircle);
+                } else {
+                    pBg = IconBackgroundColors.BLUE_LIGHT;
+                    modeFull = LocaleController.getString(R.string.MirrlyInterfacePluginModeBarFull);
+                    pBadge = LocaleController.getString(R.string.MirrlyInterfacePluginModeBar);
+                }
+                String pSubtitle;
+                if (!TextUtils.isEmpty(pt.pluginName) && !pt.pluginName.equalsIgnoreCase(pt.label)) {
+                    pSubtitle = LocaleController.formatString(
+                            R.string.MirrlyInterfacePluginSubWithSource,
+                            pt.pluginName,
+                            modeFull
+                    );
+                } else {
+                    pSubtitle = modeFull;
+                }
+                items.add(SettingsActivity.SettingCell.Factory.of(
+                        ID_BAR_PLUGIN_BASE + i,
+                        pBg.top,
+                        pBg.bottom,
+                        pIconRes,
+                        pt.label,
+                        pSubtitle,
+                        pBadge
+                ));
+            }
+            items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyInterfacePluginModeCircleHint)));
+        }
+
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_BAR_RESET,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyInterfaceBarReset)
+                LocaleController.getString(R.string.MirrlyInterfaceBarReset),
+                null
         ).accent());
         items.add(UItem.asShadow(null));
     }
 
     private void fillMoreMenuTab(ArrayList<UItem> items) {
-        MirrlyInterfacePreviews.DrawerSpec spec = MirrlyInterfacePreviews.DrawerSpec.capture();
+        MirrlyInterfacePreviews.DrawerSpec spec = MirrlyInterfacePreviews.DrawerSpec.capture(currentAccount);
         ArrayList<String> order = MirrlyInterfaceConfig.getDrawerMenuOrder();
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyInterfacePreviewHeader)));
@@ -879,10 +1230,11 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         }
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyInterfaceDrawerHint)));
 
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_DRAWER_RESET,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyInterfaceDrawerReset)
+                LocaleController.getString(R.string.MirrlyInterfaceDrawerReset),
+                null
         ).accent());
         items.add(UItem.asShadow(null));
     }
@@ -920,10 +1272,11 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         }
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyInterfaceMsgMenuHint)));
 
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_MSG_RESET,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyInterfaceMsgMenuReset)
+                LocaleController.getString(R.string.MirrlyInterfaceMsgMenuReset),
+                null
         ).accent());
         items.add(UItem.asShadow(null));
     }
@@ -934,18 +1287,18 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
 
     private void onTabItemClick(TabListView lv, UItem item, View view) {
         switch (item.id) {
-            case ID_HOME_HIDE_STORIES: {
-                boolean next = !MirrlyInterfaceConfig.isHideTopStories();
-                MirrlyInterfaceConfig.setHideTopStories(next);
+            case ID_HOME_NEW_TOP_BAR: {
+                boolean next = !MirrlyConfig.isDialogsGlassHeader();
+                MirrlyConfig.setDialogsGlassHeader(next);
                 if (view instanceof MirrlyUiKit.IconSwitchCell) {
                     ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
                 }
                 AndroidUtilities.vibrateCursor(view);
                 break;
             }
-            case ID_HOME_HIDE_ARCHIVE: {
-                boolean next = !MirrlyInterfaceConfig.isHideArchiveFromChats();
-                MirrlyInterfaceConfig.setHideArchiveFromChats(next);
+            case ID_HOME_HIDE_STORIES: {
+                boolean next = !MirrlyInterfaceConfig.isHideTopStories();
+                MirrlyInterfaceConfig.setHideTopStories(next);
                 if (view instanceof MirrlyUiKit.IconSwitchCell) {
                     ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
                 }
@@ -988,18 +1341,18 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 AndroidUtilities.vibrateCursor(view);
                 break;
             }
-            case ID_HOME_TOP_MORE: {
-                boolean next = !MirrlyInterfaceConfig.isShowTopMoreBtn();
-                MirrlyInterfaceConfig.setShowTopMoreBtn(next);
+            case ID_HOME_TOP_DOWNLOADS: {
+                boolean next = !MirrlyInterfaceConfig.isShowTopDownloadsBtn();
+                MirrlyInterfaceConfig.setShowTopDownloadsBtn(next);
                 if (view instanceof MirrlyUiKit.IconSwitchCell) {
                     ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
                 }
                 AndroidUtilities.vibrateCursor(view);
                 break;
             }
-            case ID_HOME_SHOW_REG_DATE: {
-                boolean next = !MirrlyInterfaceConfig.isShowRegistrationDate();
-                MirrlyInterfaceConfig.setShowRegistrationDate(next);
+            case ID_HOME_TOP_MORE: {
+                boolean next = !MirrlyInterfaceConfig.isShowTopMoreBtn();
+                MirrlyInterfaceConfig.setShowTopMoreBtn(next);
                 if (view instanceof MirrlyUiKit.IconSwitchCell) {
                     ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
                 }
@@ -1071,6 +1424,10 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                     int slot = item.id - ID_BAR_SLOT_BASE;
                     AndroidUtilities.vibrateCursor(view);
                     showSlotEditorSheet(slot);
+                } else if (item.id >= ID_BAR_PLUGIN_BASE && item.id < ID_BAR_PLUGIN_BASE + currentPluginBarTabs.size()) {
+                    MirrlyBottomBarPluginRegistry.DetectedPluginTab pluginTab = currentPluginBarTabs.get(item.id - ID_BAR_PLUGIN_BASE);
+                    AndroidUtilities.vibrateCursor(view);
+                    showPluginTabEditorSheet(pluginTab);
                 } else if (view instanceof ReorderableMenuItemCell) {
                     ((ReorderableMenuItemCell) view).performRowToggle();
                 }
@@ -1130,12 +1487,126 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     // Bottom Bar Slot Editor BottomSheet & Specific Chat Picker
     // -------------------------------------------------------------------------
 
+    private void showPluginTabEditorSheet(@NonNull MirrlyBottomBarPluginRegistry.DetectedPluginTab tab) {
+        if (getParentActivity() == null) {
+            return;
+        }
+        Context context = getParentActivity();
+        int currentMode = MirrlyInterfaceConfig.getBottomBarPluginMode(tab.key);
+
+        LinearLayout container = new LinearLayout(context);
+        container.setOrientation(LinearLayout.VERTICAL);
+
+        TextView titleView = new TextView(context);
+        titleView.setText(LocaleController.formatString(R.string.MirrlyInterfacePluginSheetTitle, tab.label));
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 19);
+        titleView.setTypeface(AndroidUtilities.bold());
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
+        titleView.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourceProvider));
+        titleView.setPadding(dp(22), dp(18), dp(22), dp(8));
+        container.addView(titleView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+        final BottomSheet[] sheetHolder = new BottomSheet[1];
+
+        UniversalRecyclerView sheetRv = new UniversalRecyclerView(
+                context,
+                currentAccount,
+                classGuid,
+                true,
+                (items, adapter) -> {
+                    items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyInterfaceSlotModeHeader)));
+                    items.add(QuickActionCell.Factory.of(
+                            ID_PLUGIN_SHEET_MODE_BAR,
+                            "plugin_bar",
+                            R.drawable.msg_plugins,
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeBar),
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeBarFull),
+                            currentMode == MirrlyInterfaceConfig.PLUGIN_MODE_BAR
+                    ));
+                    items.add(QuickActionCell.Factory.of(
+                            ID_PLUGIN_SHEET_MODE_CIRCLE,
+                            "plugin_circle",
+                            R.drawable.mirrly_settings_interface,
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeCircle),
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeCircleFull),
+                            currentMode == MirrlyInterfaceConfig.PLUGIN_MODE_CIRCLE_ONLY
+                    ));
+                    items.add(QuickActionCell.Factory.of(
+                            ID_PLUGIN_SHEET_MODE_HIDDEN,
+                            "plugin_hidden",
+                            R.drawable.msg_archive_hide,
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeHidden),
+                            LocaleController.getString(R.string.MirrlyInterfacePluginModeHiddenFull),
+                            currentMode == MirrlyInterfaceConfig.PLUGIN_MODE_HIDDEN
+                    ));
+                    if (!tab.attachedInBar) {
+                        items.add(UItem.asShadow(null));
+                        items.add(QuickActionCell.Factory.of(
+                                ID_PLUGIN_SHEET_FORGET,
+                                "plugin_forget",
+                                R.drawable.msg_reset,
+                                LocaleController.getString(R.string.MirrlyInterfacePluginForget),
+                                LocaleController.getString(R.string.MirrlyInterfacePluginForgetSub),
+                                false
+                        ));
+                    } else {
+                        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyInterfacePluginModeCircleHint)));
+                    }
+                },
+                (item, view, position, x, y) -> {
+                    if (item == null) {
+                        return;
+                    }
+                    if (item.id == ID_PLUGIN_SHEET_MODE_BAR) {
+                        AndroidUtilities.vibrateCursor(view);
+                        MirrlyInterfaceConfig.setBottomBarPluginMode(tab.key, MirrlyInterfaceConfig.PLUGIN_MODE_BAR);
+                    } else if (item.id == ID_PLUGIN_SHEET_MODE_CIRCLE) {
+                        AndroidUtilities.vibrateCursor(view);
+                        MirrlyInterfaceConfig.setBottomBarPluginMode(tab.key, MirrlyInterfaceConfig.PLUGIN_MODE_CIRCLE_ONLY);
+                    } else if (item.id == ID_PLUGIN_SHEET_MODE_HIDDEN) {
+                        AndroidUtilities.vibrateCursor(view);
+                        MirrlyInterfaceConfig.setBottomBarPluginMode(tab.key, MirrlyInterfaceConfig.PLUGIN_MODE_HIDDEN);
+                    } else if (item.id == ID_PLUGIN_SHEET_FORGET) {
+                        AndroidUtilities.vibrateCursor(view);
+                        MirrlyInterfaceConfig.forgetDetectedBottomBarPlugin(tab.key);
+                    } else {
+                        return;
+                    }
+                    if (sheetHolder[0] != null) {
+                        sheetHolder[0].dismiss();
+                    }
+                },
+                null,
+                resourceProvider
+        );
+        sheetRv.setCaptureSectionsDecoratorAllowed(true);
+        sheetRv.adapter.setApplyBackground(false);
+        sheetRv.setSections();
+        sheetRv.setSectionsDrawBackground(true);
+        if (sheetRv.getItemAnimator() instanceof DefaultItemAnimator) {
+            DefaultItemAnimator anim = (DefaultItemAnimator) sheetRv.getItemAnimator();
+            anim.setDurations(280);
+            anim.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+            anim.setDelayAnimations(false);
+            anim.setSupportsChangeAnimations(false);
+        }
+
+        int listH = dp(tab.attachedInBar ? 290 : 326);
+        container.addView(sheetRv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, listH));
+
+        BottomSheet sheet = MirrlyUiKit.createFrostedBottomSheet(context, false, resourceProvider, container);
+        sheetHolder[0] = sheet;
+        showDialog(sheet);
+    }
+
     private void showSlotEditorSheet(int slot) {
         if (getParentActivity() == null) {
             return;
         }
         Context context = getParentActivity();
-        String slotName = getSlotTitle(slot);
+        String slotName = getSlotTitle(slot, getMessagesController().newsFeedAllowed(), getMessagesController().callsTabShown());
 
         LinearLayout container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -1259,7 +1730,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         items.add(QuickActionCell.Factory.of(
                 ID_SHEET_PICK_CHAT,
                 MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT,
-                R.drawable.msg_discuss,
+                MirrlyInterfacePreviews.resolveQuickActionIcon(MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT),
                 LocaleController.getString(R.string.MirrlyInterfaceQuickCustomChatPick),
                 customChatSub,
                 isCustomMode && MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT.equals(currentAction)
@@ -1369,24 +1840,32 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     // -------------------------------------------------------------------------
 
     private String buildBottomBarStatusSummary(MirrlyInterfacePreviews.BottomBarSpec spec) {
-        int visible = spec.getVisibleCount();
+        int nativeVisible = spec.getNativeVisibleCount();
+        int barPlugins = spec.getBarPluginVisibleCount();
+        int circlePlugins = spec.getCircleOnlyPluginCount();
         StringBuilder sb = new StringBuilder();
-        if (visible == 0) {
+        if (spec.isAllHidden()) {
             sb.append(LocaleController.getString(R.string.MirrlyInterfaceBarStatusAllHidden));
         } else {
-            int hidden = MirrlyInterfaceConfig.SLOT_COUNT - visible;
+            int hidden = MirrlyInterfaceConfig.SLOT_COUNT - nativeVisible;
             int custom = 0;
             for (int mode : spec.slotModes) {
                 if (mode == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
                     custom++;
                 }
             }
-            sb.append(LocaleController.formatString(R.string.MirrlyInterfaceBarStatusVisibleCount, visible));
+            sb.append(LocaleController.formatString(R.string.MirrlyInterfaceBarStatusVisibleCount, nativeVisible));
             if (hidden > 0) {
                 sb.append(' ').append(LocaleController.getString(R.string.MirrlyInterfaceBarStatusShrunk));
             }
             if (custom > 0) {
                 sb.append(' ').append(LocaleController.formatString(R.string.MirrlyInterfaceBarStatusFullWidth, custom));
+            }
+            if (barPlugins > 0) {
+                sb.append(' ').append(LocaleController.formatString(R.string.MirrlyInterfaceBarStatusPlugins, barPlugins));
+            }
+            if (circlePlugins > 0) {
+                sb.append(' ').append(LocaleController.formatString(R.string.MirrlyInterfaceBarStatusPluginsCircle, circlePlugins));
             }
             if (spec.collapseMode == MirrlyInterfaceConfig.COLLAPSE_ALWAYS) {
                 sb.append('\n').append(LocaleController.getString(R.string.MirrlyInterfaceBarStatusCircleAlways));
@@ -1403,14 +1882,14 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         return sb.toString();
     }
 
-    private static String getSlotTitle(int slot) {
+    private static String getSlotTitle(int slot, boolean newsTabShown, boolean showCallsTab) {
         switch (slot) {
             case MirrlyInterfaceConfig.SLOT_CHATS:
                 return LocaleController.getString(R.string.MirrlyInterfaceSlotChats);
             case MirrlyInterfaceConfig.SLOT_CONTACTS:
-                return LocaleController.getString(R.string.MirrlyInterfaceSlotContacts);
+                return LocaleController.getString(newsTabShown ? R.string.NewsTitle : R.string.MirrlyInterfaceSlotContacts);
             case MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS:
-                return LocaleController.getString(R.string.MirrlyInterfaceSlotSettingsOrCalls);
+                return LocaleController.getString(showCallsTab ? R.string.MainTabsCalls : R.string.Settings);
             case MirrlyInterfaceConfig.SLOT_PROFILE:
             default:
                 return LocaleController.getString(R.string.MirrlyInterfaceSlotProfile);
@@ -1418,12 +1897,12 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     }
 
     @DrawableRes
-    private static int resolveDefaultSlotIcon(int slot, boolean showCallsTab) {
+    private static int resolveDefaultSlotIcon(int slot, boolean newsTabShown, boolean showCallsTab) {
         switch (slot) {
             case MirrlyInterfaceConfig.SLOT_CHATS:
-                return R.drawable.filled_chatlist2;
+                return R.drawable.mirrly_settings_chats;
             case MirrlyInterfaceConfig.SLOT_CONTACTS:
-                return R.drawable.msg_contacts;
+                return newsTabShown ? R.drawable.tabs_news_24 : R.drawable.msg_contacts;
             case MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS:
                 return showCallsTab ? R.drawable.msg_calls : R.drawable.msg_settings;
             case MirrlyInterfaceConfig.SLOT_PROFILE:
@@ -1455,7 +1934,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
     // Top Liquid-Glass 4-Icon Tab Switcher (Synced to ViewPagerFixed)
     // -------------------------------------------------------------------------
 
-    private static class IconTabSwitcher extends FrameLayout implements Theme.Colorable {
+    static class IconTabSwitcher extends FrameLayout implements Theme.Colorable {
 
         private static final float[] GLASS_PILL_RIM_POSITIONS = new float[]{0f, 0.52f, 1f};
 
@@ -1478,6 +1957,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         private boolean glassPillShaderIsDark;
         private float glassPillShaderRimScale = -1f;
 
+        private final LinearLayout row;
         private int activeColor;
         private int inactiveColor;
         private int selectedPillColor;
@@ -1501,8 +1981,9 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
             this.iconViews = new ImageView[count];
             this.lastIconColors = new int[count];
 
-            LinearLayout row = new LinearLayout(context);
-            row.setOrientation(LinearLayout.HORIZONTAL);
+            this.row = new LinearLayout(context);
+            this.row.setOrientation(LinearLayout.HORIZONTAL);
+            this.row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
             for (int i = 0; i < count; i++) {
                 lastIconColors[i] = Integer.MIN_VALUE;
 
@@ -1627,14 +2108,30 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 return;
             }
 
-            float trackLeft = dp(9);
-            float trackRight = w - dp(9);
-            float trackW = Math.max(0f, trackRight - trackLeft);
-            float slotW = trackW / count;
             float clampedPos = MathUtils.clamp(visualPos, 0f, count - 1);
+            int floorIdx = Math.max(0, Math.min(count - 1, (int) Math.floor(clampedPos)));
+            int ceilIdx = Math.max(0, Math.min(count - 1, floorIdx + 1));
+            float frac = clampedPos - floorIdx;
 
-            float left = trackLeft + slotW * clampedPos + dp(2);
-            float right = trackLeft + slotW * (clampedPos + 1f) - dp(2);
+            float left;
+            float right;
+            if (row != null && slots[floorIdx] != null && slots[ceilIdx] != null
+                    && slots[floorIdx].getWidth() > 0 && slots[ceilIdx].getWidth() > 0) {
+                float rowLeft = row.getLeft();
+                float l1 = rowLeft + slots[floorIdx].getLeft();
+                float r1 = rowLeft + slots[floorIdx].getRight();
+                float l2 = rowLeft + slots[ceilIdx].getLeft();
+                float r2 = rowLeft + slots[ceilIdx].getRight();
+                left = AndroidUtilities.lerp(l1, l2, frac) + dp(2);
+                right = AndroidUtilities.lerp(r1, r2, frac) - dp(2);
+            } else {
+                float trackLeft = dp(9);
+                float trackRight = w - dp(9);
+                float trackW = Math.max(0f, trackRight - trackLeft);
+                float slotW = trackW / count;
+                left = trackLeft + slotW * clampedPos + dp(2);
+                right = trackLeft + slotW * (clampedPos + 1f) - dp(2);
+            }
             float pillH = dp(30);
             float top = (h - pillH) * 0.5f;
             float bottom = top + pillH;
@@ -2223,7 +2720,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
                 return;
             }
             boolean next = !switchView.isChecked();
-            switchView.setChecked(next, true);
+            setChecked(next, true);
             toggleCallback.onToggle(boundSpec, next, this);
         }
 
@@ -2504,7 +3001,7 @@ public class MirrlyInterfaceSettingsActivity extends BaseFragment implements Not
         }
     }
 
-    private static class QuickActionCell extends FrameLayout implements Theme.Colorable {
+    static class QuickActionCell extends FrameLayout implements Theme.Colorable {
 
         private final Theme.ResourcesProvider resourcesProvider;
         private final ImageView iconView;

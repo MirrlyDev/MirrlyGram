@@ -144,6 +144,9 @@ public class WebAdBlocker {
             pageUrl = url;
             var allowed = allowBlockedPage;
             allowBlockedPage = false;
+            if (org.telegram.messenger.mirrly.MirrlyConfig.isAdBlockDomainWhitelisted(url)) {
+                return null;
+            }
             if (!allowed && AdBlockManager.isActive()) {
                 var blockResult = AdBlockClient.isAdRequest(request, url);
                 if (blockResult != null && blockResult.isMatched()) {
@@ -157,6 +160,9 @@ public class WebAdBlocker {
             return null;
         }
         var currentPageUrl = pageUrl;
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isAdBlockDomainWhitelisted(currentPageUrl)) {
+            return null;
+        }
         var sourceUrl = TextUtils.isEmpty(currentPageUrl) ? url : currentPageUrl;
         var requestType = AdBlockClient.getRequestType(request, sourceUrl);
         var blockResult = AdBlock.getBlockResult(url, sourceUrl, requestType);
@@ -185,6 +191,9 @@ public class WebAdBlocker {
 
     public void injectCosmetics(String url) {
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://")) || !AdBlockManager.isActive()) {
+            return;
+        }
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isAdBlockDomainWhitelisted(url)) {
             return;
         }
         var currentHide = cosmeticHide;

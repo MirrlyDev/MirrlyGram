@@ -3679,9 +3679,7 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
                 if (currentLimit - codepointCount < 0) {
                     AndroidUtilities.shakeView(captionLimitView);
                     AndroidUtilities.shakeView(topCaptionLimitView);
-                    try {
-                        writeButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-                    } catch (Exception ignored) {}
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performKeyboardTap(writeButton);
                     if (!MessagesController.getInstance(currentAccount).premiumFeaturesBlocked() && MessagesController.getInstance(currentAccount).config.captionLengthLimitPremium.get() > codepointCount) {
                         showCaptionLimitBulletin(parentFragment);
                     }
@@ -4102,9 +4100,7 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
 
             messageSendPreview.show();
 
-            try {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-            } catch (Exception ignored) {}
+            org.telegram.messenger.mirrly.MirrlyHaptics.performKeyboardTap(view);
 
             return true;
         });
@@ -4328,9 +4324,7 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
         if (currentLimit - codepointCount < 0) {
             AndroidUtilities.shakeView(captionLimitView);
             AndroidUtilities.shakeView(topCaptionLimitView);
-            try {
-                writeButton.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
-            } catch (Exception ignored) {}
+            org.telegram.messenger.mirrly.MirrlyHaptics.performKeyboardTap(writeButton);
 
             if (!MessagesController.getInstance(currentAccount).premiumFeaturesBlocked() && MessagesController.getInstance(currentAccount).config.captionLengthLimitPremium.get() > codepointCount) {
                 showCaptionLimitBulletin(baseFragment);
@@ -4352,9 +4346,26 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
             if (currentAttachLayout == photoLayout || currentAttachLayout == photoPreviewLayout) {
                 sendPressed(true, 0, 0, effectId, isCaptionAbove());
             } else {
-                if (!currentAttachLayout.sendSelectedItems(true, 0, 0, effectId, isCaptionAbove())) {
-                    allowPassConfirmationAlert = true;
-                    dismiss();
+                final Runnable sendFilesAction = () -> {
+                    if (!currentAttachLayout.sendSelectedItems(true, 0, 0, effectId, isCaptionAbove())) {
+                        allowPassConfirmationAlert = true;
+                        dismiss();
+                    }
+                };
+                if (editingMessageObject == null
+                        && org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_MEDIA_ATTACH, getDialogId(), org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())) {
+                    int count = Math.max(1, currentAttachLayout.getSelectedItemsCount());
+                    org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                            getContext(),
+                            resourcesProvider,
+                            R.drawable.msg_gallery,
+                            LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                            LocaleController.formatPluralString("MirrlyConfirmAttachMessage", count),
+                            sendFilesAction,
+                            null
+                    );
+                } else {
+                    sendFilesAction.run();
                 }
             }
         }
@@ -4553,6 +4564,34 @@ public class ChatAttachAlert extends BottomSheet implements NotificationCenter.N
             return true;
         }
         applyCaption();
+
+        final Runnable executeSend = () -> {
+            if (animatorEphemeralMessageVisibility.getValue()) {
+                setButtonPressed(true);
+                delegate.didPressedButton(7, true, notify, scheduleDate, scheduleRepeatPeriod, effectId, invertMedia, false, 0);
+            } else {
+                AlertsCreator.ensurePaidMessageConfirmation(currentAccount, getDialogId(), (currentAttachLayout == null ? 1 : currentAttachLayout.getSelectedItemsCount()) + getAdditionalMessagesCount(), payStars -> {
+                    setButtonPressed(true);
+                    delegate.didPressedButton(7, true, notify, scheduleDate, scheduleRepeatPeriod, effectId, invertMedia, false, payStars);
+                });
+            }
+        };
+
+        if (editingMessageObject == null
+                && scheduleDate == 0
+                && org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_MEDIA_ATTACH, getDialogId(), org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())) {
+            int count = Math.max(1, (currentAttachLayout == null ? 1 : currentAttachLayout.getSelectedItemsCount()) + getAdditionalMessagesCount());
+            org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                    getContext(),
+                    resourcesProvider,
+                    R.drawable.msg_gallery,
+                    LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                    LocaleController.formatPluralString("MirrlyConfirmAttachMessage", count),
+                    executeSend,
+                    null
+            );
+            return true;
+        }
 
         if (animatorEphemeralMessageVisibility.getValue()) {
             setButtonPressed(true);

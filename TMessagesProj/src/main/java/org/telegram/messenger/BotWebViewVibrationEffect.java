@@ -44,7 +44,10 @@ public enum BotWebViewVibrationEffect {
     }
 
     public void vibrate() {
-        if (MirrlyHaptics.isDisabled()) {
+        int category = this == APP_ERROR
+                ? org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI
+                : org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_MINI_APPS;
+        if (MirrlyHaptics.isDisabled(category)) {
             return;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

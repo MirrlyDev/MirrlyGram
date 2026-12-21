@@ -62,7 +62,8 @@ const REPLY_ADDRESS_UNSUPPORTED: u8 = 8;
 const REMOTE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TARGET_ADDRESSES: usize = 16;
 const MAX_UDP_DATAGRAM: usize = 65_535;
-const UDP_RESPONSE_CAPACITY: usize = 128;
+const UDP_RESPONSE_CAPACITY: usize = 256;
+const MAX_UDP_SENDS: usize = 64;
 const MAX_UDP_DNS_QUERIES: usize = 4;
 const MAX_UDP_TARGETS: usize = 1024;
 
@@ -560,6 +561,13 @@ async fn serve_udp_association(
     let relay = Arc::new(TokioUdpSocket::bind(SocketAddr::new(relay_ip, 0)).await?);
     let relay_address = relay.local_addr()?;
     send_reply(&mut control, REPLY_SUCCEEDED, relay_address).await?;
+    tracing::info!(
+        %peer,
+        %relay_address,
+        requested_ip = ?requested_ip,
+        requested_port = request.port,
+        "SOCKS5 UDP association opened"
+    );
 
     let packet_limit = if dns.is_some() {
         16 * 1024 - 48
@@ -598,8 +606,13 @@ async fn serve_udp_association(
     let mut health = context.health.clone();
     let mut paused_remaining = (!matches!(*health.borrow(), RuntimeHealth::Connected { .. }))
         .then_some(context.udp_idle_timeout);
+    let mut logged_first_tx = false;
+    let mut logged_first_rx = false;
+    let mut logged_drop = false;
+    let mut close_reason = "unknown";
     let result = loop {
         if context.cancellation.is_cancelled() {
+            close_reason = "context_cancelled";
             break Ok(());
         }
         if direct_udp.network_generation != context.protector.network_generation() {
@@ -621,28 +634,44 @@ async fn serve_udp_association(
         }
         tokio::select! {
             biased;
-            _ = context.cancellation.cancelled() => break Ok(()),
+            _ = context.cancellation.cancelled() => {
+                close_reason = "context_cancelled";
+                break Ok(());
+            },
             changed = async { match physical.as_mut() { Some(physical) => physical.changed().await, None => std::future::pending().await } }, if physical.is_some() => {
                 if changed.is_err() { physical = None; }
             },
             changed = health.changed() => {
-                if changed.is_err() || matches!(*health.borrow(), RuntimeHealth::Failed { .. }) { break Ok(()); }
+                if changed.is_err() || matches!(*health.borrow(), RuntimeHealth::Failed { .. }) {
+                    close_reason = "health_failed";
+                    break Ok(());
+                }
                 if matches!(*health.borrow(), RuntimeHealth::Connected { .. }) {
                     if let Some(remaining) = paused_remaining.take() { idle.as_mut().reset(Instant::now() + remaining); }
                 } else if paused_remaining.is_none() {
                     paused_remaining = Some(idle.deadline().saturating_duration_since(Instant::now()));
                 }
             },
-            _ = &mut idle, if paused_remaining.is_none() => break Ok(()),
+            _ = &mut idle, if paused_remaining.is_none() => {
+                close_reason = "idle_timeout";
+                break Ok(());
+            },
             control_result = control.read_u8() => {
                 match control_result {
                     Ok(_) => {
+                        close_reason = "control_unexpected_data";
                         break Err(TransportError::Socks5(
                             "unexpected data on UDP ASSOCIATE control connection".to_owned(),
                         ));
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => break Ok(()),
-                    Err(error) => break Err(TransportError::Io(error)),
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        close_reason = "control_eof";
+                        break Ok(());
+                    }
+                    Err(error) => {
+                        close_reason = "control_io_error";
+                        break Err(TransportError::Io(error));
+                    }
                 }
             }
             completed = dns_queries.join_next(), if !dns_queries.is_empty() => {
@@ -711,7 +740,13 @@ async fn serve_udp_association(
                 let slot = if valid_dns { None } else {
                     match direct_udp.target_route(&context, &parsed.target, parsed.port) {
                         Ok(slot) => Some(slot),
-                        Err(_) => continue,
+                        Err(ref err) => {
+                            if !logged_drop {
+                                logged_drop = true;
+                                tracing::warn!(%relay_address, error = %err, "SOCKS5 UDP dropped: target_route error");
+                            }
+                            continue;
+                        }
                     }
                 };
                 let policy = slot.as_ref().map(|slot| slot.policy.clone())
@@ -721,7 +756,13 @@ async fn serve_udp_association(
                     Target::Domain(name) => GeoTarget::Host(name),
                 }.route(&policy));
                 if route == GeoRoute::Reject { continue; }
-                if route == GeoRoute::Tunnel && !matches!(*health.borrow(), RuntimeHealth::Connected { .. }) { continue; }
+                if route == GeoRoute::Tunnel && !matches!(*health.borrow(), RuntimeHealth::Connected { .. }) {
+                    if !logged_drop {
+                        logged_drop = true;
+                        tracing::warn!(%relay_address, health = ?*health.borrow(), "SOCKS5 UDP dropped: runtime not connected");
+                    }
+                    continue;
+                }
                 if valid_dns && let Some(refused) = crate::split_dns::routing_dns_refused(parsed.payload, &policy) {
                     let target = match &parsed.target {
                         Target::Address(ip) => crate::tcp::TcpTarget::address(SocketAddr::new(*ip, parsed.port)),
@@ -735,6 +776,10 @@ async fn serve_udp_association(
                 }
                 if tunnel_udp_unavailable && route == GeoRoute::Tunnel && !valid_dns
                     && !(policy.has_ip_rules() && matches!(&parsed.target, Target::Domain(_))) {
+                    if !logged_drop {
+                        logged_drop = true;
+                        tracing::warn!(%relay_address, "SOCKS5 UDP dropped: tunnel_udp_unavailable");
+                    }
                     continue;
                 }
                 if valid_dns
@@ -811,12 +856,30 @@ async fn serve_udp_association(
                     continue;
                 }
                 {
-                    let lease = (udp_sends.len() < 4).then(|| context.admission.as_ref()
-                        .and_then(|admission| admission.reserve_udp_dns_query(parsed.payload.len()))).flatten();
-                    let Some(lease) = lease else { continue; };
+                    let lease = (udp_sends.len() < MAX_UDP_SENDS).then(|| context.admission.as_ref()
+                        .and_then(|admission| admission.reserve_udp_datagram(parsed.payload.len()))).flatten();
+                    let Some(lease) = lease else {
+                        if !logged_drop {
+                            logged_drop = true;
+                            tracing::warn!(%relay_address, in_flight = udp_sends.len(), "SOCKS5 UDP dropped: admission lease unavailable");
+                        }
+                        continue;
+                    };
                     let payload = parsed.payload.to_vec();
                     let target = parsed.target;
                     let port = parsed.port;
+                    if !logged_first_tx {
+                        logged_first_tx = true;
+                        tracing::info!(
+                            %relay_address,
+                            %source,
+                            ?target,
+                            port,
+                            bytes = payload.len(),
+                            ?route,
+                            "SOCKS5 UDP first datagram queued"
+                        );
+                    }
                     let mut send_context = (*context).clone();
                     send_context.geo_policy = policy;
                     send_context.resolver = send_context.resolver.with_routing(send_context.geo_policy.clone()).without_recovery_wait();
@@ -835,7 +898,9 @@ async fn serve_udp_association(
                             _ = udp_epoch_ended(&mut epoch_health, epoch), if route == GeoRoute::Tunnel => {},
                             result = send_udp_with_slot(&send_context, &request, &direct,
                                 TunnelUdpSockets::Association(association.as_ref()), slot) => {
-                                if let Err(error) = result { tracing::debug!(%error, "SOCKS5 UDP send failed"); }
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, port = request.port, "SOCKS5 UDP send failed");
+                                }
                             }
                         }
                     });
@@ -848,6 +913,7 @@ async fn serve_udp_association(
             }
             response = response_rx.recv() => {
                 let Some(response) = response else {
+                    close_reason = "response_channel_closed";
                     break Err(TransportError::Socks5(
                         "all SOCKS5 UDP tunnel receivers stopped".to_owned(),
                     ));
@@ -855,7 +921,10 @@ async fn serve_udp_association(
                 let mut response = match response {
                     Ok(response) => response,
                     Err(UdpReceiveFailure::Direct { network_generation, .. }) if network_generation != context.protector.network_generation() => continue,
-                    Err(error) => break Err(TransportError::Socks5(error.message())),
+                    Err(error) => {
+                        close_reason = "response_receive_error";
+                        break Err(TransportError::Socks5(error.message()));
+                    }
                 };
                 if response.blocked_by(&context.traffic_policy) { continue; }
                 if response.route == GeoRoute::Direct {
@@ -879,7 +948,19 @@ async fn serve_udp_association(
                 packet.extend_from_slice(&response.payload);
                 if response.route == GeoRoute::Direct && response.network_generation != context.protector.network_generation() { continue; }
                 if let Err(error) = relay.send_to(&packet, client_endpoint).await {
+                    close_reason = "relay_send_error";
                     break Err(TransportError::Io(error));
+                }
+                if !logged_first_rx {
+                    logged_first_rx = true;
+                    tracing::info!(
+                        %relay_address,
+                        %client_endpoint,
+                        source = ?response.source,
+                        bytes = response.payload.len(),
+                        route = ?response.route,
+                        "SOCKS5 UDP first reply delivered"
+                    );
                 }
                 idle.as_mut().reset(Instant::now() + context.udp_idle_timeout);
                 if let Some(remaining) = &mut paused_remaining { *remaining = context.udp_idle_timeout; }
@@ -887,6 +968,14 @@ async fn serve_udp_association(
         }
     };
 
+    tracing::info!(
+        %relay_address,
+        close_reason,
+        had_tx = logged_first_tx,
+        had_rx = logged_first_rx,
+        ok = result.is_ok(),
+        "SOCKS5 UDP association closed"
+    );
     association_cancel.cancel();
     drop(association_guard);
     udp_sends.abort_all();

@@ -77,6 +77,12 @@ public final class MasqueNativeEngine {
 
         @Keep
         boolean onIdentityRefreshed(byte[] portableJsonBytes);
+
+        @Keep
+        byte[] loadWgIdentityJson();
+
+        @Keep
+        boolean onWgIdentitySaved(byte[] wgJsonBytes);
     }
 
     public static final class RegistrationResult {
@@ -359,6 +365,20 @@ public final class MasqueNativeEngine {
             int socksPort,
             int httpPort
     ) {
+        return buildStartConfigJson(transport, tlsFingerprint, congestionControl, ipPolicy, mtu, socksPort, httpPort, null);
+    }
+
+    @NonNull
+    public static String buildStartConfigJson(
+            @NonNull String transport,
+            @NonNull String tlsFingerprint,
+            @NonNull String congestionControl,
+            @NonNull String ipPolicy,
+            int mtu,
+            int socksPort,
+            int httpPort,
+            @Nullable String sni
+    ) {
         try {
             JSONObject json = new JSONObject();
             json.put("transport", transport);
@@ -368,6 +388,9 @@ public final class MasqueNativeEngine {
             json.put("mtu", mtu);
             json.put("socksPort", socksPort);
             json.put("httpPort", httpPort);
+            if (sni != null && !sni.trim().isEmpty()) {
+                json.put("sni", sni.trim());
+            }
             return json.toString();
         } catch (Throwable t) {
             return "{}";

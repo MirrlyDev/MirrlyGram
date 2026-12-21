@@ -208,8 +208,8 @@ impl StackFactory {
     }
 }
 struct StackAssociation {
-    v4: Arc<UdpSocket>,
-    v6: Arc<UdpSocket>,
+    v4: Option<Arc<UdpSocket>>,
+    v6: Option<Arc<UdpSocket>>,
     received: Mutex<mpsc::Receiver<Result<(TcpTarget, Bytes), DialError>>>,
     cancel: CancellationToken,
     readers: Vec<AbortOnDropHandle<()>>,
@@ -223,31 +223,56 @@ impl UdpFactory for StackFactory {
     ) -> Result<Arc<dyn UdpAssociation>, DialError> {
         use ts_netstack_smoltcp::CreateSocket;
         let bind = async {
-            let v4 = Arc::new(
-                self.channel
+            let v4 = if !self.ipv4.is_unspecified() {
+                match self.channel
                     .udp_bind(SocketAddr::new(
                         self.ipv4.into(),
                         crate::port_allocator::next_udp_port(),
                     ))
                     .await
-                    .map_err(|_| DialError::Closed)?,
-            );
-            let v6 = Arc::new(
-                self.channel
+                {
+                    Ok(sock) => Some(Arc::new(sock)),
+                    Err(err) => {
+                        tracing::warn!(ipv4 = %self.ipv4, ?err, "StackFactory UDP v4 bind failed");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let v6 = if !self.ipv6.is_unspecified() {
+                match self.channel
                     .udp_bind(SocketAddr::new(
                         self.ipv6.into(),
                         crate::port_allocator::next_udp_port(),
                     ))
                     .await
-                    .map_err(|_| DialError::Closed)?,
+                {
+                    Ok(sock) => Some(Arc::new(sock)),
+                    Err(err) => {
+                        tracing::warn!(ipv6 = %self.ipv6, ?err, "StackFactory UDP v6 bind failed");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if v4.is_none() && v6.is_none() {
+                tracing::warn!("StackFactory::open failed: neither v4 nor v6 UDP socket bound");
+                return Err(DialError::Closed);
+            }
+            tracing::info!(
+                v4_bound = ?v4.as_ref().map(|_| self.ipv4),
+                v6_bound = ?v6.as_ref().map(|_| self.ipv6),
+                "StackFactory opened UDP association"
             );
             Ok::<_, DialError>((v4, v6))
         };
         let (v4, v6) = tokio::select! { _ = cancel.cancelled() => return Err(DialError::Cancelled), r = timeout_at(deadline, bind) => r.map_err(|_| DialError::Timeout)?? };
-        let (tx, rx) = mpsc::channel(16);
+        let (tx, rx) = mpsc::channel(256);
         let token = cancel.child_token();
         let mut readers = vec![];
-        for socket in [v4.clone(), v6.clone()] {
+        for socket in v4.iter().chain(v6.iter()).cloned() {
             let tx = tx.clone();
             let token = token.clone();
             readers.push(AbortOnDropHandle::new(tokio::spawn(async move {
@@ -280,8 +305,19 @@ impl UdpFactory for StackFactory {
 impl UdpAssociation for StackAssociation {
     async fn send(&self, target: &TcpTarget, payload: &[u8]) -> Result<(), DialError> {
         let remote = target.socket_address().ok_or(DialError::InvalidTarget)?;
-        let socket = if remote.is_ipv4() { &self.v4 } else { &self.v6 };
-        tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = socket.send_to(remote, payload) => r.map_err(|_| DialError::Closed) }
+        let Some(socket) = (if remote.is_ipv4() {
+            self.v4.as_ref()
+        } else {
+            self.v6.as_ref()
+        }) else {
+            tracing::warn!(%remote, has_v4 = self.v4.is_some(), has_v6 = self.v6.is_some(), "StackAssociation UDP send skipped: matching address family socket unavailable");
+            return Err(DialError::Network);
+        };
+        let res = tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = socket.send_to(remote, payload) => r.map_err(|_| DialError::Closed) };
+        if let Err(err) = res {
+            tracing::warn!(%remote, len = payload.len(), ?err, "StackAssociation UDP send_to failed");
+        }
+        res
     }
     async fn recv(&self) -> Result<(TcpTarget, Bytes), DialError> {
         tokio::select! { _ = self.cancel.cancelled() => Err(DialError::Closed), r = async { self.received.lock().await.recv().await } => r.unwrap_or(Err(DialError::Closed)) }

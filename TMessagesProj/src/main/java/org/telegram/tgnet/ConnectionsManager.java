@@ -114,6 +114,7 @@ public class ConnectionsManager extends BaseController {
     public final static int RequestFlagFailOnServerErrorsExceptFloodWait = 65536;
     public final static int RequestFlagSmallDownload = 131072;
     public final static int RequestFlagDownloadByteBudget = 262144;
+    public final static int RequestFlagFailOnRepeatedFloodWait = 524288;
 
     public final static int ConnectionStateConnecting = 1;
     public final static int ConnectionStateWaitingForNetwork = 2;
@@ -450,6 +451,26 @@ public class ConnectionsManager extends BaseController {
                             onComplete.run(fakeOk, null);
                         } else if (onCompleteTimestamp != null) {
                             onCompleteTimestamp.run(fakeOk, null, System.currentTimeMillis());
+                        }
+                    } catch (Throwable e) {
+                        FileLog.e(e);
+                    }
+                });
+            }
+            return;
+        }
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.shouldSuppressBackgroundRequest(currentAccount, reqObject)) {
+            if (onComplete != null || onCompleteTimestamp != null) {
+                final TLObject fakeResponse = org.telegram.messenger.mirrly.MirrlyBotSessionHelper.createStubResponse(
+                        reqObject,
+                        org.telegram.messenger.MessagesStorage.getInstance(currentAccount).getLastPtsValue()
+                );
+                Utilities.stageQueue.postRunnable(() -> {
+                    try {
+                        if (onComplete != null) {
+                            onComplete.run(fakeResponse, null);
+                        } else if (onCompleteTimestamp != null) {
+                            onCompleteTimestamp.run(fakeResponse, null, System.currentTimeMillis());
                         }
                     } catch (Throwable e) {
                         FileLog.e(e);
@@ -1074,28 +1095,31 @@ public class ConnectionsManager extends BaseController {
     private static volatile PowerManager.WakeLock internalPushWakeLock;
 
     public static void onInternalPushReceived(final int currentAccount) {
-        try {
-            if (ApplicationLoader.applicationContext != null) {
-                PowerManager.WakeLock wakeLock = internalPushWakeLock;
-                if (wakeLock == null) {
-                    PowerManager pm = (PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
-                    if (pm != null) {
-                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mirrlygram:internal_push");
-                        wakeLock.setReferenceCounted(false);
-                        internalPushWakeLock = wakeLock;
+        final boolean inBackground = ApplicationLoader.mainInterfacePaused;
+        if (inBackground) {
+            try {
+                if (ApplicationLoader.applicationContext != null) {
+                    PowerManager.WakeLock wakeLock = internalPushWakeLock;
+                    if (wakeLock == null) {
+                        PowerManager pm = (PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mirrlygram:internal_push");
+                            wakeLock.setReferenceCounted(false);
+                            internalPushWakeLock = wakeLock;
+                        }
+                    }
+                    if (wakeLock != null) {
+                        wakeLock.acquire(5_000L);
                     }
                 }
-                if (wakeLock != null) {
-                    wakeLock.acquire(25_000L);
-                }
+            } catch (Throwable t) {
+                FileLog.e(t);
             }
-        } catch (Throwable t) {
-            FileLog.e(t);
-        }
-        try {
-            KeepAliveJob.startJob();
-        } catch (Throwable t) {
-            FileLog.e(t);
+            try {
+                KeepAliveJob.startJob();
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
         }
         AndroidUtilities.runOnUIThread(ApplicationLoader::postInitApplication);
         Utilities.stageQueue.postRunnable(() -> {
@@ -1107,6 +1131,18 @@ public class ConnectionsManager extends BaseController {
                 }
             } catch (Throwable t) {
                 FileLog.e(t);
+            } finally {
+                if (inBackground && internalPushWakeLock != null) {
+                    Utilities.stageQueue.postRunnable(() -> {
+                        try {
+                            PowerManager.WakeLock wl = internalPushWakeLock;
+                            if (wl != null && wl.isHeld()) {
+                                wl.release();
+                            }
+                        } catch (Throwable ignore) {
+                        }
+                    }, 1_500L);
+                }
             }
         });
     }
@@ -1224,7 +1260,7 @@ public class ConnectionsManager extends BaseController {
         if (Build.VERSION.SDK_INT < 19) {
             return USE_IPV4_ONLY;
         }
-        if (BuildVars.LOGS_ENABLED) {
+        if (BuildVars.DEBUG_VERSION && BuildVars.LOGS_ENABLED) {
             try {
                 NetworkInterface networkInterface;
                 Enumeration<NetworkInterface> networkInterfaces = NetworkInterface.getNetworkInterfaces();

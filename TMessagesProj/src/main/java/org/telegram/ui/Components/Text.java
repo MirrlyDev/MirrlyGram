@@ -271,26 +271,21 @@ public class Text {
             return;
         }
         final int n = GlassContrastHelper.HorizontalAdaptiveBand.SAMPLE_COUNT;
-        boolean changed = !adaptiveGradientActive || adaptiveGradientShader == null || Math.abs(adaptiveGradientWidth - band.gradientWidth) > 2;
+        boolean colorsChanged = !adaptiveGradientActive || adaptiveGradientShader == null;
         if (adaptiveGradientColors == null) {
             adaptiveGradientColors = new int[n];
             adaptiveGradientPositions = new float[n];
-            changed = true;
+            colorsChanged = true;
         }
-        if (!changed) {
-            for (int i = 0; i < n; i++) {
-                if (adaptiveGradientColors[i] != band.colors[i]) {
-                    changed = true;
-                    break;
-                }
-            }
+        if (!colorsChanged && !GlassContrastHelper.areGradientColorsClose(adaptiveGradientColors, band.colors)) {
+            colorsChanged = true;
         }
+        this.adaptiveGradientWidth = Math.max(1, band.gradientWidth);
         this.adaptiveGradientActive = true;
-        if (changed) {
+        if (colorsChanged) {
             System.arraycopy(band.colors, 0, adaptiveGradientColors, 0, n);
             System.arraycopy(band.positions, 0, adaptiveGradientPositions, 0, n);
-            adaptiveGradientWidth = Math.max(1, band.gradientWidth);
-            adaptiveGradientShader = new LinearGradient(0f, 0f, adaptiveGradientWidth, 0f,
+            adaptiveGradientShader = new LinearGradient(0f, 0f, 1f, 0f,
                     adaptiveGradientColors, adaptiveGradientPositions, Shader.TileMode.CLAMP);
             if (adaptiveGradientMatrix == null) {
                 adaptiveGradientMatrix = new Matrix();
@@ -320,7 +315,8 @@ public class Text {
         canvas.translate(-left, 0);
         final Shader savedShader = paint.getShader();
         if (adaptiveGradientActive && adaptiveGradientShader != null) {
-            adaptiveGradientMatrix.setTranslate(left, 0f);
+            adaptiveGradientMatrix.setScale(adaptiveGradientWidth, 1f);
+            adaptiveGradientMatrix.postTranslate(left, 0f);
             adaptiveGradientShader.setLocalMatrix(adaptiveGradientMatrix);
             paint.setShader(adaptiveGradientShader);
         }
@@ -332,7 +328,7 @@ public class Text {
         paint.setShader(savedShader);
         if (drawAnimatedEmojis) {
             if (animatedEmojisColorFilter == null || paint.getColor() != animatedEmojisColorFilterColor) {
-                animatedEmojisColorFilter = new PorterDuffColorFilter(animatedEmojisColorFilterColor = paint.getColor(), PorterDuff.Mode.SRC_IN);
+                animatedEmojisColorFilter = GlassContrastHelper.getCachedSrcInFilter(animatedEmojisColorFilterColor = paint.getColor());
             }
             AnimatedEmojiSpan.drawAnimatedEmojis(canvas, layout, animatedEmojis, 0, null, 0, 0, 0, 1.0f, animatedEmojisColorFilter);
         }

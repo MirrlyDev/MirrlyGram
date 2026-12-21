@@ -20,6 +20,7 @@ import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
@@ -33,7 +34,7 @@ public final class MasquePhysicalNetworkMonitor {
     private static final int ANDROID_ENONET = 64;
 
     public interface Listener {
-        void onPhysicalNetworkChanged(long newGeneration);
+        void onPhysicalNetworkChanged(long newGeneration, boolean interfaceHandover);
     }
 
     private final ConnectivityManager connectivityManager;
@@ -44,6 +45,8 @@ public final class MasquePhysicalNetworkMonitor {
     private volatile @Nullable Network activeNetwork;
     private volatile @Nullable LinkProperties activeLinkProperties;
     private volatile @Nullable NetworkCapabilities activeCapabilities;
+    private volatile @NonNull String activeLinkSignature = "";
+    private volatile long lastSnapshotHandle = 0L;
     private volatile long directBindDeniedGen = -1L;
     private volatile long directBindDeniedSysHandle = -1L;
     private volatile boolean registered;
@@ -72,12 +75,14 @@ public final class MasquePhysicalNetworkMonitor {
                     activeNetwork = null;
                     activeLinkProperties = null;
                     activeCapabilities = null;
+                    activeLinkSignature = "";
+                    lastSnapshotHandle = 0L;
                     cleared = true;
                 }
             }
             if (cleared) {
                 long nextGen = generation.incrementAndGet();
-                listener.onPhysicalNetworkChanged(nextGen);
+                listener.onPhysicalNetworkChanged(nextGen, true);
             }
         }
     };
@@ -91,7 +96,10 @@ public final class MasquePhysicalNetworkMonitor {
 
     public void start() {
         synchronized (lock) {
+            directBindDeniedGen = -1L;
+            directBindDeniedSysHandle = -1L;
             refreshCurrentSnapshotLocked();
+            generation.incrementAndGet();
             if (registered || connectivityManager == null) {
                 return;
             }
@@ -184,18 +192,20 @@ public final class MasquePhysicalNetworkMonitor {
         try (ParcelFileDescriptor pfd = ParcelFileDescriptor.fromFd(fd)) {
             net.bindSocket(pfd.getFileDescriptor());
             if (expectedGeneration > 0 && generation.get() != expectedGeneration) {
+                FileLog.w("MasquePhysicalNetworkMonitor: bindSocket stale after bind fd=" + fd + " expectedGen=" + expectedGeneration + " curGen=" + generation.get());
                 return MasqueNativeEngine.BIND_RESULT_STALE;
             }
             return MasqueNativeEngine.BIND_RESULT_BOUND;
         } catch (Throwable t) {
             if ((expectedGeneration > 0 && generation.get() != expectedGeneration) || isNetworkGone(t)) {
+                FileLog.w("MasquePhysicalNetworkMonitor: bindSocket network gone/stale fd=" + fd + " err=" + t.getMessage());
                 return MasqueNativeEngine.BIND_RESULT_STALE;
             }
             if (!requireVpnProtection && isPermissionDenied(t)) {
                 markDirectBindDenied(true);
                 return MasqueNativeEngine.BIND_RESULT_BOUND;
             }
-            FileLog.e("MasquePhysicalNetworkMonitor: bindSocket failed: " + t.getMessage());
+            FileLog.e("MasquePhysicalNetworkMonitor: bindSocket failed fd=" + fd + " reqVpn=" + requireVpnProtection + " err=" + t.getMessage());
             return MasqueNativeEngine.BIND_RESULT_REJECTED;
         }
     }
@@ -376,14 +386,56 @@ public final class MasquePhysicalNetworkMonitor {
             Network net = connectivityManager.getActiveNetwork();
             activeNetwork = net;
             if (net != null) {
+                lastSnapshotHandle = net.getNetworkHandle();
                 activeLinkProperties = connectivityManager.getLinkProperties(net);
                 activeCapabilities = connectivityManager.getNetworkCapabilities(net);
+                activeLinkSignature = buildLinkSignature(activeLinkProperties);
             } else {
+                lastSnapshotHandle = 0L;
                 activeLinkProperties = null;
                 activeCapabilities = null;
+                activeLinkSignature = "";
             }
         } catch (Throwable ignore) {
         }
+    }
+
+    public boolean refreshAndNotifyIfChanged() {
+        if (connectivityManager == null) {
+            return false;
+        }
+        boolean handover = false;
+        synchronized (lock) {
+            try {
+                Network net = connectivityManager.getActiveNetwork();
+                long newHandle = net != null ? net.getNetworkHandle() : 0L;
+                LinkProperties newLp = net != null ? connectivityManager.getLinkProperties(net) : null;
+                NetworkCapabilities newCaps = net != null ? connectivityManager.getNetworkCapabilities(net) : null;
+                String newSig = buildLinkSignature(newLp);
+                if (newHandle != lastSnapshotHandle || !TextUtils.equals(newSig, activeLinkSignature)) {
+                    handover = true;
+                    lastSnapshotHandle = newHandle;
+                    activeNetwork = net;
+                    activeLinkProperties = newLp;
+                    activeCapabilities = newCaps;
+                    activeLinkSignature = newSig;
+                } else {
+                    activeNetwork = net;
+                    if (newLp != null) {
+                        activeLinkProperties = newLp;
+                    }
+                    if (newCaps != null) {
+                        activeCapabilities = newCaps;
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        if (handover) {
+            long nextGen = generation.incrementAndGet();
+            listener.onPhysicalNetworkChanged(nextGen, true);
+        }
+        return handover;
     }
 
     private void updateNetworkSnapshot(
@@ -393,21 +445,30 @@ public final class MasquePhysicalNetworkMonitor {
             boolean availableEvent
     ) {
         boolean bumpGeneration = false;
+        boolean interfaceHandover = false;
         synchronized (lock) {
             long newHandle = network.getNetworkHandle();
-            long prevHandle = activeNetwork != null ? activeNetwork.getNetworkHandle() : -1L;
+            long prevHandle = lastSnapshotHandle;
             if (newHandle != prevHandle) {
                 activeNetwork = network;
+                lastSnapshotHandle = newHandle;
                 bumpGeneration = true;
+                interfaceHandover = true;
                 try {
                     activeLinkProperties = lp != null ? lp : connectivityManager.getLinkProperties(network);
                     activeCapabilities = caps != null ? caps : connectivityManager.getNetworkCapabilities(network);
                 } catch (Throwable ignore) {
                 }
+                activeLinkSignature = buildLinkSignature(activeLinkProperties);
             } else {
                 if (lp != null) {
                     activeLinkProperties = lp;
-                    bumpGeneration = true;
+                    String newSig = buildLinkSignature(lp);
+                    if (!TextUtils.equals(newSig, activeLinkSignature)) {
+                        activeLinkSignature = newSig;
+                        bumpGeneration = true;
+                        interfaceHandover = true;
+                    }
                 }
                 if (caps != null) {
                     activeCapabilities = caps;
@@ -419,7 +480,47 @@ public final class MasquePhysicalNetworkMonitor {
         }
         if (bumpGeneration) {
             long nextGen = generation.incrementAndGet();
-            listener.onPhysicalNetworkChanged(nextGen);
+            listener.onPhysicalNetworkChanged(nextGen, interfaceHandover);
+        }
+    }
+
+    @NonNull
+    private static String buildLinkSignature(@Nullable LinkProperties lp) {
+        if (lp == null) {
+            return "";
+        }
+        String iface = lp.getInterfaceName();
+        List<LinkAddress> addrs = lp.getLinkAddresses();
+        ArrayList<String> ipList = new ArrayList<>(addrs.size());
+        for (LinkAddress addr : addrs) {
+            InetAddress inet = addr.getAddress();
+            if (inet != null && !inet.isLoopbackAddress() && !inet.isLinkLocalAddress()) {
+                ipList.add(inet.getHostAddress());
+            }
+        }
+        Collections.sort(ipList);
+        return (iface != null ? iface : "") + "|" + TextUtils.join(",", ipList);
+    }
+
+    public static boolean isSystemVpnActive(@Nullable Context context) {
+        if (context == null || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
+            return false;
+        }
+        try {
+            Context app = context.getApplicationContext();
+            Context resolved = app != null ? app : context;
+            ConnectivityManager cm = (ConnectivityManager) resolved.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return false;
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        } catch (Throwable ignore) {
+            return false;
         }
     }
 }

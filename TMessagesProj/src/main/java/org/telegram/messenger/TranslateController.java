@@ -23,6 +23,8 @@ import androidx.annotation.Nullable;
 //import com.google.mlkit.nl.translate.Translator;
 //import com.google.mlkit.nl.translate.TranslatorOptions;
 
+import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyTranslatorEngine;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.InputSerializedData;
 import org.telegram.tgnet.OutputSerializedData;
@@ -72,8 +74,22 @@ public class TranslateController extends BaseController {
     private final HashMap<Long, TranslatableDecision> translatableDialogMessages = new HashMap<>();
     private final HashMap<Long, String> translateDialogLanguage = new HashMap<>();
     private final HashMap<Long, String> detectedDialogLanguage = new HashMap<>();
+    private static final class MirrlyCancelEntry {
+        final MirrlyTranslatorEngine.CancelToken token;
+        final int messageId;
+        final boolean isTranscription;
+
+        MirrlyCancelEntry(MirrlyTranslatorEngine.CancelToken token, int messageId, boolean isTranscription) {
+            this.token = token;
+            this.messageId = messageId;
+            this.isTranscription = isTranscription;
+        }
+    }
+
     private final HashMap<Long, HashMap<Integer, MessageObject>> keptReplyMessageObjects = new HashMap<>();
     private final Set<Long> hideTranslateDialogs = new HashSet<>();
+    private final HashMap<Long, ArrayList<MirrlyCancelEntry>> activeMirrlyCancelTokens = new HashMap<>();
+    private long lastMirrlyErrorBulletinMs = 0L;
 
     static class TranslatableDecision {
         Set<Integer> certainlyTranslatable = new HashSet<>();
@@ -91,25 +107,25 @@ public class TranslateController extends BaseController {
     }
 
     public boolean isFeatureAvailable() {
-        return isChatTranslateEnabled() && UserConfig.getInstance(currentAccount).isPremium();
+        return isChatTranslateEnabled() && (UserConfig.getInstance(currentAccount).isPremium() || MirrlyConfig.isChatTranslateEnabled());
     }
 
     public boolean isFeatureAvailable(long dialogId) {
         if (!isChatTranslateEnabled()) {
             return false;
         }
+        if (UserConfig.getInstance(currentAccount).isPremium() || MirrlyConfig.isChatTranslateEnabled()) {
+            return true;
+        }
         final TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
-        return (
-            UserConfig.getInstance(currentAccount).isPremium() ||
-            chat != null && chat.autotranslation
-        );
+        return chat != null && chat.autotranslation;
     }
 
     private Boolean chatTranslateEnabled;
     private Boolean contextTranslateEnabled;
 
     public boolean isChatTranslateEnabled() {
-        if (!getMessagesController().isTranslationsAutoEnabled()) {
+        if (!MirrlyConfig.isChatTranslateEnabled() && !getMessagesController().isTranslationsAutoEnabled()) {
             return false;
         }
         if (chatTranslateEnabled == null) {
@@ -269,9 +285,17 @@ public class TranslateController extends BaseController {
 
     public String getDialogTranslateTo(long dialogId) {
         String lang = translateDialogLanguage.get(dialogId);
-        if (lang == null) {
-            lang = TranslateAlert2.getToLanguage();
-            if (lang == null || lang.equals(getDialogDetectedLanguage(dialogId))) {
+        if (TextUtils.isEmpty(lang) && MirrlyConfig.isChatTranslateEnabled()) {
+            String remembered = MirrlyConfig.getChatTranslateToLang(dialogId);
+            if (!TextUtils.isEmpty(remembered)) {
+                lang = remembered;
+            }
+        }
+        if (TextUtils.isEmpty(lang)) {
+            lang = MirrlyConfig.isChatTranslateEnabled()
+                    ? MirrlyTranslatorEngine.getEffectiveDefaultTargetLanguage()
+                    : TranslateAlert2.getToLanguage();
+            if (TextUtils.isEmpty(lang) || lang.equals(getDialogDetectedLanguage(dialogId))) {
                 lang = currentLanguage();
             }
         }
@@ -285,6 +309,8 @@ public class TranslateController extends BaseController {
         if (TextUtils.equals(getDialogTranslateTo(dialogId), language)) {
             return;
         }
+
+        MirrlyConfig.setChatTranslateToLang(dialogId, language);
 
         boolean wasTranslating = isTranslatingDialog(dialogId);
 
@@ -1108,44 +1134,39 @@ public class TranslateController extends BaseController {
                 }
 
                 final String method = getMessagesController().config.translationsAutoEnabled.get();
-                if ("alternative".equals(method) || "system".equals(method)) {
+                final boolean useMirrlyEngine = "alternative".equals(method)
+                        || "system".equals(method)
+                        || (MirrlyConfig.isChatTranslateEnabled() && !getUserConfig().isPremium());
+                if (useMirrlyEngine) {
                     final String toLanguage = pendingTranslation1.language;
                     for (int i = 0; i < pendingTranslation1.messageIds.size(); ++i) {
                         final int id = pendingTranslation1.messageIds.get(i);
                         final Utilities.Callback4<Boolean, Integer, TLRPC.TL_textWithEntities, String> _callback = pendingTranslation1.callbacks.get(i);
                         final String _text = pendingTranslation1.messageTexts.get(i).text;
-                        org.telegram.messenger.mirrly.MirrlyTranslatorEngine.translateAsync(_text, null, toLanguage, -1, null, res -> {
+                        final MirrlyTranslatorEngine.CancelToken cancelToken = new MirrlyTranslatorEngine.CancelToken();
+                        final MirrlyCancelEntry entry = new MirrlyCancelEntry(cancelToken, id, isTranscription);
+                        registerMirrlyCancelToken(dialogId, entry);
+                        MirrlyTranslatorEngine.translateAsync(_text, null, toLanguage, -1, cancelToken, res -> {
+                            unregisterMirrlyCancelToken(dialogId, entry);
                             loadingTranslations.remove(id);
+                            if (cancelToken.isCancelled()) {
+                                return;
+                            }
                             if (res.success && !TextUtils.isEmpty(res.translatedText)) {
                                 final TLRPC.TL_textWithEntities resultWithEntities = new TLRPC.TL_textWithEntities();
                                 resultWithEntities.text = res.translatedText;
                                 _callback.run(isTranscription, id, resultWithEntities, toLanguage);
                             } else {
-                                toggleTranslatingDialog(dialogId, false);
-                                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getString(res.rateLimited ? R.string.TranslationFailedAlert1 : R.string.TranslationFailedAlert2));
+                                _callback.run(isTranscription, id, null, toLanguage);
+                                if (res.rateLimited) {
+                                    toggleTranslatingDialog(dialogId, false);
+                                    postMirrlyErrorBulletin(R.string.TranslationFailedAlert1);
+                                }
                             }
                         });
                     }
                     return;
-                }/* else if ("system".equals(method)) {
-                    final String toLanguage = pendingTranslation1.language;
-                    for (int i = 0; i < pendingTranslation1.messageIds.size(); ++i) {
-                        final int id = pendingTranslation1.messageIds.get(i);
-                        final Utilities.Callback3<Integer, TLRPC.TL_textWithEntities, String> _callback = pendingTranslation1.callbacks.get(i);
-                        final String _text = pendingTranslation1.messageTexts.get(i).text;
-                        systemTranslate(_text, null, toLanguage, result -> {
-                            if (result != null) {
-                                final TLRPC.TL_textWithEntities resultWithEntities = new TLRPC.TL_textWithEntities();
-                                resultWithEntities.text = result;
-                                _callback.run(id, resultWithEntities, toLanguage);
-                            } else {
-                                toggleTranslatingDialog(dialogId, false);
-                                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, LocaleController.getString(R.string.TranslationFailedAlert2));
-                            }
-                        });
-                    }
-                    return;
-                }*/
+                }
 
                 final TLRPC.TL_messages_translateText req = new TLRPC.TL_messages_translateText();
                 if (isTranscription) {
@@ -1386,13 +1407,28 @@ public class TranslateController extends BaseController {
             final PendingPollTranslation pendingTranslation1 = pendingTranslation;
             pendingTranslation.runnable = () -> {
                 synchronized (TranslateController.this) {
-                    ArrayList<PendingTranslation> dialogPendingTranslations1 = pendingTranslations.get(dialogId);
+                    ArrayList<PendingPollTranslation> dialogPendingTranslations1 = pendingPollTranslations.get(dialogId);
                     if (dialogPendingTranslations1 != null) {
                         dialogPendingTranslations1.remove(pendingTranslation1);
                         if (dialogPendingTranslations1.isEmpty()) {
-                            pendingTranslations.remove(dialogId);
+                            pendingPollTranslations.remove(dialogId);
                         }
                     }
+                }
+
+                final String pollMethod = getMessagesController().config.translationsAutoEnabled.get();
+                final boolean useMirrlyPoll = "alternative".equals(pollMethod)
+                        || "system".equals(pollMethod)
+                        || (MirrlyConfig.isChatTranslateEnabled() && !getUserConfig().isPremium());
+                if (useMirrlyPoll) {
+                    final String toLanguage = pendingTranslation1.language;
+                    for (int idx = 0; idx < pendingTranslation1.messageIds.size(); ++idx) {
+                        final int msgId = pendingTranslation1.messageIds.get(idx);
+                        final Pair<PollText, PollText> pair = pendingTranslation1.messageTexts.get(idx);
+                        final Utilities.Callback3<Integer, PollText, String> cb = pendingTranslation1.callbacks.get(idx);
+                        translatePollWithMirrly(dialogId, msgId, pair.first, pair.second, toLanguage, cb);
+                    }
+                    return;
                 }
 
                 final TLRPC.TL_messages_translateText req = new TLRPC.TL_messages_translateText();
@@ -1640,8 +1676,159 @@ public class TranslateController extends BaseController {
         return false;
     }
 
+    private void registerMirrlyCancelToken(long dialogId, MirrlyCancelEntry entry) {
+        synchronized (this) {
+            ArrayList<MirrlyCancelEntry> tokens = activeMirrlyCancelTokens.get(dialogId);
+            if (tokens == null) {
+                activeMirrlyCancelTokens.put(dialogId, tokens = new ArrayList<>());
+            }
+            tokens.add(entry);
+        }
+    }
+
+    private void unregisterMirrlyCancelToken(long dialogId, MirrlyCancelEntry entry) {
+        synchronized (this) {
+            ArrayList<MirrlyCancelEntry> tokens = activeMirrlyCancelTokens.get(dialogId);
+            if (tokens != null) {
+                tokens.remove(entry);
+                if (tokens.isEmpty()) {
+                    activeMirrlyCancelTokens.remove(dialogId);
+                }
+            }
+        }
+    }
+
+    private void postMirrlyErrorBulletin(int stringRes) {
+        long now = System.currentTimeMillis();
+        if (now - lastMirrlyErrorBulletinMs < 4000L) {
+            return;
+        }
+        lastMirrlyErrorBulletinMs = now;
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getString(stringRes));
+    }
+
+    private void translatePollWithMirrly(
+            long dialogId,
+            int msgId,
+            PollText src,
+            PollText alreadyTranslated,
+            String toLanguage,
+            Utilities.Callback3<Integer, PollText, String> callback
+    ) {
+        if (src == null) {
+            loadingTranslations.remove(msgId);
+            callback.run(msgId, null, toLanguage);
+            return;
+        }
+        final PollText dst = new PollText();
+        final ArrayList<String> textsToTranslate = new ArrayList<>();
+        final ArrayList<Runnable> applyResults = new ArrayList<>();
+        final String[] translatedHolder = new String[1 + src.answers.size() + 1];
+
+        if (alreadyTranslated != null && alreadyTranslated.question != null) {
+            dst.question = alreadyTranslated.question;
+        } else if (src.question != null && !TextUtils.isEmpty(src.question.text)) {
+            final int slot = textsToTranslate.size();
+            textsToTranslate.add(src.question.text);
+            applyResults.add(() -> {
+                TLRPC.TL_textWithEntities t = new TLRPC.TL_textWithEntities();
+                t.text = translatedHolder[slot];
+                dst.question = t;
+            });
+        }
+        if (src.answers.size() != (alreadyTranslated == null ? 0 : alreadyTranslated.answers.size())) {
+            for (TLRPC.PollAnswer answer : src.answers) {
+                final TLRPC.PollAnswer dstAnswer = new TLRPC.TL_pollAnswer();
+                dstAnswer.option = answer.option;
+                if (answer.text != null && !TextUtils.isEmpty(answer.text.text)) {
+                    final int slot = textsToTranslate.size();
+                    textsToTranslate.add(answer.text.text);
+                    applyResults.add(() -> {
+                        TLRPC.TL_textWithEntities t = new TLRPC.TL_textWithEntities();
+                        t.text = translatedHolder[slot];
+                        dstAnswer.text = t;
+                    });
+                } else {
+                    dstAnswer.text = answer.text;
+                }
+                dst.answers.add(dstAnswer);
+            }
+        } else if (alreadyTranslated != null) {
+            dst.answers = alreadyTranslated.answers;
+        }
+        if (alreadyTranslated != null && alreadyTranslated.solution != null) {
+            dst.solution = alreadyTranslated.solution;
+        } else if (src.solution != null && !TextUtils.isEmpty(src.solution.text)) {
+            final int slot = textsToTranslate.size();
+            textsToTranslate.add(src.solution.text);
+            applyResults.add(() -> {
+                TLRPC.TL_textWithEntities t = new TLRPC.TL_textWithEntities();
+                t.text = translatedHolder[slot];
+                dst.solution = t;
+            });
+        }
+
+        if (textsToTranslate.isEmpty()) {
+            loadingTranslations.remove(msgId);
+            callback.run(msgId, dst, toLanguage);
+            return;
+        }
+
+        final int total = textsToTranslate.size();
+        final int[] remaining = new int[]{total};
+        final boolean[] anySuccess = new boolean[]{false};
+        final boolean[] anyRateLimited = new boolean[]{false};
+        for (int i = 0; i < total; i++) {
+            final int slot = i;
+            final String piece = textsToTranslate.get(i);
+            final MirrlyTranslatorEngine.CancelToken token = new MirrlyTranslatorEngine.CancelToken();
+            final MirrlyCancelEntry entry = new MirrlyCancelEntry(token, msgId, false);
+            registerMirrlyCancelToken(dialogId, entry);
+            MirrlyTranslatorEngine.translateAsync(piece, null, toLanguage, -1, token, res -> {
+                unregisterMirrlyCancelToken(dialogId, entry);
+                if (token.isCancelled()) {
+                    loadingTranslations.remove(msgId);
+                    return;
+                }
+                if (res.success && !TextUtils.isEmpty(res.translatedText)) {
+                    translatedHolder[slot] = res.translatedText;
+                    anySuccess[0] = true;
+                } else {
+                    translatedHolder[slot] = piece;
+                    if (res.rateLimited) {
+                        anyRateLimited[0] = true;
+                    }
+                }
+                remaining[0]--;
+                if (remaining[0] <= 0) {
+                    loadingTranslations.remove(msgId);
+                    if (anySuccess[0]) {
+                        for (Runnable r : applyResults) {
+                            r.run();
+                        }
+                        callback.run(msgId, dst, toLanguage);
+                    } else {
+                        callback.run(msgId, null, toLanguage);
+                        if (anyRateLimited[0]) {
+                            postMirrlyErrorBulletin(R.string.TranslationFailedAlert1);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     public void cancelAllTranslations() {
         synchronized (this) {
+            for (ArrayList<MirrlyCancelEntry> tokens : activeMirrlyCancelTokens.values()) {
+                if (tokens != null) {
+                    for (MirrlyCancelEntry entry : tokens) {
+                        entry.token.cancel();
+                        (entry.isTranscription ? loadingTranscriptionTranslations : loadingTranslations).remove(entry.messageId);
+                    }
+                }
+            }
+            activeMirrlyCancelTokens.clear();
             for (ArrayList<PendingTranslation> translations : pendingTranslations.values()) {
                 if (translations != null) {
                     for (PendingTranslation pendingTranslation : translations) {
@@ -1699,15 +1886,22 @@ public class TranslateController extends BaseController {
 
     public void cancelTranslations(long dialogId) {
         synchronized (this) {
+            ArrayList<MirrlyCancelEntry> tokens = activeMirrlyCancelTokens.remove(dialogId);
+            if (tokens != null) {
+                for (MirrlyCancelEntry entry : tokens) {
+                    entry.token.cancel();
+                    (entry.isTranscription ? loadingTranscriptionTranslations : loadingTranslations).remove(entry.messageId);
+                }
+            }
             ArrayList<PendingTranslation> translations = pendingTranslations.get(dialogId);
             if (translations != null) {
                 for (PendingTranslation pendingTranslation : translations) {
                     AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
                     if (pendingTranslation.reqId != -1) {
                         getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                        for (Integer messageId : pendingTranslation.messageIds) {
-                            loadingTranslations.remove(messageId);
-                        }
+                    }
+                    for (Integer messageId : pendingTranslation.messageIds) {
+                        loadingTranslations.remove(messageId);
                     }
                 }
                 pendingTranslations.remove((Long) dialogId);
@@ -1718,9 +1912,9 @@ public class TranslateController extends BaseController {
                     AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
                     if (pendingTranslation.reqId != -1) {
                         getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                        for (Integer messageId : pendingTranslation.messageIds) {
-                            loadingTranscriptionTranslations.remove(messageId);
-                        }
+                    }
+                    for (Integer messageId : pendingTranslation.messageIds) {
+                        loadingTranscriptionTranslations.remove(messageId);
                     }
                 }
                 pendingTranscriptionsTranslations.remove((Long) dialogId);
@@ -1732,9 +1926,9 @@ public class TranslateController extends BaseController {
                     AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
                     if (pendingTranslation.reqId != -1) {
                         getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                        for (Integer messageId : pendingTranslation.messageIds) {
-                            loadingTranslations.remove(messageId);
-                        }
+                    }
+                    for (Integer messageId : pendingTranslation.messageIds) {
+                        loadingTranslations.remove(messageId);
                     }
                 }
                 pendingPollTranslations.remove((Long) dialogId);
@@ -1746,9 +1940,9 @@ public class TranslateController extends BaseController {
                     AndroidUtilities.cancelRunOnUIThread(pendingTranslation.runnable);
                     if (pendingTranslation.reqId != -1) {
                         getConnectionsManager().cancelRequest(pendingTranslation.reqId, true);
-                        for (Integer messageId : pendingTranslation.messageIds) {
-                            loadingTranslations.remove(messageId);
-                        }
+                    }
+                    for (Integer messageId : pendingTranslation.messageIds) {
+                        loadingTranslations.remove(messageId);
                     }
                 }
                 pendingRichTranslations.remove((Long) dialogId);
@@ -1780,7 +1974,7 @@ public class TranslateController extends BaseController {
     }
 
     private boolean isLanguageRestricted(String lng) {
-        if (getUserConfig().isPremium()) {
+        if (getUserConfig().isPremium() || MirrlyConfig.isChatTranslateEnabled()) {
             return RestrictedLanguagesSelectActivity.getRestrictedLanguages().contains(lng);
         }
         try {

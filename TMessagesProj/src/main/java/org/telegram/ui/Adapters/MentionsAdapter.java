@@ -1656,7 +1656,7 @@ public class MentionsAdapter extends RecyclerListView.SelectionAdapter implement
             Iterator<TLObject> i = searchResultUsernames.iterator();
             while (i.hasNext()) {
                 TLObject obj = i.next();
-                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideObject(currentAccount, obj)) {
+                if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldHideSearchObject(currentAccount, obj)) {
                     if (newMap != null) {
                         if (obj instanceof TLRPC.User) {
                             newMap.remove(((TLRPC.User) obj).id);

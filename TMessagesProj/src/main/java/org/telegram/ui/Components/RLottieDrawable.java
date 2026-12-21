@@ -43,6 +43,7 @@ import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.ResLottieMeta;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyHaptics;
 import org.telegram.messenger.utils.BitmapsCache;
 import org.telegram.messenger.utils.Choreographer60FpsContent;
 import org.telegram.ui.BubbleActivity;
@@ -1200,7 +1201,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
 
     @UiThread
     private void performVibration() {
-        if (vibrationPattern != null && allowVibration && !MirrlyConfig.isDisableAllVibrations()) {
+        if (vibrationPattern != null && allowVibration && !MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_STICKERS)) {
             Integer force = vibrationPattern.get(currentFrame - 1);
             if (force != null) {
                 try {

@@ -79,14 +79,14 @@ public final class RoundVideoPip implements PipContent {
     @Override
     public boolean isSecure() {
         final MessageObject message = getMessage();
-        if (message == null) {
+        if (message == null || org.telegram.messenger.mirrly.MirrlyGhostConfig.isDisableScreenshotProtection(message.currentAccount)) {
             return false;
         }
         if (message.isRoundOnce() || message.messageOwner != null && message.messageOwner.noforwards) {
             return true;
         }
         final long dialogId = message.getDialogId();
-        return DialogObject.isEncryptedDialog(dialogId) || MessagesController.getInstance(message.currentAccount).isPeerNoForwards(dialogId);
+        return DialogObject.isEncryptedDialog(dialogId) || MessagesController.getInstance(message.currentAccount).isRawPeerNoForwards(dialogId);
     }
 
     @Override

@@ -24,7 +24,7 @@ tracing.workspace = true
 usque-core = { path = "crates/usque-core" }
 usque-geo = { path = "crates/usque-geo" }
 usque-protocol = { path = "crates/usque-protocol" }
-usque-transport = { path = "crates/usque-transport" }
+usque-transport = { path = "crates/usque-transport", features = ["warp-wg"] }
 uuid.workspace = true
 zeroize.workspace = true
 

@@ -26,20 +26,15 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
 
     private static final int ID_HERO = 1;
     private static final int ID_SEGMENT_TRANSPORT = 2;
-    private static final int ID_DUAL_TRANSPORT = 25;
-    private static final int ID_DUAL_TRANSPORT_SHADOW = 26;
-    private static final int ID_TLS_ENABLED = 3;
-    private static final int ID_TLS_SPLIT = 4;
-    private static final int ID_TLS_SHADOW = 5;
     private static final int ID_SOFT_RECONNECT = 7;
     private static final int ID_OPEN_PROXY_LIST = 8;
     private static final int ID_OPEN_DATACENTER_STATUS = 9;
     private static final int ID_FLOWSEAL_PER_DC = 10;
     private static final int ID_FLOWSEAL_PER_DC_SHADOW = 11;
     private static final int ID_OPEN_MEDIA_RESCUE = 12;
-    private static final int ID_OPEN_CALLS_SETTINGS = 21;
-    private static final int ID_MINI_APPS_ENABLED = 24;
-    private static final int ID_VOIP_SHADOW = 23;
+    private static final int ID_OPEN_ENGINE_BENCHMARK = 27;
+    private static final int ID_AUTO_PILOT_ENABLED = 28;
+    private static final int ID_AUTO_PILOT_DETAILS = 29;
 
     private boolean pollingStats = false;
 
@@ -59,7 +54,6 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
     public boolean onFragmentCreate() {
         MirrlyEngineController.ensureStarted();
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.proxySettingsChanged);
-        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme);
         return super.onFragmentCreate();
     }
@@ -69,7 +63,6 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
         pollingStats = false;
         org.telegram.messenger.AndroidUtilities.cancelRunOnUIThread(statsTicker);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
-        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyCallSettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme);
         super.onFragmentDestroy();
     }
@@ -120,6 +113,24 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 )
         ));
 
+        boolean autoPilotActive = MirrlyConfig.isAutoPilotActive();
+        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyAutoPilotHeader)));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_AUTO_PILOT_ENABLED,
+                R.drawable.outline_shield_check,
+                LocaleController.getString(R.string.MirrlyAutoPilotToggle),
+                autoPilotActive
+        ));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_AUTO_PILOT_DETAILS,
+                R.drawable.msg_speed,
+                LocaleController.getString(R.string.MirrlyNetworkOpenAutoPilotLink),
+                MirrlyConfig.autoPilotMode == 2 ? MirrlyAutoPilotActivity.getShortHubBadge() : formatAutoPilotShortBadge()
+        ).accent());
+        items.add(UItem.asShadow(LocaleController.getString(
+                MirrlyConfig.autoPilotMode == 2 ? R.string.MirrlyAutoPilotModeRescueHint : R.string.MirrlyAutoPilotHint
+        )));
+
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkModeHeader)));
         int selectedMode = MirrlyEngineController.isMtprotoPreferredOrSelected() ? 1 : 0;
         items.add(MirrlyUiKit.SegmentedCardCell.Factory.of(
@@ -133,93 +144,54 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         this::handleTransportSelected
                 )
         ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_DUAL_TRANSPORT,
-                R.drawable.settings_power,
-                LocaleController.getString(R.string.MirrlyNetworkDualTransportEnable),
-                MirrlyConfig.dualTransportEnabled
-        ));
-        items.add(UItem.asShadow(
-                ID_DUAL_TRANSPORT_SHADOW,
-                LocaleController.getString(MirrlyConfig.dualTransportEnabled
-                        ? R.string.MirrlyNetworkModeDualOnHint
-                        : R.string.MirrlyNetworkModeDualOffHint)
-        ));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkTlsHeader)));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_TLS_ENABLED,
-                R.drawable.outline_shield_check,
-                LocaleController.getString(R.string.MirrlyNetworkTlsEnable),
-                MirrlyConfig.tlsEnabled
-        ));
-        if (MirrlyConfig.tlsEnabled) {
+        if (!autoPilotActive) {
+            items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkFlowsealPerDcHeader)));
             items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                    ID_TLS_SPLIT,
-                    R.drawable.msg_instant,
-                    LocaleController.getString(R.string.MirrlyNetworkTlsSplit),
-                    MirrlyConfig.tlsClientHelloSplit
+                    ID_FLOWSEAL_PER_DC,
+                    R.drawable.msg_language,
+                    LocaleController.getString(R.string.MirrlyNetworkFlowsealPerDcEnable),
+                    MirrlyConfig.flowsealPerDcEnabled
+            ));
+            items.add(UItem.asShadow(
+                    ID_FLOWSEAL_PER_DC_SHADOW,
+                    LocaleController.getString(MirrlyConfig.flowsealPerDcEnabled
+                            ? R.string.MirrlyNetworkFlowsealPerDcHintOn
+                            : R.string.MirrlyNetworkFlowsealPerDcHintOff)
             ));
         }
-        items.add(UItem.asShadow(
-                ID_TLS_SHADOW,
-                LocaleController.getString(MirrlyConfig.tlsEnabled ? R.string.MirrlyNetworkTlsHintOn : R.string.MirrlyNetworkTlsHintOff)
-        ));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkFlowsealPerDcHeader)));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_FLOWSEAL_PER_DC,
-                R.drawable.msg_language,
-                LocaleController.getString(R.string.MirrlyNetworkFlowsealPerDcEnable),
-                MirrlyConfig.flowsealPerDcEnabled
-        ));
-        items.add(UItem.asShadow(
-                ID_FLOWSEAL_PER_DC_SHADOW,
-                LocaleController.getString(MirrlyConfig.flowsealPerDcEnabled
-                        ? R.string.MirrlyNetworkFlowsealPerDcHintOn
-                        : R.string.MirrlyNetworkFlowsealPerDcHintOff)
-        ));
-
-        items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkVoipHeader)));
-        items.add(UItem.asButton(
-                ID_OPEN_CALLS_SETTINGS,
-                R.drawable.msg_calls,
-                LocaleController.getString(R.string.MirrlyCallsTitle),
-                MirrlyCallsSettingsActivity.formatCompactMasqueSummary()
-        ));
-        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
-                ID_MINI_APPS_ENABLED,
-                R.drawable.msg_bots,
-                LocaleController.getString(R.string.MirrlyCallsMiniAppsToggle),
-                MirrlyConfig.isMiniAppsProxyEnabled()
-        ));
-        boolean anyBypass = MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled();
-        items.add(UItem.asShadow(
-                ID_VOIP_SHADOW,
-                LocaleController.getString(anyBypass ? R.string.MirrlyMasqueRoutingHintOn : R.string.MirrlyCallsRoutingHintOff)
-        ));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkControlHeader)));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_SOFT_RECONNECT,
                 R.drawable.msg_retry,
-                LocaleController.getString(R.string.MirrlyNetworkReconnect)
+                LocaleController.getString(R.string.MirrlyNetworkReconnect),
+                null
         ).accent());
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_OPEN_PROXY_LIST,
                 R.drawable.msg_settings,
-                LocaleController.getString(R.string.MirrlyNetworkProxyList)
+                LocaleController.getString(R.string.MirrlyNetworkProxyList),
+                null
         ));
-        items.add(UItem.asButton(
-                ID_OPEN_MEDIA_RESCUE,
-                R.drawable.msg_media,
-                LocaleController.getString(R.string.MirrlyMediaTitle),
-                MirrlyMediaRescueActivity.getShortHubBadge()
-        ));
-        items.add(UItem.asButton(
+        if (!autoPilotActive) {
+            items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                    ID_OPEN_MEDIA_RESCUE,
+                    R.drawable.msg_media,
+                    LocaleController.getString(R.string.MirrlyMediaTitle),
+                    MirrlyMediaRescueActivity.getShortHubBadge()
+            ));
+        }
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_OPEN_DATACENTER_STATUS,
                 R.drawable.msg_stats,
-                LocaleController.getString(R.string.MirrlyDatacenterStatusTitle)
+                LocaleController.getString(R.string.MirrlyDatacenterStatusTitle),
+                null
+        ));
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
+                ID_OPEN_ENGINE_BENCHMARK,
+                R.drawable.msg_speed,
+                LocaleController.getString(R.string.MirrlyBenchTitle),
+                null
         ));
     }
 
@@ -239,68 +211,31 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
             return;
         }
         switch (item.id) {
-            case ID_DUAL_TRANSPORT: {
-                if (MirrlyConfig.dualTransportEnabled) {
-                    MirrlyConfig.setDualTransportEnabled(false);
-                    if (view instanceof TextCell) {
-                        ((TextCell) view).setChecked(false);
-                    }
-                    refreshAll(true);
-                    BulletinFactory.of(this).createSimpleBulletin(
-                            R.raw.info,
-                            LocaleController.getString(R.string.MirrlyNetworkDualOffToast)
-                    ).show();
-                } else {
-                    MirrlyUiKit.confirmDangerAction(
-                            this,
-                            getResourceProvider(),
-                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmTitle),
-                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmMessage),
-                            LocaleController.getString(R.string.MirrlyNetworkDualConfirmAction),
-                            () -> {
-                                MirrlyConfig.setDualTransportEnabled(true);
-                                if (view instanceof TextCell) {
-                                    ((TextCell) view).setChecked(true);
-                                }
-                                AndroidUtilities.vibrateCursor(view);
-                                refreshAll(true);
-                                BulletinFactory.of(this).createSimpleBulletin(
-                                        R.raw.info,
-                                        LocaleController.getString(R.string.MirrlyNetworkDualOnToast)
-                                ).show();
-                            }
-                    );
-                }
-                break;
-            }
-
-            case ID_TLS_ENABLED: {
-                boolean nextTls = !MirrlyConfig.tlsEnabled;
-                MirrlyConfig.setTlsEnabled(nextTls);
+            case ID_AUTO_PILOT_ENABLED: {
+                boolean nextAp = !MirrlyConfig.isAutoPilotActive();
+                MirrlyConfig.setAutoPilotEnabled(nextAp);
                 if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(nextTls);
+                    ((TextCell) view).setChecked(nextAp);
                 }
                 refreshAll(true);
-                BulletinFactory.of(this).createSimpleBulletin(
-                        R.raw.info,
-                        LocaleController.getString(nextTls ? R.string.MirrlyNetworkTlsOnToast : R.string.MirrlyNetworkTlsOffToast)
-                ).show();
+                if (nextAp) {
+                    MirrlyAutoPilotSheet.show(getParentActivity(), getResourceProvider());
+                }
                 break;
             }
 
-            case ID_TLS_SPLIT: {
-                boolean nextSplit = !MirrlyConfig.tlsClientHelloSplit;
-                MirrlyConfig.setTlsClientHelloSplit(nextSplit);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(nextSplit);
-                }
-                if (listView != null && listView.adapter != null) {
-                    listView.adapter.updateWithoutNotify();
-                }
+            case ID_AUTO_PILOT_DETAILS:
+                presentFragment(new MirrlyAutoPilotActivity());
                 break;
-            }
 
             case ID_FLOWSEAL_PER_DC: {
+                if (MirrlyConfig.isAutoPilotActive()) {
+                    BulletinFactory.of(this).createSimpleBulletin(
+                            R.raw.info,
+                            LocaleController.getString(R.string.MirrlyAutoPilotManualLockedToast)
+                    ).show();
+                    break;
+                }
                 boolean nextPerDc = !MirrlyConfig.flowsealPerDcEnabled;
                 MirrlyConfig.setFlowsealPerDcEnabled(nextPerDc);
                 if (view instanceof TextCell) {
@@ -313,27 +248,6 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         LocaleController.getString(nextPerDc
                                 ? R.string.MirrlyNetworkFlowsealPerDcOnToast
                                 : R.string.MirrlyNetworkFlowsealPerDcOffToast)
-                ).show();
-                break;
-            }
-
-            case ID_OPEN_CALLS_SETTINGS: {
-                presentFragment(new MirrlyCallsSettingsActivity());
-                break;
-            }
-
-            case ID_MINI_APPS_ENABLED: {
-                boolean nextMini = !MirrlyConfig.isMiniAppsProxyEnabled();
-                MirrlyConfig.setMiniAppsProxyEnabled(nextMini);
-                if (view instanceof TextCell) {
-                    ((TextCell) view).setChecked(nextMini);
-                }
-                refreshAll(true);
-                BulletinFactory.of(this).createSimpleBulletin(
-                        R.raw.info,
-                        LocaleController.getString(nextMini
-                                ? R.string.MirrlyNetworkMiniAppsOnToast
-                                : R.string.MirrlyNetworkMiniAppsOffToast)
                 ).show();
                 break;
             }
@@ -359,7 +273,34 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
             case ID_OPEN_DATACENTER_STATUS:
                 presentFragment(new MirrlyDatacenterActivity());
                 break;
+
+            case ID_OPEN_ENGINE_BENCHMARK:
+                presentFragment(new MirrlyEngineBenchmarkActivity());
+                break;
         }
+    }
+
+    private String formatAutoPilotShortBadge() {
+        String json = MirrlyEngineController.getAutoCalibrationStatusJson();
+        if (json == null || json.isEmpty()) {
+            return LocaleController.getString(R.string.MirrlyAutoPilotStatusIdle);
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(json);
+            String state = obj.optString("state", "idle");
+            int pct = obj.optInt("progress_percent", 0);
+            if ("running".equals(state)) {
+                return LocaleController.formatString(R.string.MirrlyAutoPilotStatusRunning, pct);
+            } else if ("cached_ready".equals(state)) {
+                return LocaleController.getString(R.string.MirrlyAutoPilotStatusCached);
+            } else if ("timed_out_partial_started".equals(state)) {
+                return LocaleController.getString(R.string.MirrlyAutoPilotStatusTimeout);
+            } else if ("completed".equals(state)) {
+                return LocaleController.getString(R.string.MirrlyAutoPilotStatusDone);
+            }
+        } catch (Throwable ignore) {
+        }
+        return LocaleController.getString(R.string.MirrlyAutoPilotStatusIdle);
     }
 
     private void refreshAll(boolean animated) {

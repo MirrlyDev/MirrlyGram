@@ -125,6 +125,64 @@ public final class OpusDred {
         return new GroupSettings(path, groupLossPercent(account), !isGroupReceiveKilled(account) && !isLowEndDevice());
     }
 
+    public static boolean isWeightsDownloaded() {
+        return verifiedPath != null;
+    }
+
+    public static boolean isDownloading() {
+        return downloading;
+    }
+
+    public static int getWeightsSizeKb() {
+        return (int) Math.round(WEIGHTS_SIZE / 1024.0);
+    }
+
+    public static void checkCachedAsync() {
+        if (verifiedPath != null || checkedOnDisk || downloading) {
+            return;
+        }
+        Utilities.globalQueue.postRunnable(() -> {
+            if (checkedOnDisk) {
+                return;
+            }
+            checkedOnDisk = true;
+            final File file = weightsFile();
+            if (isSavedBlob(file) || (file.exists() && isTheBlob(file) && markSaved(file))) {
+                verifiedPath = file.getAbsolutePath();
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged)
+                );
+            }
+        });
+    }
+
+    public static void forcePrefetchNow(int account) {
+        AndroidUtilities.runOnUIThread(() -> {
+            lastFailureTime = 0L;
+            waitedInVain = false;
+            prefetch(account);
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged);
+        });
+    }
+
+    public static void clearCachedWeights() {
+        verifiedPath = null;
+        checkedOnDisk = false;
+        waitedInVain = false;
+        lastFailureTime = 0L;
+        prefs().edit().remove(PREFS_SIZE).remove(PREFS_MODIFIED).apply();
+        Utilities.globalQueue.postRunnable(() -> {
+            final File file = weightsFile();
+            if (file.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+            AndroidUtilities.runOnUIThread(() ->
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged)
+            );
+        });
+    }
+
     /**
      * Runs {@code start} on the UI thread once the blob is there, or once the download ends without it, or after
      * {@link #GROUP_CALL_WAIT_MS}: at once when it is there already, when DRED is off, or when a wait of this process
@@ -180,6 +238,7 @@ public final class OpusDred {
         for (Runnable waiter : run) {
             waiter.run();
         }
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyCallSettingsChanged);
     }
 
     /** Gets the blob ready if it is not: checks the saved one, else downloads it. Any thread. */

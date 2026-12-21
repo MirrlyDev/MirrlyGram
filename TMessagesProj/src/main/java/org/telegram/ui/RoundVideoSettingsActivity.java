@@ -13,6 +13,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import org.telegram.messenger.BuildConfig;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
+import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.utils.settings.SharedSettings;
 import org.telegram.ui.ActionBar.ActionBar;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -23,6 +24,7 @@ import org.telegram.ui.Cells.HeaderCell;
 import org.telegram.ui.Cells.TextCheckCell;
 import org.telegram.ui.Cells.TextInfoPrivacyCell;
 import org.telegram.ui.Cells.TextSettingsCell;
+import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.utils.recorder.round.RoundVideoSession;
@@ -39,11 +41,12 @@ public class RoundVideoSettingsActivity extends BaseFragment {
     private static final int ROW_CAMERA_RESOLUTION = 2;
     private static final int ROW_FRAME_RATE = 3;
     private static final int ROW_BITRATE = 4;
-    private static final int ROW_GENERAL_INFO = 5;
-    private static final int ROW_COMPOSITION_HEADER = 6;
-    private static final int ROW_COMPOSITION = 7;
-    private static final int ROW_COMPOSITION_INFO = 8;
-    private static final int ROW_COUNT = BuildConfig.DEBUG_PRIVATE_VERSION ? 9 : 6;
+    private static final int ROW_ZOOM_MODE = 5;
+    private static final int ROW_GENERAL_INFO = 6;
+    private static final int ROW_COMPOSITION_HEADER = 7;
+    private static final int ROW_COMPOSITION = 8;
+    private static final int ROW_COMPOSITION_INFO = 9;
+    private static final int ROW_COUNT = BuildConfig.DEBUG_PRIVATE_VERSION ? 10 : 7;
 
     private static final int[] BITRATES = {
             750_000,
@@ -51,6 +54,8 @@ public class RoundVideoSettingsActivity extends BaseFragment {
             1_200_000,
             2_000_000
     };
+
+    private static final int MENU_TUTORIAL_REPLAY = 1;
 
     private RecyclerListView listView;
     private ListAdapter adapter;
@@ -65,11 +70,18 @@ public class RoundVideoSettingsActivity extends BaseFragment {
         setHasOwnBackground(true);
         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
         simpleActionBar.setTitle(LocaleController.getString(R.string.RoundVideoSettings));
+        simpleActionBar.createMenu().addItem(MENU_TUTORIAL_REPLAY, R.drawable.outline_question_mark)
+                .setContentDescription(LocaleController.getString(R.string.MirrlyRoundZoomTutorialReplay));
         simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
                 if (id == -1) {
                     finishFragment();
+                } else if (id == MENU_TUTORIAL_REPLAY) {
+                    MirrlyConfig.resetRoundVideoZoomTutorial();
+                    BulletinFactory.of(RoundVideoSettingsActivity.this)
+                            .createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyRoundZoomTutorialReplayToast))
+                            .show();
                 }
             }
         });
@@ -132,14 +144,26 @@ public class RoundVideoSettingsActivity extends BaseFragment {
                             : RoundVideoSession.FrameRate.FPS_60)
             );
         } else if (position == ROW_BITRATE) {
-            CharSequence[] labels = new CharSequence[BITRATES.length];
-            for (int i = 0; i < (BITRATES.length - (BuildConfig.DEBUG_PRIVATE_VERSION ? 0 : 1)); i++) {
+            int bitrateCount = BITRATES.length - (BuildConfig.DEBUG_PRIVATE_VERSION ? 0 : 1);
+            CharSequence[] labels = new CharSequence[bitrateCount];
+            for (int i = 0; i < bitrateCount; i++) {
                 labels[i] = formatBitrate(BITRATES[i]);
             }
             showChoice(
                     R.string.RoundVideoBitrate,
                     labels,
                     index -> SharedSettings.roundVideoVideoBitrate.set(BITRATES[index])
+            );
+        } else if (position == ROW_ZOOM_MODE) {
+            showChoice(
+                    R.string.RoundVideoZoomMode,
+                    new CharSequence[]{
+                            LocaleController.getString(R.string.RoundVideoZoomModeAuto),
+                            LocaleController.getString(R.string.RoundVideoZoomModeGl)
+                    },
+                    index -> SharedSettings.roundVideoZoomMode.set(index == 0
+                            ? RoundVideoSession.ZoomMode.AUTO
+                            : RoundVideoSession.ZoomMode.GL_ONLY)
             );
         } else if (position == ROW_COMPOSITION) {
             SharedSettings.roundVideoComposition.set(!SharedSettings.roundVideoComposition.get());
@@ -180,6 +204,12 @@ public class RoundVideoSettingsActivity extends BaseFragment {
         return LocaleController.getString(R.string.RoundVideoCameraResolutionLow);
     }
 
+    private static String zoomModeLabel(RoundVideoSession.ZoomMode mode) {
+        return LocaleController.getString(mode == RoundVideoSession.ZoomMode.GL_ONLY
+                ? R.string.RoundVideoZoomModeGl
+                : R.string.RoundVideoZoomModeAuto);
+    }
+
     private class ListAdapter extends RecyclerListView.SelectionAdapter {
         private final Context context;
 
@@ -199,6 +229,7 @@ public class RoundVideoSettingsActivity extends BaseFragment {
                     || position == ROW_CAMERA_RESOLUTION
                     || position == ROW_FRAME_RATE
                     || position == ROW_BITRATE
+                    || position == ROW_ZOOM_MODE
                     || position == ROW_COMPOSITION;
         }
 
@@ -258,10 +289,16 @@ public class RoundVideoSettingsActivity extends BaseFragment {
                             SharedSettings.roundVideoFrameRate.get().getValue() + " FPS",
                             true
                     );
-                } else {
+                } else if (position == ROW_BITRATE) {
                     cell.setTextAndValue(
                             LocaleController.getString(R.string.RoundVideoBitrate),
                             formatBitrate(SharedSettings.roundVideoVideoBitrate.get()),
+                            true
+                    );
+                } else {
+                    cell.setTextAndValue(
+                            LocaleController.getString(R.string.RoundVideoZoomMode),
+                            zoomModeLabel(SharedSettings.roundVideoZoomMode.get()),
                             false
                     );
                 }

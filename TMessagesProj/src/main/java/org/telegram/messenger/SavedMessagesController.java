@@ -208,6 +208,12 @@ public class SavedMessagesController {
     }
 
     public void loadDialogs(boolean onlyCache) {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            dialogsLoaded = true;
+            dialogsEndReached = true;
+            dialogsLoading = false;
+            return;
+        }
         loadingCacheOnly = onlyCache;
         if (dialogsLoading || dialogsEndReached || loadingCache) {
             return;

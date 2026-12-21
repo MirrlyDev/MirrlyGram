@@ -7,15 +7,17 @@
 
 #[cfg(target_os = "android")]
 mod android_runtime;
+mod android_tracing;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use jni::errors::ThrowRuntimeExAndDefault;
-use jni::objects::{Global, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
+use jni::objects::{Global, JByteArray, JClass, JLongArray, JObject, JObjectArray, JString, JValue};
 use jni::sys::{jint, jlong, jstring};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use serde::{Deserialize, Serialize};
@@ -89,7 +91,7 @@ fn default_fingerprint() -> String {
     "chrome155".to_owned()
 }
 fn default_cc() -> String {
-    "bbr3".to_owned()
+    "cubic".to_owned()
 }
 fn default_ip_policy() -> String {
     "auto".to_owned()
@@ -98,23 +100,131 @@ fn default_mtu() -> u16 {
     1280
 }
 
-fn pick_ephemeral_loopback_port(exclude: Option<u16>) -> Result<u16, String> {
-    for _ in 0..8 {
-        let listener = std::net::TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-            .map_err(|e| format!("failed to allocate ephemeral loopback port: {e}"))?;
+const PREFERRED_PROXY_PORT_BASE: u16 = 10890;
+const PREFERRED_PROXY_PORT_END: u16 = 11290;
+const PREFERRED_REG_PORT_BASE: u16 = 11300;
+const PREFERRED_REG_PORT_END: u16 = 11490;
+const RESERVED_CONFLICTING_PORTS: &[u16] = &[
+    1080, 1443, 1444, 2080, 2081, 2334, 3066, 3067, 7890, 7891, 8085, 8118, 9050, 10808, 10809,
+    10888, 10889,
+];
+
+fn is_loopback_port_available(port: u16, exclude: &[u16]) -> bool {
+    if port == 0 || exclude.contains(&port) || RESERVED_CONFLICTING_PORTS.contains(&port) {
+        return false;
+    }
+    let v4_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+    if TcpStream::connect_timeout(&v4_addr, Duration::from_millis(15)).is_ok() {
+        return false;
+    }
+    let v6_addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port);
+    if TcpStream::connect_timeout(&v6_addr, Duration::from_millis(10)).is_ok() {
+        return false;
+    }
+    let Ok(tcp_probe) = TcpListener::bind(v4_addr) else {
+        return false;
+    };
+    let udp_ok = UdpSocket::bind(v4_addr).is_ok();
+    drop(tcp_probe);
+    udp_ok
+}
+
+fn pick_free_loopback_port(
+    preferred_start: u16,
+    range_start: u16,
+    range_end: u16,
+    exclude: &[u16],
+) -> Result<u16, String> {
+    let start = preferred_start.clamp(range_start, range_end);
+    for port in start..=range_end {
+        if is_loopback_port_available(port, exclude) {
+            return Ok(port);
+        }
+    }
+    for port in range_start..start {
+        if is_loopback_port_available(port, exclude) {
+            return Ok(port);
+        }
+    }
+    for _ in 0..32 {
+        let listener =
+            TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .map_err(|e| format!("failed to allocate ephemeral loopback port: {e}"))?;
         let port = listener
             .local_addr()
             .map_err(|e| format!("failed to read ephemeral loopback port: {e}"))?
             .port();
         drop(listener);
-        if Some(port) != exclude && port > 0 {
+        if is_loopback_port_available(port, exclude) {
             return Ok(port);
         }
     }
-    Err("failed to allocate distinct ephemeral loopback port".to_owned())
+    Err("failed to allocate free loopback port".to_owned())
+}
+
+pub(crate) fn resolve_auto_proxy_ports(
+    requested_socks: u16,
+    requested_http: u16,
+    extra_exclude: &[u16],
+) -> Result<(u16, u16), String> {
+    let mut socks_exclude = extra_exclude.to_vec();
+    if requested_http > 0 {
+        socks_exclude.push(requested_http);
+    }
+    let socks_port = if requested_socks == 0 {
+        pick_free_loopback_port(
+            PREFERRED_PROXY_PORT_BASE + 1,
+            PREFERRED_PROXY_PORT_BASE,
+            PREFERRED_PROXY_PORT_END,
+            &socks_exclude,
+        )?
+    } else {
+        requested_socks
+    };
+
+    let mut http_exclude = extra_exclude.to_vec();
+    http_exclude.push(socks_port);
+    let http_port = if requested_http == 0 {
+        pick_free_loopback_port(
+            PREFERRED_PROXY_PORT_BASE,
+            PREFERRED_PROXY_PORT_BASE,
+            PREFERRED_PROXY_PORT_END,
+            &http_exclude,
+        )?
+    } else {
+        requested_http
+    };
+    Ok((socks_port, http_port))
+}
+
+pub(crate) fn pick_reg_loopback_port(exclude: &[u16]) -> Result<u16, String> {
+    pick_free_loopback_port(
+        PREFERRED_REG_PORT_BASE,
+        PREFERRED_REG_PORT_BASE,
+        PREFERRED_REG_PORT_END,
+        exclude,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesiredTransport {
+    Auto,
+    Wireguard,
+    Http3,
+    Http2,
 }
 
 impl StartConfigPayload {
+    pub fn desired_transport(&self) -> Result<DesiredTransport, String> {
+        match self.transport.as_str() {
+            "auto" | "" => Ok(DesiredTransport::Auto),
+            "wireguard" | "wg" => Ok(DesiredTransport::Wireguard),
+            "http3" => Ok(DesiredTransport::Http3),
+            "http2" => Ok(DesiredTransport::Http2),
+            other => Err(format!("invalid transport policy: {other}")),
+        }
+    }
+
     pub fn to_core_profile(&self) -> Result<Profile, String> {
         let mut profile = Profile::default();
         profile.data_plane = DataPlaneMode::ConnectIp;
@@ -127,7 +237,7 @@ impl StartConfigPayload {
         profile.transport = match self.transport.as_str() {
             "http3" => TransportPolicy::Http3,
             "http2" => TransportPolicy::Http2,
-            "auto" | "" => TransportPolicy::Auto,
+            "wireguard" | "wg" | "auto" | "" => TransportPolicy::Auto,
             other => return Err(format!("invalid transport policy: {other}")),
         };
         profile.tls_fingerprint = match self.tls_fingerprint.as_str() {
@@ -136,9 +246,9 @@ impl StartConfigPayload {
             other => return Err(format!("invalid tls fingerprint: {other}")),
         };
         profile.congestion_control = match self.congestion_control.as_str() {
-            "cubic" => CongestionControlAlgorithm::Cubic,
+            "cubic" | "" => CongestionControlAlgorithm::Cubic,
             "bbr" | "bbr2" => CongestionControlAlgorithm::Bbr,
-            "bbr3" | "" => CongestionControlAlgorithm::Bbr3,
+            "bbr3" => CongestionControlAlgorithm::Bbr3,
             "reno" => CongestionControlAlgorithm::Reno,
             other => return Err(format!("invalid congestion control: {other}")),
         };
@@ -152,16 +262,8 @@ impl StartConfigPayload {
         };
         profile.mtu = self.mtu.clamp(1280, 9000);
         profile.allow_lan = false;
-        let socks_port = if self.socks_port == 0 {
-            pick_ephemeral_loopback_port(None)?
-        } else {
-            self.socks_port
-        };
-        let http_port = if self.http_port == 0 {
-            pick_ephemeral_loopback_port(Some(socks_port))?
-        } else {
-            self.http_port
-        };
+        let (socks_port, http_port) =
+            resolve_auto_proxy_ports(self.socks_port, self.http_port, &[])?;
         profile.proxy.socks5_listeners =
             vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), socks_port)];
         profile.proxy.http_listeners =
@@ -276,6 +378,48 @@ impl AndroidSocketProtector {
         updated
     }
 
+    pub fn load_wg_identity(&self) -> Option<Vec<u8>> {
+        self.java_vm
+            .attach_current_thread(|env| -> jni::errors::Result<Option<Vec<u8>>> {
+                let res = env
+                    .call_method(
+                        &self.callback,
+                        jni_str!("loadWgIdentityJson"),
+                        jni_sig!("()[B"),
+                        &[],
+                    )?
+                    .l()?;
+                if res.is_null() {
+                    return Ok(None);
+                }
+                let arr = env.cast_local::<JByteArray>(res)?;
+                let bytes = env.convert_byte_array(&arr)?;
+                if bytes.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(bytes))
+                }
+            })
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_wg_identity(&self, json_bytes: &[u8]) -> bool {
+        self.java_vm
+            .attach_current_thread(|env| -> jni::errors::Result<bool> {
+                let bytes = env.byte_array_from_slice(json_bytes)?;
+                let bytes_obj = JObject::from(bytes);
+                env.call_method(
+                    &self.callback,
+                    jni_str!("onWgIdentitySaved"),
+                    jni_sig!("([B)Z"),
+                    &[JValue::Object(&bytes_obj)],
+                )
+                .and_then(|v| v.z())
+            })
+            .unwrap_or(false)
+    }
+
     fn refresh_recovery_network(&self) {
         let Some(sender) = self.physical_watch.get() else {
             return;
@@ -351,8 +495,14 @@ impl AndroidSocketProtector {
         }
         match status {
             BIND_BOUND => Ok(()),
-            BIND_STALE => Err(STALE_GENERATION_REASON.to_owned()),
-            _ => Err("Android rejected underlying socket binding".to_owned()),
+            BIND_STALE => {
+                tracing::warn!(fd, expected_gen, "AndroidSocketProtector bind returned STALE after refresh");
+                Err(STALE_GENERATION_REASON.to_owned())
+            }
+            _ => {
+                tracing::warn!(fd, expected_gen, status, "AndroidSocketProtector rejected underlying socket binding");
+                Err("Android rejected underlying socket binding".to_owned())
+            }
         }
     }
 }
@@ -734,6 +884,7 @@ pub extern "system" fn Java_org_telegram_messenger_mirrly_masque_MasqueNativeEng
     config_json: JString<'local>,
     service_callback: JObject<'local>,
 ) -> jint {
+    android_tracing::init();
     env.with_env(|env| -> jni::errors::Result<jint> {
         let id_str = identity_json.try_to_string(env)?;
         let cfg_str = if config_json.is_null() {
@@ -756,6 +907,10 @@ pub extern "system" fn Java_org_telegram_messenger_mirrly_masque_MasqueNativeEng
                 Ok(p) => p,
                 Err(_) => return Ok(android_runtime::START_INVALID_CONFIG),
             }
+        };
+        let desired_transport = match payload.desired_transport() {
+            Ok(t) => t,
+            Err(_) => return Ok(android_runtime::START_INVALID_CONFIG),
         };
         let profile = match payload.to_core_profile() {
             Ok(p) => p,
@@ -785,6 +940,8 @@ pub extern "system" fn Java_org_telegram_messenger_mirrly_masque_MasqueNativeEng
         Ok(android_runtime::start_proxy(
             identity,
             profile,
+            desired_transport,
+            (payload.socks_port == 0, payload.http_port == 0),
             protector,
             pin_refresher,
         ))
@@ -856,7 +1013,8 @@ mod tests {
         assert!(profile.frontends.socks5);
         assert!(profile.frontends.http);
         assert_eq!(profile.mode, OperatingMode::Socks5);
-        assert_eq!(profile.congestion_control, CongestionControlAlgorithm::Bbr3);
+        assert_eq!(profile.congestion_control, CongestionControlAlgorithm::Cubic);
+        assert_eq!(profile.mtu, 1280);
         assert_eq!(profile.tls_fingerprint, TlsFingerprint::Chrome155);
         assert_eq!(profile.proxy.dns_mode, ProxyDnsMode::Remote);
         assert_eq!(profile.proxy.udp_idle_timeout_seconds, 120);
@@ -894,11 +1052,54 @@ mod tests {
     }
 
     #[test]
-    fn start_config_rejects_invalid_values() {
-        let payload = StartConfigPayload {
+    fn start_config_parses_wireguard_and_rejects_invalid_values() {
+        let wg_payload = StartConfigPayload {
             transport: "wireguard".to_owned(),
             ..StartConfigPayload::default()
         };
-        assert!(payload.to_core_profile().is_err());
+        assert_eq!(wg_payload.desired_transport(), Ok(DesiredTransport::Wireguard));
+        assert!(wg_payload.to_core_profile().is_ok());
+
+        let invalid_payload = StartConfigPayload {
+            transport: "quic_unknown".to_owned(),
+            ..StartConfigPayload::default()
+        };
+        assert!(invalid_payload.desired_transport().is_err());
+        assert!(invalid_payload.to_core_profile().is_err());
+    }
+
+    #[test]
+    fn smart_auto_port_skips_occupied_tcp_and_udp_ports() {
+        // Reserve a clean sub-range using extra_exclude and real bound listeners.
+        let occupied_tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind tcp");
+        let busy_tcp_port = occupied_tcp.local_addr().unwrap().port();
+        assert!(!is_loopback_port_available(busy_tcp_port, &[]));
+
+        let occupied_udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind udp");
+        let busy_udp_port = occupied_udp.local_addr().unwrap().port();
+        assert!(!is_loopback_port_available(busy_udp_port, &[]));
+
+        // Reserved app/VPN ports are never selected.
+        assert!(!is_loopback_port_available(10889, &[]));
+        assert!(!is_loopback_port_available(10808, &[]));
+
+        // When default preferred ports (10890, 10891) are excluded, resolver advances cleanly.
+        let (socks, http) = resolve_auto_proxy_ports(0, 0, &[10890, 10891]).expect("ports");
+        assert_ne!(socks, http);
+        assert_ne!(socks, 10890);
+        assert_ne!(socks, 10891);
+        assert_ne!(http, 10890);
+        assert_ne!(http, 10891);
+        assert!(socks >= PREFERRED_PROXY_PORT_BASE && socks <= PREFERRED_PROXY_PORT_END);
+        assert!(http >= PREFERRED_PROXY_PORT_BASE && http <= PREFERRED_PROXY_PORT_END);
+
+        // If the selected port is actively held by a TCP listener, another call skips it.
+        if let Ok(held) = TcpListener::bind((Ipv4Addr::LOCALHOST, socks)) {
+            let (next_socks, next_http) =
+                resolve_auto_proxy_ports(0, 0, &[10890, 10891]).expect("re-pick");
+            assert_ne!(next_socks, socks);
+            assert_ne!(next_http, socks);
+            drop(held);
+        }
     }
 }

@@ -59,6 +59,7 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.mirrly.MirrlyPinnedDialogsController;
 import org.telegram.messenger.support.LongSparseIntArray;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -1162,11 +1163,16 @@ public class FilterCreateActivity extends BaseFragment {
             req.filter.color = newFilterColor;
         }
         MessagesController messagesController = fragment.getMessagesController();
+        int account = fragment.getCurrentAccount();
+        boolean unlimitedEnabled = MirrlyPinnedDialogsController.isUnlimitedPinnedEnabled();
+        int cloudPinnedCap = unlimitedEnabled ? MirrlyPinnedDialogsController.getCloudFilterPinnedLimit(account, messagesController) : Integer.MAX_VALUE;
+        int cloudIncludeCap = unlimitedEnabled ? MirrlyPinnedDialogsController.getCloudFilterIncludeLimit(account, messagesController) : Integer.MAX_VALUE;
         ArrayList<Long> pinArray = new ArrayList<>();
         if (newPinned.size() != 0) {
             for (int a = 0, N = newPinned.size(); a < N; a++) {
                 long key = newPinned.keyAt(a);
-                if (DialogObject.isEncryptedDialog(key)) {
+                if (DialogObject.isEncryptedDialog(key)
+                        || MirrlyPinnedDialogsController.shouldSkipFilterCloudSync(account, filter.id, key)) {
                     continue;
                 }
                 pinArray.add(key);
@@ -1181,7 +1187,15 @@ public class FilterCreateActivity extends BaseFragment {
                 }
                 return 0;
             });
+            if (unlimitedEnabled) {
+                int effectiveCloudPins = Math.min(cloudPinnedCap, cloudIncludeCap);
+                while (pinArray.size() > effectiveCloudPins) {
+                    long overflowKey = pinArray.remove(pinArray.size() - 1);
+                    MirrlyPinnedDialogsController.setLocalFilterPin(account, filter.id, overflowKey, true);
+                }
+            }
         }
+        int maxIncludePeers = unlimitedEnabled ? Math.max(0, cloudIncludeCap - pinArray.size()) : Integer.MAX_VALUE;
         for (int b = 0; b < 3; b++) {
             ArrayList<Long> fromArray;
             ArrayList<TLRPC.InputPeer> toArray;
@@ -1197,7 +1211,9 @@ public class FilterCreateActivity extends BaseFragment {
             }
             for (int a = 0, N = fromArray.size(); a < N; a++) {
                 long did = fromArray.get(a);
-                if (b == 0 && newPinned.indexOfKey(did) >= 0) {
+                if (b == 0 && (newPinned.indexOfKey(did) >= 0
+                        || MirrlyPinnedDialogsController.shouldSkipFilterCloudSync(account, filter.id, did)
+                        || (unlimitedEnabled && toArray.size() >= maxIncludePeers))) {
                     continue;
                 }
                 if (!DialogObject.isEncryptedDialog(did)) {
@@ -1228,6 +1244,18 @@ public class FilterCreateActivity extends BaseFragment {
             }
         }
         fragment.getConnectionsManager().sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (unlimitedEnabled && MirrlyPinnedDialogsController.isPinnedTooMuchError(error)) {
+                int cloudPinnedKeep = Math.max(0, cloudPinnedCap - 1);
+                boolean promoted = false;
+                for (int i = cloudPinnedKeep, n = pinArray.size(); i < n; i++) {
+                    if (MirrlyPinnedDialogsController.setLocalFilterPin(account, filter.id, pinArray.get(i), true)) {
+                        promoted = true;
+                    }
+                }
+                if (promoted) {
+                    fragment.getMessagesStorage().saveDialogFilter(filter, false, true);
+                }
+            }
             if (progress) {
                 try {
                     if (progressDialog != null) {

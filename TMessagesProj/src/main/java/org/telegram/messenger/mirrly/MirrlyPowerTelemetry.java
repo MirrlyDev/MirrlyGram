@@ -1,5 +1,6 @@
 package org.telegram.messenger.mirrly;
 
+import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -13,6 +14,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkInfo;
+import android.net.TrafficStats;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
@@ -90,8 +92,17 @@ public final class MirrlyPowerTelemetry {
     public static final int REC_DUAL_TRANSPORT = 4;
     public static final int REC_SYSTEM_UNRESTRICTED = 5;
 
+    public static final int DRAIN_SRC_NONE = 0;
+    public static final int DRAIN_SRC_COULOMB = 1;
+    public static final int DRAIN_SRC_OS_LEVEL = 2;
+
+    public static final int CAP_SRC_DEFAULT = 0;
+    public static final int CAP_SRC_COULOMB_FIT = 1;
+    public static final int CAP_SRC_OEM_PROFILE = 2;
+    public static final int CAP_SRC_MANUAL = 3;
+
     private static final String DB_NAME = "mirrly_power_stats.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
     private static final String TABLE_HOURLY = "hourly_buckets";
     private static final String TABLE_SESSION = "session_buckets";
 
@@ -103,6 +114,8 @@ public final class MirrlyPowerTelemetry {
     private static final long HOUR_MS = 3_600_000L;
     private static final long DAY_MS = 24 * HOUR_MS;
     private static final long RETENTION_MS = 7 * DAY_MS;
+
+    private static volatile MirrlyHardwareProfiler.HardwareProfile hwProfile;
 
     private static final int[] MODULE_COLOR_KEYS = new int[]{
             Theme.key_statisticChartLine_blue,
@@ -186,8 +199,14 @@ public final class MirrlyPowerTelemetry {
     private static volatile EngineCounters latestEngineCounters = new EngineCounters();
 
     private static long prevChargeCounterUah = -1L;
+    private static int prevDischargingLevel = -1;
     private static boolean prevCharging = false;
+    private static long prevElapsedCpuMs = -1L;
+    private static long prevUidNetBytes = -1L;
+    private static long sessionAppCpuMs = 0L;
+    private static long sessionUidNetBytes = 0L;
     private static double calibratedCapacityMah = DEFAULT_CAPACITY_MAH;
+    private static int detectedCapacitySource = CAP_SRC_DEFAULT;
 
     private static final LongSparseArray<Long> PREV_THREAD_TICKS = new LongSparseArray<>();
     private static long linuxClockTicksPerSec = 100L;
@@ -228,10 +247,19 @@ public final class MirrlyPowerTelemetry {
         POWER_QUEUE.postRunnable(() -> {
             try {
                 MirrlyConfig.load();
+                MirrlyHardwareProfiler.HardwareProfile prof = ensureHardwareProfileLoadedLocked(appCtx);
+                MirrlyPowerCalibrator.seedBaselineFromHardwareProfile(prof);
                 SharedPreferences prefs = MirrlyConfig.getPowerPrefs();
-                float savedCap = prefs.getFloat(PREF_CALIBRATED_CAP_MAH, (float) DEFAULT_CAPACITY_MAH);
-                if (savedCap >= 1500f && savedCap <= 12000f) {
+                float savedCap = prefs.getFloat(PREF_CALIBRATED_CAP_MAH, 0f);
+                if (prof.oemProfileLoaded && prof.oemBatteryCapacityMah >= 1500.0) {
+                    calibratedCapacityMah = prof.oemBatteryCapacityMah;
+                    detectedCapacitySource = CAP_SRC_OEM_PROFILE;
+                } else if (savedCap >= 1500f && savedCap <= 12000f) {
                     calibratedCapacityMah = savedCap;
+                    detectedCapacitySource = CAP_SRC_COULOMB_FIT;
+                } else {
+                    calibratedCapacityMah = DEFAULT_CAPACITY_MAH;
+                    detectedCapacitySource = CAP_SRC_DEFAULT;
                 }
                 currentScreenOn = readInteractiveState(appCtx);
                 seedBaselinesLocked(appCtx);
@@ -239,7 +267,8 @@ public final class MirrlyPowerTelemetry {
                 MirrlyPowerPolicy.evaluate(
                         latestSystemSnapshot.batteryLevel,
                         latestSystemSnapshot.isCharging,
-                        latestSystemSnapshot.systemPowerSaveMode
+                        latestSystemSnapshot.systemPowerSaveMode,
+                        latestSystemSnapshot.thermalStatus
                 );
             } catch (Throwable t) {
                 FileLog.e(t);
@@ -439,6 +468,78 @@ public final class MirrlyPowerTelemetry {
         return "";
     }
 
+    public static void onTelemetrySettingsChangedAsync() {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null) {
+            return;
+        }
+        POWER_QUEUE.postRunnable(() -> {
+            try {
+                SystemPowerSnapshot snap = readSystemPowerSnapshot(ctx, null);
+                latestSystemSnapshot = snap;
+                cached24hBadgeReport = null;
+                AndroidUtilities.runOnUIThread(() ->
+                        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerStatsUpdated)
+                );
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
+    public static double getAutoDetectedCapacityMah() {
+        MirrlyHardwareProfiler.HardwareProfile prof = hwProfile;
+        if (prof != null && prof.oemProfileLoaded && prof.oemBatteryCapacityMah >= 1500.0) {
+            return prof.oemBatteryCapacityMah;
+        }
+        SystemPowerSnapshot snap = latestSystemSnapshot;
+        if (snap.batteryInfo.estimatedFullMah >= 1500.0) {
+            return snap.batteryInfo.estimatedFullMah;
+        }
+        return calibratedCapacityMah >= 1500.0 ? calibratedCapacityMah : DEFAULT_CAPACITY_MAH;
+    }
+
+    public static double getOemCpuActiveMa() {
+        MirrlyHardwareProfiler.HardwareProfile prof = hwProfile;
+        if (prof != null && prof.oemProfileLoaded && prof.cpuActiveNominalMa > 0.0) {
+            return prof.cpuActiveNominalMa;
+        }
+        int perfClass = SharedConfig.getDevicePerformanceClass();
+        return perfClass == SharedConfig.PERFORMANCE_CLASS_HIGH ? 185.0
+                : (perfClass == SharedConfig.PERFORMANCE_CLASS_AVERAGE ? 155.0 : 125.0);
+    }
+
+    public static void sampleIfDueAsync() {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx != null && INITIALIZED.get()) {
+            schedulePassiveSample(ctx, false);
+        }
+    }
+
+    public static void resetLearnedCalibrationAsync(@Nullable Runnable onDone) {
+        Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null) {
+            return;
+        }
+        POWER_QUEUE.postRunnable(() -> {
+            try {
+                MirrlyPowerCalibrator.resetLearning();
+                MirrlyBatteryProfiler.resetLearnedSoh();
+                SystemPowerSnapshot snap = readSystemPowerSnapshot(ctx, null);
+                latestSystemSnapshot = snap;
+                cached24hBadgeReport = null;
+                AndroidUtilities.runOnUIThread(() -> {
+                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyPowerStatsUpdated);
+                    if (onDone != null) {
+                        onDone.run();
+                    }
+                });
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        });
+    }
+
     public static void sampleNowAndBuildReportAsync(int period, @NonNull Utilities.Callback<PowerReport> callback) {
         Context ctx = ApplicationLoader.applicationContext;
         if (ctx == null) {
@@ -498,6 +599,8 @@ public final class MirrlyPowerTelemetry {
                 lastScreenToggleElapsedMs = nowEl;
                 accumulatedScreenOnMs = 0L;
                 accumulatedScreenOffMs = 0L;
+                sessionAppCpuMs = 0L;
+                sessionUidNetBytes = 0L;
                 cached24hBadgeReport = null;
                 seedBaselinesLocked(ctx);
                 AndroidUtilities.runOnUIThread(() -> {
@@ -519,7 +622,11 @@ public final class MirrlyPowerTelemetry {
     private static void handleBatteryBroadcast(@NonNull Context ctx, @NonNull Intent intent) {
         final Intent copy = new Intent(intent);
         long now = SystemClock.elapsedRealtime();
-        boolean forceSample = (now - lastPassiveTriggerElapsedMs) >= PASSIVE_SAMPLE_MIN_INTERVAL_MS;
+        long minInterval = MirrlyConfig.getPowerSampleMinIntervalMs();
+        if (!currentScreenOn || org.telegram.messenger.ApplicationLoader.mainInterfacePaused) {
+            minInterval = Math.max(minInterval, 60_000L);
+        }
+        boolean forceSample = (now - lastPassiveTriggerElapsedMs) >= minInterval;
         int level = copy.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
         int scale = copy.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
         int pct = (level >= 0 && scale > 0) ? Math.max(0, Math.min(100, Math.round(level * 100f / scale))) : -1;
@@ -539,8 +646,10 @@ public final class MirrlyPowerTelemetry {
                 MirrlyPowerPolicy.evaluate(
                         latestSystemSnapshot.batteryLevel,
                         latestSystemSnapshot.isCharging,
-                        latestSystemSnapshot.systemPowerSaveMode
+                        latestSystemSnapshot.systemPowerSaveMode,
+                        latestSystemSnapshot.thermalStatus
                 );
+                MirrlyThermalQosMonitor.onSystemSnapshot(latestSystemSnapshot);
             } catch (Throwable t) {
                 FileLog.e(t);
             }
@@ -549,7 +658,11 @@ public final class MirrlyPowerTelemetry {
 
     private static void schedulePassiveSample(@NonNull Context ctx, boolean force) {
         long now = SystemClock.elapsedRealtime();
-        if (!force && (now - lastPassiveTriggerElapsedMs) < PASSIVE_SAMPLE_MIN_INTERVAL_MS) {
+        long minInterval = MirrlyConfig.getPowerSampleMinIntervalMs();
+        if (!currentScreenOn || org.telegram.messenger.ApplicationLoader.mainInterfacePaused) {
+            minInterval = Math.max(minInterval, 60_000L);
+        }
+        if (!force && (now - lastPassiveTriggerElapsedMs) < minInterval) {
             return;
         }
         lastPassiveTriggerElapsedMs = now;
@@ -559,12 +672,26 @@ public final class MirrlyPowerTelemetry {
                 MirrlyPowerPolicy.evaluate(
                         latestSystemSnapshot.batteryLevel,
                         latestSystemSnapshot.isCharging,
-                        latestSystemSnapshot.systemPowerSaveMode
+                        latestSystemSnapshot.systemPowerSaveMode,
+                        latestSystemSnapshot.thermalStatus
                 );
+                MirrlyThermalQosMonitor.onSystemSnapshot(latestSystemSnapshot);
             } catch (Throwable t) {
                 FileLog.e(t);
             }
         });
+    }
+
+    private static long readOwnUidTotalBytes() {
+        try {
+            int uid = Process.myUid();
+            long rx = TrafficStats.getUidRxBytes(uid);
+            long tx = TrafficStats.getUidTxBytes(uid);
+            long total = (rx >= 0L ? rx : 0L) + (tx >= 0L ? tx : 0L);
+            return total > 0L ? total : -1L;
+        } catch (Throwable ignore) {
+            return -1L;
+        }
     }
 
     private static void seedBaselinesLocked(@NonNull Context ctx) {
@@ -586,10 +713,13 @@ public final class MirrlyPowerTelemetry {
 
         PREV_THREAD_TICKS.clear();
         readThreadCpuDeltasLocked();
+        prevElapsedCpuMs = Process.getElapsedCpuTime();
+        prevUidNetBytes = readOwnUidTotalBytes();
 
         SystemPowerSnapshot sys = readSystemPowerSnapshot(ctx, null);
         latestSystemSnapshot = sys;
         prevChargeCounterUah = sys.chargeCounterUah;
+        prevDischargingLevel = sys.isCharging ? -1 : sys.batteryLevel;
         prevCharging = sys.isCharging;
     }
 
@@ -630,29 +760,64 @@ public final class MirrlyPowerTelemetry {
                 dScreenOffMs = capped;
             }
         }
-        long clampedTotalMs = Math.min(dScreenOnMs + dScreenOffMs, 30 * 60_000L);
+        long clampedTotalMs = Math.min(dScreenOnMs + dScreenOffMs, 4 * HOUR_MS);
         if (clampedTotalMs < dScreenOnMs + dScreenOffMs && (dScreenOnMs + dScreenOffMs) > 0) {
             double scale = (double) clampedTotalMs / (double) (dScreenOnMs + dScreenOffMs);
             dScreenOnMs = Math.round(dScreenOnMs * scale);
             dScreenOffMs = Math.max(0L, clampedTotalMs - dScreenOnMs);
         }
 
-        // 1. Hardware snapshot
+        // 1. Hardware snapshot & honest discharging ground-truth drain
         SystemPowerSnapshot sys = readSystemPowerSnapshot(ctx, batteryIntent);
         latestSystemSnapshot = sys;
 
         long observedDeviceDrainUah = 0L;
-        if (prevChargeCounterUah > 0 && sys.chargeCounterUah > 0 && !sys.isCharging && !prevCharging) {
-            long deltaUah = prevChargeCounterUah - sys.chargeCounterUah;
-            if (deltaUah > 0 && deltaUah < 2_000_000L) {
-                observedDeviceDrainUah = deltaUah;
+        long observedLevelDrainUah = 0L;
+        long dDischargingMs = 0L;
+        boolean excludeChargingSample = sys.isCharging && MirrlyConfig.isPowerExcludeChargingSamples();
+
+        if (!sys.isCharging && !prevCharging) {
+            dDischargingMs = clampedTotalMs;
+            if (prevChargeCounterUah > 0 && sys.chargeCounterUah > 0) {
+                long deltaUah = prevChargeCounterUah - sys.chargeCounterUah;
+                if (deltaUah > 0 && deltaUah < 2_500_000L) {
+                    observedDeviceDrainUah = deltaUah;
+                }
             }
+            if (sys.batteryLevel >= 0) {
+                if (prevDischargingLevel > sys.batteryLevel && prevDischargingLevel <= 100) {
+                    int dropPct = prevDischargingLevel - sys.batteryLevel;
+                    if (dropPct <= 25) {
+                        observedLevelDrainUah = Math.round((dropPct / 100.0) * sys.effectiveCapacityMah * 1000.0);
+                    }
+                    prevDischargingLevel = sys.batteryLevel;
+                } else if (prevDischargingLevel < 0 || sys.batteryLevel > prevDischargingLevel) {
+                    prevDischargingLevel = sys.batteryLevel;
+                }
+            }
+        } else {
+            prevDischargingLevel = sys.isCharging ? -1 : sys.batteryLevel;
         }
         prevChargeCounterUah = sys.chargeCounterUah;
         prevCharging = sys.isCharging;
 
-        // 2. Thread CPU deltas from /proc/self/task/*/stat
-        ThreadCpuDelta cpu = readThreadCpuDeltasLocked();
+        // 2. Real Kernel Process CPU & UID Network accounting
+        final boolean skipThreadScan = !currentScreenOn || org.telegram.messenger.ApplicationLoader.mainInterfacePaused;
+        ThreadCpuDelta cpu = skipThreadScan ? new ThreadCpuDelta() : readThreadCpuDeltasLocked();
+        long procCpuNow = Process.getElapsedCpuTime();
+        long dProcCpuMs = (prevElapsedCpuMs >= 0L && procCpuNow >= prevElapsedCpuMs) ? (procCpuNow - prevElapsedCpuMs) : cpu.totalAppCpuMs;
+        prevElapsedCpuMs = procCpuNow;
+        long maxPlausibleCpuMs = Math.max(cpu.totalAppCpuMs, clampedTotalMs * 8L);
+        long dAppCpuMs = Math.max(cpu.totalAppCpuMs, Math.min(dProcCpuMs, maxPlausibleCpuMs));
+        sessionAppCpuMs += dAppCpuMs;
+
+        long uidNow = readOwnUidTotalBytes();
+        long dUidNetBytes = (prevUidNetBytes >= 0L && uidNow >= prevUidNetBytes) ? Math.min(2_000_000_000L, uidNow - prevUidNetBytes) : 0L;
+        prevUidNetBytes = uidNow;
+        sessionUidNetBytes += dUidNetBytes;
+
+        int dHwCurrentMa = (!sys.isCharging && Math.abs(sys.currentNowMa) >= 5f) ? Math.round(Math.abs(sys.currentNowMa)) : 0;
+        int dHwCurrentSamples = dHwCurrentMa > 0 ? 1 : 0;
 
         // 3. MirrlyEngine JSON deltas (overall + per-transport SOCKS5 / MTProto)
         EngineCounters ec = readEngineCounters();
@@ -725,18 +890,42 @@ public final class MirrlyPowerTelemetry {
         long dHapticMs = ACC_HAPTIC_MS.getAndSet(0L);
         long dChatSounds = ACC_CHAT_SOUNDS.getAndSet(0L);
 
-        // 5. Physical Power Model (in microampere-hours, uAh: 1000 uAh = 1 mAh)
+        // 5. Hardware-aware Physics Model (CPU clusters/DVFS, Refresh Rate, Thermal Headroom)
+        MirrlyHardwareProfiler.HardwareProfile prof = ensureHardwareProfileLoadedLocked(ctx);
+        MirrlyHardwareProfiler.LiveHardwareState hwState = MirrlyHardwareProfiler.sampleLiveState(
+                ctx, prof, sys.tempTenthsC, sys.thermalStatus
+        );
         int perfClass = SharedConfig.getDevicePerformanceClass();
-        double cpuCoreMa = perfClass == SharedConfig.PERFORMANCE_CLASS_HIGH ? 240.0
-                : (perfClass == SharedConfig.PERFORMANCE_CLASS_AVERAGE ? 195.0 : 145.0);
-        double radioMul = sys.networkType == NET_CELLULAR ? 2.65
+        double cpuCoreMa = prof.oemProfileLoaded ? prof.cpuActiveNominalMa
+                : (perfClass == SharedConfig.PERFORMANCE_CLASS_HIGH ? 185.0
+                : (perfClass == SharedConfig.PERFORMANCE_CLASS_AVERAGE ? 155.0 : 125.0));
+        double cpuDynMa = cpuCoreMa * hwState.cpuFrequencyFactor * hwState.thermalLeakageFactor;
+        double gpuDynMult = hwState.displayGpuMultiplier * hwState.thermalLeakageFactor;
+        double wifiPerMbUah = Math.max(10.0, (prof.wifiActiveMa / 3600.0) * 420.0);
+        double cellPerMbUah = Math.max(26.0, (prof.radioActiveMa / 3600.0) * 620.0);
+        double basePerMbUah = sys.networkType == NET_CELLULAR ? cellPerMbUah
+                : (sys.networkType == NET_WIFI ? wifiPerMbUah : 6.0);
+        double radioMul = sys.networkType == NET_CELLULAR ? 2.15
                 : (sys.networkType == NET_WIFI ? 1.0 : 0.2);
 
+        boolean processActuallyRan = dAppCpuMs > 0L
+                || dEngBytes > 0L
+                || dUidNetBytes > 0L
+                || dPushWakeOff > 0L
+                || dPushWakeOn > 0L
+                || dPushWlOff > 0L
+                || dPushWlOn > 0L
+                || dGlassCaptures > 0L
+                || dVaultOps > 0L
+                || dTrOps > 0L
+                || dSttOps > 0L
+                || dHapticPulses > 0L;
+
         // --- MODULE 0: MirrlyEngine (dual-listener SOCKS5 + MTProto attribution) ---
-        double perMbUah = 18.0
-                + (MirrlyConfig.tlsEnabled ? 12.0 : 0.0)
-                + (MirrlyConfig.tlsEnabled && MirrlyConfig.tlsClientHelloSplit ? 4.0 : 0.0)
-                + (MirrlyConfig.flowsealPerDcEnabled ? 7.0 : 0.0);
+        double extraProtoUah = (MirrlyConfig.tlsEnabled ? 4.5 : 0.0)
+                + (MirrlyConfig.tlsEnabled && MirrlyConfig.tlsClientHelloSplit ? 1.5 : 0.0)
+                + (MirrlyConfig.flowsealPerDcEnabled ? 3.0 : 0.0);
+        double perMbUah = basePerMbUah + extraProtoUah;
         boolean s5Selected = MirrlyEngineController.isSocks5Selected();
         boolean mtSelected = MirrlyEngineController.isMtprotoSelected();
         boolean s5ListenerUp = ec.socks5Running || s5Selected;
@@ -758,42 +947,44 @@ public final class MirrlyPowerTelemetry {
             }
         }
 
-        double s5TrafficUah = (dS5Bytes / (1024.0 * 1024.0)) * perMbUah * radioMul
-                + dS5Conn * 28.0 * radioMul
-                + dS5Err * 88.0 * radioMul;
-        double mtTrafficUah = (dMtBytes / (1024.0 * 1024.0)) * perMbUah * radioMul
-                + dMtConn * 28.0 * radioMul
-                + dEngMiss * 42.0 * radioMul
-                + dMtErr * 88.0 * radioMul;
+        double s5TrafficUah = (dS5Bytes / (1024.0 * 1024.0)) * perMbUah
+                + dS5Conn * 8.5 * radioMul
+                + dS5Err * 28.0 * radioMul;
+        double mtTrafficUah = (dMtBytes / (1024.0 * 1024.0)) * perMbUah
+                + dMtConn * 8.5 * radioMul
+                + dEngMiss * 14.0 * radioMul
+                + dMtErr * 28.0 * radioMul;
         long unattributedErr = Math.max(0L, dEngErr - dS5Err - dMtErr);
         if (unattributedErr > 0) {
             if (mtSelected) {
-                mtTrafficUah += unattributedErr * 88.0 * radioMul;
+                mtTrafficUah += unattributedErr * 28.0 * radioMul;
             } else {
-                s5TrafficUah += unattributedErr * 88.0 * radioMul;
+                s5TrafficUah += unattributedErr * 28.0 * radioMul;
             }
         }
 
         double s5IdleUah = 0.0;
         double mtIdleUah = 0.0;
-        if (clampedTotalMs > 0 && (s5ListenerUp || mtListenerUp)) {
-            double effHours = (dScreenOnMs + dScreenOffMs * 0.45) / 3600.0;
-            double cellFactor = sys.networkType == NET_CELLULAR ? 1.35 : 1.0;
-            double extraFeatureMa = (MirrlyConfig.flowsealPerDcEnabled ? 0.35 : 0.0)
-                    + (MirrlyConfig.tlsEnabled ? 0.15 : 0.0);
+        if (clampedTotalMs > 0 && (s5ListenerUp || mtListenerUp) && (currentAppForeground || processActuallyRan)) {
+            long eligibleOffMs = processActuallyRan ? Math.min(dScreenOffMs, Math.max(dPushWlOff, dAppCpuMs * 10L) + 10_000L) : 0L;
+            long eligibleOnMs = currentAppForeground ? dScreenOnMs : (processActuallyRan ? Math.min(dScreenOnMs, 15_000L) : 0L);
+            double effHours = (eligibleOnMs + eligibleOffMs * 0.35) / 3_600_000.0;
+            double cellFactor = sys.networkType == NET_CELLULAR ? 1.25 : 1.0;
+            double extraFeatureMa = (MirrlyConfig.flowsealPerDcEnabled ? 0.14 : 0.0)
+                    + (MirrlyConfig.tlsEnabled ? 0.06 : 0.0);
             if (s5ListenerUp) {
                 boolean s5ActiveNow = s5Selected || ec.socks5ActiveConn > 0 || dS5Bytes > 0 || dS5Conn > 0;
-                double s5Ma = (s5ActiveNow ? (0.85 + extraFeatureMa) : 0.18) + ec.socks5WarmReady * 0.08;
-                s5IdleUah = effHours * s5Ma * cellFactor;
+                double s5Ma = (s5ActiveNow ? (0.38 + extraFeatureMa) : 0.08) + ec.socks5WarmReady * 0.04;
+                s5IdleUah = effHours * s5Ma * cellFactor * 1000.0;
             }
             if (mtListenerUp) {
                 boolean mtActiveNow = mtSelected || ec.mtprotoActiveConn > 0 || dMtBytes > 0 || dMtConn > 0;
-                double mtMa = (mtActiveNow ? (1.05 + extraFeatureMa) : 0.22) + ec.mtprotoWarmReady * 0.10;
-                mtIdleUah = effHours * mtMa * cellFactor;
+                double mtMa = (mtActiveNow ? (0.45 + extraFeatureMa) : 0.10) + ec.mtprotoWarmReady * 0.05;
+                mtIdleUah = effHours * mtMa * cellFactor * 1000.0;
             }
         }
 
-        double engineCpuUah = (cpu.engineCpuMs / 3600.0) * cpuCoreMa;
+        double engineCpuUah = (cpu.engineCpuMs / 3600.0) * cpuDynMa;
         double s5Base = s5TrafficUah + s5IdleUah;
         double mtBase = mtTrafficUah + mtIdleUah;
         double baseSum = s5Base + mtBase;
@@ -807,9 +998,6 @@ public final class MirrlyPowerTelemetry {
         } else {
             s5Weight = 0.5;
         }
-        double socks5UahRaw = s5Base + engineCpuUah * s5Weight;
-        double mtprotoUahRaw = mtBase + engineCpuUah * (1.0 - s5Weight);
-        double engineUah = socks5UahRaw + mtprotoUahRaw;
 
         // --- MODULE 1: Background Notifications Service (NotificationsService) ---
         double pushUah = 0.0;
@@ -821,29 +1009,26 @@ public final class MirrlyPowerTelemetry {
             pushConnEnabled = notifPrefs.getBoolean("pushConnection", true);
         } catch (Throwable ignore) {
         }
-        pushUah += (dPushWlOff / 3600.0) * 95.0; // AP SoC awake rail during screen-off partial WakeLock
-        pushUah += (dPushWlOn / 3600.0) * 14.0;  // incremental overhead when screen already on
-        pushUah += dPushWakeOff * 46.0 * radioMul * (1.0 + 0.22 * Math.max(0L, pushAccounts - 1L));
-        pushUah += dPushWakeOn * 10.0 * radioMul;
-        if ((pushServiceEnabled || pushConnEnabled) && clampedTotalMs > 0) {
-            double keepMa = 0.0;
-            if (pushServiceEnabled && pushConnEnabled) {
-                keepMa = 1.55;
-            } else if (pushServiceEnabled) {
-                keepMa = 0.95;
-            } else {
-                keepMa = 0.70;
-            }
-            // Adjust for effective keep-alive frequency (3 min baseline vs 10 / 20 min)
+        pushUah += (dPushWlOff / 3600.0) * Math.max(55.0, cpuDynMa * 0.45); // AP SoC awake rail during offscreen WakeLock
+        pushUah += (dPushWlOn / 3600.0) * 10.0;
+        pushUah += dPushWakeOff * 18.0 * radioMul * (1.0 + 0.18 * Math.max(0L, pushAccounts - 1L));
+        pushUah += dPushWakeOn * 5.0 * radioMul;
+        if ((pushServiceEnabled || pushConnEnabled) && clampedTotalMs > 0 && (processActuallyRan || currentAppForeground)) {
+            boolean fgService = pushServiceEnabled && MirrlyConfig.getPushServiceMode() == MirrlyConfig.PUSH_MODE_FOREGROUND;
+            double keepMa = fgService ? (pushConnEnabled ? 0.34 : 0.20) : (pushConnEnabled ? 0.16 : 0.0);
             int effMin = MirrlyPowerPolicy.getEffectivePushKeepAliveMinutes();
-            double freqFactor = effMin <= 3 ? 1.0 : (effMin <= 10 ? 0.58 : 0.40);
-            double dozeFactor = sys.ignoringBatteryOptimizations ? 1.20 : 0.62;
-            pushUah += (dScreenOffMs / 3600.0) * keepMa * freqFactor * dozeFactor * (sys.networkType == NET_CELLULAR ? 1.4 : 1.0);
-            pushUah += (dScreenOnMs / 3600.0) * (keepMa * 0.25);
+            double freqFactor = effMin <= 3 ? 1.0 : (effMin <= 10 ? 0.62 : 0.42);
+            double dozeFactor = sys.ignoringBatteryOptimizations ? 1.10 : 0.55;
+            long offBudgetMs = fgService ? dScreenOffMs : Math.min(dScreenOffMs, Math.max(dPushWlOff, dAppCpuMs * 12L));
+            pushUah += (offBudgetMs / 3_600_000.0) * keepMa * 1000.0 * freqFactor * dozeFactor * (sys.networkType == NET_CELLULAR ? 1.3 : 1.0);
+            if (currentAppForeground && dScreenOnMs > 0) {
+                pushUah += (dScreenOnMs / 3_600_000.0) * (keepMa * 0.20) * 1000.0;
+            }
         }
 
         // --- MODULE 2: Glass & Liquid Glass ---
-        double glassUah = (dGlassWorkNs / 3_600_000_000.0) * cpuCoreMa;
+        double glassCpuUah = (dGlassWorkNs / 3_600_000_000.0) * cpuDynMa;
+        double glassGpuUah = 0.0;
         final double gpuLoadFactor = org.telegram.utils.glass.GlassPowerController.getTelemetryGpuLoadFactor();
         if ((dGlassRebuilds > 0 || dGlassCaptures > 0) && MirrlyConfig.isGlassBlurEnabled()) {
             float blurScale = MirrlyConfig.getGlassBlurScale();
@@ -851,119 +1036,168 @@ public final class MirrlyPowerTelemetry {
             double avgVisible = dGlassRebuilds > 0
                     ? Math.max(1.0, Math.min(6.0, (double) dGlassVisibleSum / (double) dGlassRebuilds))
                     : 1.0;
-            // Calibrated mobile GPU cost for direct downsampled single-pass capture + cached RenderEffect phase pool
-            double perCaptureBlurUah = 0.11 * (0.70 + 0.30 * blurScale) * (0.75 + 0.20 * avgVisible) * gpuLoadFactor;
+            double perCaptureBlurUah = 0.095 * (0.70 + 0.30 * blurScale) * (0.75 + 0.20 * avgVisible) * gpuLoadFactor * gpuDynMult;
             long lightRebuilds = Math.max(0L, dGlassRebuilds - dGlassCaptures);
-            glassUah += dGlassCaptures * perCaptureBlurUah + lightRebuilds * (0.012 * gpuLoadFactor);
+            glassGpuUah += dGlassCaptures * perCaptureBlurUah + lightRebuilds * (0.010 * gpuLoadFactor * gpuDynMult);
             if (dGlassLiquidFrames > 0) {
-                glassUah += dGlassLiquidFrames * (0.045 * (0.60 + 0.40 * refractScale) * gpuLoadFactor);
+                glassGpuUah += dGlassLiquidFrames * (0.038 * (0.60 + 0.40 * refractScale) * gpuLoadFactor * gpuDynMult);
             }
             if (dGlassEverywhereFrames > 0) {
-                glassUah += dGlassEverywhereFrames * (0.022 * gpuLoadFactor);
+                glassGpuUah += dGlassEverywhereFrames * (0.018 * gpuLoadFactor * gpuDynMult);
             }
         }
-        // Attribute RenderThread CPU proportionally to actual GPU glass capture density in this window
         if (cpu.renderThreadCpuMs > 0 && dGlassCaptures > 0 && MirrlyConfig.isGlassBlurEnabled()) {
             double maxShare = MirrlyConfig.isGlassLiquidEnabled()
-                    ? (MirrlyConfig.isLiquidGlassEverywhere() ? 0.08 : 0.06)
-                    : 0.035;
+                    ? (MirrlyConfig.isLiquidGlassEverywhere() ? 0.07 : 0.05)
+                    : 0.03;
             double activeSec = Math.max(1.0, (dScreenOnMs > 0 ? dScreenOnMs : clampedTotalMs) / 1000.0);
             double density = Math.min(1.0, dGlassCaptures / (activeSec * 24.0));
             double renderShare = maxShare * density * gpuLoadFactor;
-            glassUah += (cpu.renderThreadCpuMs * renderShare / 3600.0) * (cpuCoreMa * 0.85);
+            glassGpuUah += (cpu.renderThreadCpuMs * renderShare / 3600.0) * (cpuDynMa * 0.80) * gpuDynMult;
         }
 
         // --- MODULE 3: Vault & Deleted Interceptors ---
-        double vaultUah = (dVaultWorkNs / 3_600_000_000.0) * cpuCoreMa;
-        vaultUah += dVaultOps * 9.0;
+        double vaultCpuUah = (dVaultWorkNs / 3_600_000_000.0) * cpuDynMa;
+        double vaultIoUah = dVaultOps * 5.0;
         if (dVaultBytes > 0) {
-            vaultUah += (dVaultBytes / (1024.0 * 1024.0)) * 45.0;
+            vaultIoUah += (dVaultBytes / (1024.0 * 1024.0)) * 32.0;
         }
         boolean anyVaultActive = MirrlyConfig.isSaveDeletedMessages()
                 || MirrlyConfig.isSaveDeletedChats()
                 || MirrlyConfig.saveEditHistory;
         if (anyVaultActive && dScreenOnMs > 0 && currentAppForeground) {
-            double hookMa = (MirrlyConfig.isSaveDeletedMessages() ? 0.06 : 0.0)
-                    + (MirrlyConfig.isSaveDeletedChats() ? 0.05 : 0.0)
-                    + (MirrlyConfig.saveEditHistory ? 0.03 : 0.0);
-            vaultUah += (dScreenOnMs / 3600.0) * hookMa;
+            double hookMa = (MirrlyConfig.isSaveDeletedMessages() ? 0.04 : 0.0)
+                    + (MirrlyConfig.isSaveDeletedChats() ? 0.03 : 0.0)
+                    + (MirrlyConfig.saveEditHistory ? 0.02 : 0.0);
+            vaultIoUah += (dScreenOnMs / 3_600_000.0) * hookMa * 1000.0;
         }
 
         // --- MODULE 4: Translator & STT ---
-        double translatorUah = ((cpu.translatorCpuMs + cpu.sttCpuMs) / 3600.0) * cpuCoreMa;
-        translatorUah += dTrOps * 26.0 * radioMul;
-        translatorUah += dSttOps * 170.0;
+        double translatorCpuUah = ((cpu.translatorCpuMs + cpu.sttCpuMs) / 3600.0) * cpuDynMa;
+        double translatorNetUah = dTrOps * 18.0 * radioMul + dSttOps * 110.0;
         if (dTrBytes + dSttBytes > 0) {
-            translatorUah += ((dTrBytes + dSttBytes) / (1024.0 * 1024.0)) * 80.0 * radioMul;
+            translatorNetUah += ((dTrBytes + dSttBytes) / (1024.0 * 1024.0)) * perMbUah;
         }
 
         // --- MODULE 5: Haptics, In-Chat Audio & Interface Customizations ---
-        double interfaceUah = (dHapticMs / 3600.0) * 180.0;
-        interfaceUah += dChatSounds * 14.0;
+        double interfaceUah = (dHapticMs / 3600.0) * 150.0;
+        interfaceUah += dChatSounds * 9.0;
         if (dScreenOnMs > 0 && currentAppForeground && MirrlyConfig.isShowOwnChatTagEnabled()) {
-            interfaceUah += (dScreenOnMs / 3600.0) * 0.08;
+            interfaceUah += (dScreenOnMs / 3_600_000.0) * 0.05 * 1000.0;
         }
 
         // --- Positive Power Savings (Vibration Mute, Hidden Stories) ---
         double savedUah = 0.0;
         if (dScreenOnMs > 0 && currentAppForeground) {
             if (MirrlyConfig.isDisableAllVibrations()) {
-                savedUah += (dScreenOnMs / 3600.0) * 0.45;
+                savedUah += (dScreenOnMs / 3_600_000.0) * 0.35 * 1000.0;
             }
             if (MirrlyInterfaceConfig.isHideTopStories()) {
-                savedUah += (dScreenOnMs / 3600.0) * 0.65;
+                savedUah += (dScreenOnMs / 3_600_000.0) * 0.50 * 1000.0;
             }
         }
 
-        // 6. Physical Calibration Guard against real battery coulomb counter
-        double[] modUah = new double[]{engineUah, pushUah, glassUah, vaultUah, translatorUah, interfaceUah};
+        // 5b. Decompose raw components & run online hardware auto-calibration on pure discharging windows
+        double[] rawCompUah = new double[MirrlyPowerCalibrator.COMP_COUNT];
+        rawCompUah[MirrlyPowerCalibrator.COMP_CPU] = engineCpuUah + glassCpuUah + vaultCpuUah + translatorCpuUah;
+        rawCompUah[MirrlyPowerCalibrator.COMP_GPU_GLASS] = glassGpuUah;
+        double totalNetTrafficUah = s5TrafficUah + mtTrafficUah + translatorNetUah;
+        if (sys.networkType == NET_CELLULAR) {
+            rawCompUah[MirrlyPowerCalibrator.COMP_NET_CELL] = totalNetTrafficUah;
+        } else {
+            rawCompUah[MirrlyPowerCalibrator.COMP_NET_WIFI] = totalNetTrafficUah;
+        }
+        rawCompUah[MirrlyPowerCalibrator.COMP_BG_PUSH] = pushUah + s5IdleUah + mtIdleUah + vaultIoUah + interfaceUah;
+
+        if (!sys.isCharging && !prevCharging && !excludeChargingSample && clampedTotalMs >= 20_000L) {
+            long calTruthUah = observedDeviceDrainUah >= 350L
+                    ? observedDeviceDrainUah
+                    : (dHwCurrentMa >= 20 && clampedTotalMs >= 25_000L
+                    ? Math.round(dHwCurrentMa * (clampedTotalMs / 3_600_000.0) * 1000.0)
+                    : observedLevelDrainUah);
+            if (calTruthUah >= 350L) {
+                MirrlyPowerCalibrator.observeDischargingWindow(
+                        clampedTotalMs,
+                        dScreenOnMs,
+                        dScreenOffMs,
+                        currentAppForeground,
+                        calTruthUah,
+                        rawCompUah
+                );
+            }
+        }
+
+        // Apply learned hardware weights in Auto-Calibrated mode
+        boolean autoCalMode = MirrlyConfig.getPowerCalibrationMode() == MirrlyConfig.POWER_CALIBRATION_OEM_COULOMB;
+        MirrlyPowerCalibrator.CalibrationSnapshot calSnap = autoCalMode ? MirrlyPowerCalibrator.getSnapshot() : null;
+        double wCpu = calSnap != null ? calSnap.wCpu : 1.0;
+        double wGpu = calSnap != null ? calSnap.wGpuGlass : 1.0;
+        double wNet = calSnap != null
+                ? (sys.networkType == NET_CELLULAR ? calSnap.wNetCell : calSnap.wNetWifi)
+                : 1.0;
+        double wBg = calSnap != null ? calSnap.wBgPush : 1.0;
+
+        double socks5UahRaw = s5TrafficUah * wNet + s5IdleUah * wBg + engineCpuUah * s5Weight * wCpu;
+        double mtprotoUahRaw = mtTrafficUah * wNet + mtIdleUah * wBg + engineCpuUah * (1.0 - s5Weight) * wCpu;
+        double engineUah = socks5UahRaw + mtprotoUahRaw;
+        double calPushUah = pushUah * wBg;
+        double glassUah = glassCpuUah * wCpu + glassGpuUah * wGpu;
+        double vaultUah = vaultCpuUah * wCpu + vaultIoUah * wBg;
+        double translatorUah = translatorCpuUah * wCpu + translatorNetUah * wNet;
+        double calInterfaceUah = interfaceUah * wBg;
+
+        long[] modUahLong = new long[MODULE_COUNT];
+        long socks5UahLong;
+        long mtprotoUahLong;
+        long savedUahLong;
+        long savedOledUahLong = 0L;
+        long screenOnUah = 0L;
+        long screenOffUah = 0L;
+        int mirrlyAvgMw = 0;
+
+        // 6. Physical Calibration Ceiling Guard against real battery coulomb/level delta in discharging ticks
+        double[] modUah = new double[]{engineUah, calPushUah, glassUah, vaultUah, translatorUah, calInterfaceUah};
         double rawSum = 0.0;
         for (double v : modUah) {
             rawSum += v;
         }
+        long tickRealCeil = !excludeChargingSample
+                ? (observedDeviceDrainUah >= 500L ? observedDeviceDrainUah : observedLevelDrainUah)
+                : 0L;
         double clampFactor = 1.0;
-        if (observedDeviceDrainUah >= 500L && rawSum > observedDeviceDrainUah * 0.85) {
-            clampFactor = (observedDeviceDrainUah * 0.85) / rawSum;
+        if (autoCalMode && tickRealCeil >= 1_000L && rawSum > tickRealCeil * 0.90) {
+            clampFactor = (tickRealCeil * 0.90) / rawSum;
             for (int i = 0; i < MODULE_COUNT; i++) {
                 modUah[i] *= clampFactor;
             }
         }
 
-        long[] modUahLong = new long[MODULE_COUNT];
         for (int i = 0; i < MODULE_COUNT; i++) {
             modUahLong[i] = Math.max(0L, Math.round(modUah[i]));
         }
-        long socks5UahLong = Math.max(0L, Math.min(modUahLong[MODULE_ENGINE], Math.round(socks5UahRaw * clampFactor)));
-        long mtprotoUahLong = Math.max(0L, modUahLong[MODULE_ENGINE] - socks5UahLong);
-        long savedUahLong = Math.max(0L, Math.round(savedUah));
-        long savedOledUahLong = 0L;
+        socks5UahLong = Math.max(0L, Math.min(modUahLong[MODULE_ENGINE], Math.round(socks5UahRaw * clampFactor)));
+        mtprotoUahLong = Math.max(0L, modUahLong[MODULE_ENGINE] - socks5UahLong);
+        savedUahLong = Math.max(0L, Math.round(savedUah));
 
-        // Split Mirrly energy between screen-on and screen-off for the 24h clock profile
         long mirrlyTotalLong = 0L;
         for (long v : modUahLong) {
             mirrlyTotalLong += v;
         }
-        long screenOnUah = 0L;
-        long screenOffUah = 0L;
         if (clampedTotalMs > 0 && mirrlyTotalLong > 0) {
-            // Push wakeups/wakelocks off-screen belong strictly to screen-off; rest splits by time
-            long explicitOff = Math.min(modUahLong[MODULE_PUSH], Math.round((dPushWlOff / 3600.0) * 95.0 + dPushWakeOff * 46.0 * radioMul));
+            long explicitOff = Math.min(modUahLong[MODULE_PUSH], Math.round(((dPushWlOff / 3600.0) * Math.max(55.0, cpuDynMa * 0.45) + dPushWakeOff * 18.0 * radioMul) * wBg));
             long remainder = Math.max(0L, mirrlyTotalLong - explicitOff);
             double onRatio = (double) dScreenOnMs / (double) clampedTotalMs;
             screenOnUah = Math.round(remainder * onRatio);
             screenOffUah = Math.max(0L, mirrlyTotalLong - screenOnUah);
         }
-
-        // Compute Mirrly instantaneous average power in mW over this window
-        int mirrlyAvgMw = 0;
         if (clampedTotalMs >= 1_000L && mirrlyTotalLong > 0) {
             double hours = clampedTotalMs / 3_600_000.0;
             double avgMa = (mirrlyTotalLong / 1000.0) / hours;
-            double volts = (sys.voltageMv > 0 ? sys.voltageMv : 3850) / 1000.0;
+            double volts = sys.getEffectiveEnergyVoltageMv() / 1000.0;
             mirrlyAvgMw = (int) Math.min(25_000L, Math.round(avgMa * volts));
         }
 
-        // 7. Persist into Session bucket (2-min) and Hourly bucket (1-hour)
+        // 7. Persist into Session bucket (1-min) and Hourly bucket (1-hour)
         long sessionBucketTs = (nowWall / SESSION_BUCKET_MS) * SESSION_BUCKET_MS;
         long hourBucketTs = (nowWall / HOUR_MS) * HOUR_MS;
         Calendar cal = Calendar.getInstance();
@@ -979,6 +1213,12 @@ public final class MirrlyPowerTelemetry {
                 dScreenOnMs,
                 dScreenOffMs,
                 observedDeviceDrainUah,
+                observedLevelDrainUah,
+                dDischargingMs,
+                dAppCpuMs,
+                dUidNetBytes,
+                dHwCurrentMa,
+                dHwCurrentSamples,
                 modUahLong,
                 screenOnUah,
                 screenOffUah,
@@ -1016,6 +1256,12 @@ public final class MirrlyPowerTelemetry {
                 dScreenOnMs,
                 dScreenOffMs,
                 observedDeviceDrainUah,
+                observedLevelDrainUah,
+                dDischargingMs,
+                dAppCpuMs,
+                dUidNetBytes,
+                dHwCurrentMa,
+                dHwCurrentSamples,
                 modUahLong,
                 screenOnUah,
                 screenOffUah,
@@ -1085,7 +1331,33 @@ public final class MirrlyPowerTelemetry {
     }
 
     @NonNull
+    private static MirrlyHardwareProfiler.HardwareProfile ensureHardwareProfileLoadedLocked(@NonNull Context ctx) {
+        MirrlyHardwareProfiler.HardwareProfile p = hwProfile;
+        if (p == null) {
+            p = MirrlyHardwareProfiler.getOrLoadProfile(ctx);
+            hwProfile = p;
+        }
+        return p;
+    }
+
+    private static int readAppStandbyBucketSafe(@NonNull Context ctx) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return -1;
+        }
+        try {
+            UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm != null) {
+                return usm.getAppStandbyBucket();
+            }
+        } catch (Throwable ignore) {
+        }
+        return -1;
+    }
+
+    @NonNull
     private static SystemPowerSnapshot readSystemPowerSnapshot(@NonNull Context ctx, @Nullable Intent stickyOverride) {
+        MirrlyHardwareProfiler.HardwareProfile prof = ensureHardwareProfileLoadedLocked(ctx);
+        MirrlyPowerCalibrator.seedBaselineFromHardwareProfile(prof);
         Intent batteryIntent = stickyOverride;
         if (batteryIntent == null) {
             try {
@@ -1127,7 +1399,8 @@ public final class MirrlyPowerTelemetry {
 
         float currentNowMa = 0f;
         float currentAvgMa = 0f;
-        long chargeCounterUah = -1L;
+        long rawChargeCounterUah = -1L;
+        long energyCounterNwh = -1L;
 
         try {
             BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
@@ -1147,27 +1420,63 @@ public final class MirrlyPowerTelemetry {
                 }
                 long cc = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
                 if (cc > 0 && cc != Long.MIN_VALUE && cc < 20_000_000L) {
-                    chargeCounterUah = cc;
-                    if (level >= 15 && level <= 98) {
-                        double estMah = (cc / 1000.0) / (level / 100.0);
-                        if (estMah >= 1500.0 && estMah <= 12000.0) {
-                            calibratedCapacityMah = calibratedCapacityMah * 0.8 + estMah * 0.2;
-                            try {
-                                MirrlyConfig.getPowerPrefs().edit()
-                                        .putFloat(PREF_CALIBRATED_CAP_MAH, (float) calibratedCapacityMah)
-                                        .apply();
-                            } catch (Throwable ignore) {
-                            }
-                        }
-                    }
+                    rawChargeCounterUah = cc;
+                }
+                long ecProp = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+                if (ecProp > 0 && ecProp != Long.MIN_VALUE && ecProp < 200_000_000_000L) {
+                    energyCounterNwh = ecProp;
                 }
             }
         } catch (Throwable ignore) {
         }
 
+        double designOrOemCap = prof.oemBatteryCapacityMah >= 1500.0 ? prof.oemBatteryCapacityMah : calibratedCapacityMah;
+        MirrlyBatteryProfiler.BatteryHardwareInfo batInfo = MirrlyBatteryProfiler.inspect(
+                batteryIntent,
+                level,
+                isCharging,
+                voltageMv,
+                currentNowMa,
+                rawChargeCounterUah,
+                energyCounterNwh,
+                designOrOemCap
+        );
+
+        long chargeCounterUah = rawChargeCounterUah > 0 ? rawChargeCounterUah * batInfo.counterMultiplier : -1L;
+        if (batInfo.estimatedFullMah >= 1500.0 && batInfo.estimatedFullMah <= 14_000.0 && !prof.oemProfileLoaded) {
+            calibratedCapacityMah = batInfo.estimatedFullMah;
+            detectedCapacitySource = CAP_SRC_COULOMB_FIT;
+            try {
+                MirrlyConfig.getPowerPrefs().edit()
+                        .putFloat(PREF_CALIBRATED_CAP_MAH, (float) calibratedCapacityMah)
+                        .apply();
+            } catch (Throwable ignore) {
+            }
+        } else if (chargeCounterUah > 0 && !prof.oemProfileLoaded && level >= 20 && level <= 95) {
+            double estMah = (chargeCounterUah / 1000.0) / (level / 100.0);
+            if (estMah >= 1500.0 && estMah <= 14_000.0) {
+                calibratedCapacityMah = calibratedCapacityMah * 0.85 + estMah * 0.15;
+                detectedCapacitySource = CAP_SRC_COULOMB_FIT;
+            }
+        }
+
+        int manualCap = MirrlyConfig.getPowerManualCapacityMah();
+        double effectiveCapMah;
+        int capSrc;
+        if (manualCap >= 1500) {
+            effectiveCapMah = manualCap;
+            capSrc = CAP_SRC_MANUAL;
+        } else if (prof.oemProfileLoaded && prof.oemBatteryCapacityMah >= 1500.0) {
+            effectiveCapMah = prof.oemBatteryCapacityMah;
+            capSrc = CAP_SRC_OEM_PROFILE;
+        } else {
+            effectiveCapMah = calibratedCapacityMah;
+            capSrc = detectedCapacitySource;
+        }
+
         int systemPowerMw = 0;
         if (currentNowMa != 0f) {
-            float v = (voltageMv > 0 ? voltageMv : 3850) / 1000f;
+            float v = (batInfo.energyVoltageMv > 0 ? batInfo.energyVoltageMv : 3850) / 1000f;
             systemPowerMw = Math.round(Math.abs(currentNowMa) * v);
         }
 
@@ -1194,7 +1503,11 @@ public final class MirrlyPowerTelemetry {
         } catch (Throwable ignore) {
         }
 
+        MirrlyHardwareProfiler.LiveHardwareState hwState = MirrlyHardwareProfiler.sampleLiveState(ctx, prof, tempTenthsC, thermalStatus);
+        MirrlyPowerCalibrator.CalibrationSnapshot calSnap = MirrlyPowerCalibrator.getSnapshot();
+
         int netType = readNetworkType(ctx);
+        int standbyBucket = readAppStandbyBucketSafe(ctx);
 
         return new SystemPowerSnapshot(
                 System.currentTimeMillis(),
@@ -1209,13 +1522,24 @@ public final class MirrlyPowerTelemetry {
                 currentAvgMa,
                 systemPowerMw,
                 chargeCounterUah,
-                calibratedCapacityMah,
+                energyCounterNwh,
+                effectiveCapMah,
+                prof.oemBatteryCapacityMah,
+                capSrc,
+                prof.oemProfileLoaded,
+                standbyBucket,
                 powerSave,
                 ignoringOpt,
                 deviceIdle,
                 interactive,
                 thermalStatus,
-                netType
+                netType,
+                sessionAppCpuMs,
+                sessionUidNetBytes,
+                batInfo,
+                prof,
+                hwState,
+                calSnap
         );
     }
 
@@ -1526,7 +1850,13 @@ public final class MirrlyPowerTelemetry {
                     + "tr_ops INTEGER NOT NULL DEFAULT 0,"
                     + "stt_ops INTEGER NOT NULL DEFAULT 0,"
                     + "haptic_ms INTEGER NOT NULL DEFAULT 0,"
-                    + "sound_ops INTEGER NOT NULL DEFAULT 0"
+                    + "sound_ops INTEGER NOT NULL DEFAULT 0,"
+                    + "level_drain_uah INTEGER NOT NULL DEFAULT 0,"
+                    + "discharging_ms INTEGER NOT NULL DEFAULT 0,"
+                    + "process_cpu_ms INTEGER NOT NULL DEFAULT 0,"
+                    + "uid_net_bytes INTEGER NOT NULL DEFAULT 0,"
+                    + "hw_curr_ma_sum INTEGER NOT NULL DEFAULT 0,"
+                    + "hw_curr_samples INTEGER NOT NULL DEFAULT 0"
                     + ")";
         }
 
@@ -1545,8 +1875,8 @@ public final class MirrlyPowerTelemetry {
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+            String[] tables = new String[]{TABLE_HOURLY, TABLE_SESSION};
             if (oldVersion < 2) {
-                String[] tables = new String[]{TABLE_HOURLY, TABLE_SESSION};
                 String[] newCols = new String[]{
                         "saved_oled_uah INTEGER NOT NULL DEFAULT 0",
                         "socks5_uah INTEGER NOT NULL DEFAULT 0",
@@ -1560,6 +1890,21 @@ public final class MirrlyPowerTelemetry {
                 };
                 for (String t : tables) {
                     for (String col : newCols) {
+                        addColumnSafe(db, t, col);
+                    }
+                }
+            }
+            if (oldVersion < 3) {
+                String[] v3Cols = new String[]{
+                        "level_drain_uah INTEGER NOT NULL DEFAULT 0",
+                        "discharging_ms INTEGER NOT NULL DEFAULT 0",
+                        "process_cpu_ms INTEGER NOT NULL DEFAULT 0",
+                        "uid_net_bytes INTEGER NOT NULL DEFAULT 0",
+                        "hw_curr_ma_sum INTEGER NOT NULL DEFAULT 0",
+                        "hw_curr_samples INTEGER NOT NULL DEFAULT 0"
+                };
+                for (String t : tables) {
+                    for (String col : v3Cols) {
                         addColumnSafe(db, t, col);
                     }
                 }
@@ -1589,6 +1934,12 @@ public final class MirrlyPowerTelemetry {
             long screenOnMs,
             long screenOffMs,
             long deviceDrainUah,
+            long levelDrainUah,
+            long dischargingMs,
+            long processCpuMs,
+            long uidNetBytes,
+            int hwCurrMa,
+            int hwCurrSamples,
             @NonNull long[] modUah,
             long screenOnUah,
             long screenOffUah,
@@ -1638,6 +1989,12 @@ public final class MirrlyPowerTelemetry {
                         + "screen_on_ms = screen_on_ms + ?,"
                         + "screen_off_ms = screen_off_ms + ?,"
                         + "device_drain_uah = device_drain_uah + ?,"
+                        + "level_drain_uah = level_drain_uah + ?,"
+                        + "discharging_ms = discharging_ms + ?,"
+                        + "process_cpu_ms = process_cpu_ms + ?,"
+                        + "uid_net_bytes = uid_net_bytes + ?,"
+                        + "hw_curr_ma_sum = hw_curr_ma_sum + ?,"
+                        + "hw_curr_samples = hw_curr_samples + ?,"
                         + "m0_uah = m0_uah + ?,"
                         + "m1_uah = m1_uah + ?,"
                         + "m2_uah = m2_uah + ?,"
@@ -1676,6 +2033,12 @@ public final class MirrlyPowerTelemetry {
                         screenOnMs,
                         screenOffMs,
                         deviceDrainUah,
+                        levelDrainUah,
+                        dischargingMs,
+                        processCpuMs,
+                        uidNetBytes,
+                        hwCurrMa,
+                        hwCurrSamples,
                         modUah[0], modUah[1], modUah[2], modUah[3], modUah[4], modUah[5],
                         screenOnUah,
                         screenOffUah,
@@ -1716,7 +2079,8 @@ public final class MirrlyPowerTelemetry {
                 return;
             }
             try {
-                db.delete(TABLE_HOURLY, "bucket_ts < ?", new String[]{String.valueOf(nowWall - RETENTION_MS - DAY_MS)});
+                long retentionWindow = MirrlyConfig.getPowerRetentionDays() * DAY_MS;
+                db.delete(TABLE_HOURLY, "bucket_ts < ?", new String[]{String.valueOf(nowWall - retentionWindow - DAY_MS)});
                 db.delete(TABLE_SESSION, "bucket_ts < ?", new String[]{String.valueOf(nowWall - 6 * HOUR_MS)});
             } catch (Throwable t) {
                 FileLog.e(t);
@@ -1736,6 +2100,12 @@ public final class MirrlyPowerTelemetry {
         long screenOnMs;
         long screenOffMs;
         long deviceDrainUah;
+        long levelDrainUah;
+        long dischargingMs;
+        long processCpuMs;
+        long uidNetBytes;
+        long hwCurrMaSum;
+        long hwCurrSamples;
         final long[] modUah = new long[MODULE_COUNT];
         long screenOnUah;
         long screenOffUah;
@@ -1781,7 +2151,8 @@ public final class MirrlyPowerTelemetry {
                     + "screen_on_uah,screen_off_uah,saved_uah,saved_oled_uah,"
                     + "push_wakeups,push_wakelock_ms,engine_bytes,engine_cpu_ms,engine_reconn,"
                     + "socks5_uah,mtproto_uah,socks5_bytes,mtproto_bytes,socks5_conns,mtproto_conns,socks5_errors,mtproto_errors,"
-                    + "glass_rebuilds,vault_ops,vault_bytes,tr_ops,stt_ops,haptic_ms,sound_ops "
+                    + "glass_rebuilds,vault_ops,vault_bytes,tr_ops,stt_ops,haptic_ms,sound_ops,"
+                    + "level_drain_uah,discharging_ms,process_cpu_ms,uid_net_bytes,hw_curr_ma_sum,hw_curr_samples "
                     + "FROM " + table + " WHERE bucket_ts >= ? AND bucket_ts <= ? ORDER BY bucket_ts ASC";
             try (Cursor c = db.rawQuery(sql, new String[]{String.valueOf(fromTs), String.valueOf(toTs)})) {
                 while (c.moveToNext()) {
@@ -1822,6 +2193,12 @@ public final class MirrlyPowerTelemetry {
                     r.sttOps = c.getLong(35);
                     r.hapticMs = c.getLong(36);
                     r.soundOps = c.getLong(37);
+                    r.levelDrainUah = c.getLong(38);
+                    r.dischargingMs = c.getLong(39);
+                    r.processCpuMs = c.getLong(40);
+                    r.uidNetBytes = c.getLong(41);
+                    r.hwCurrMaSum = c.getLong(42);
+                    r.hwCurrSamples = c.getLong(43);
                     result.add(r);
                 }
             } catch (Throwable t) {
@@ -1874,7 +2251,13 @@ public final class MirrlyPowerTelemetry {
         long[] modUah = new long[MODULE_COUNT];
         long totalUah = 0L;
         long totalSavedUah = 0L;
-        long totalDeviceDrainUah = 0L;
+        long totalCoulombDrainUah = 0L;
+        long totalLevelDrainUah = 0L;
+        long totalDischargingMs = 0L;
+        long totalAppCpuMs = 0L;
+        long totalUidNetBytes = 0L;
+        long hwCurrSum = 0L;
+        long hwCurrSamples = 0L;
         long totalScreenOnMs = 0L;
         long totalScreenOffMs = 0L;
         long totalPushWakeups = 0L;
@@ -1904,7 +2287,13 @@ public final class MirrlyPowerTelemetry {
                 totalUah += r.modUah[i];
             }
             totalSavedUah += r.savedUah;
-            totalDeviceDrainUah += r.deviceDrainUah;
+            totalCoulombDrainUah += r.deviceDrainUah;
+            totalLevelDrainUah += r.levelDrainUah;
+            totalDischargingMs += r.dischargingMs;
+            totalAppCpuMs += r.processCpuMs;
+            totalUidNetBytes += r.uidNetBytes;
+            hwCurrSum += r.hwCurrMaSum;
+            hwCurrSamples += r.hwCurrSamples;
             totalScreenOnMs += r.screenOnMs;
             totalScreenOffMs += r.screenOffMs;
             totalPushWakeups += r.pushWakeups;
@@ -1929,6 +2318,21 @@ public final class MirrlyPowerTelemetry {
             totalSoundOps += r.soundOps;
         }
 
+        // Ground-truth device battery drain resolution (Hardware Coulomb vs OS Level % drop)
+        long totalDeviceDrainUah;
+        int deviceDrainSource;
+        if (totalCoulombDrainUah >= 1_000L) {
+            totalDeviceDrainUah = totalCoulombDrainUah;
+            deviceDrainSource = DRAIN_SRC_COULOMB;
+        } else if (totalLevelDrainUah > 0L) {
+            totalDeviceDrainUah = totalLevelDrainUah;
+            deviceDrainSource = DRAIN_SRC_OS_LEVEL;
+        } else {
+            totalDeviceDrainUah = 0L;
+            deviceDrainSource = DRAIN_SRC_NONE;
+        }
+        int avgHwCurrentMa = hwCurrSamples > 0L ? (int) Math.round((double) hwCurrSum / (double) hwCurrSamples) : 0;
+
         // Legacy v1 rows fallback: if engine had uAh before v2 per-transport columns existed
         EngineCounters liveEc = latestEngineCounters;
         boolean s5Primary = MirrlyEngineController.isSocks5Selected();
@@ -1942,6 +2346,35 @@ public final class MirrlyPowerTelemetry {
                 totalS5Bytes = totalEngBytes;
             }
         }
+
+        // Honest window-level calibration against physical Coulomb / Level drain ceiling
+        long observedMs = Math.max(0L, totalScreenOnMs + totalScreenOffMs);
+        double anchorScale = 1.0;
+        boolean autoCalMode = MirrlyConfig.getPowerCalibrationMode() == MirrlyConfig.POWER_CALIBRATION_OEM_COULOMB;
+        if (autoCalMode && totalDeviceDrainUah >= 2_000L && totalUah > 0L) {
+            double cpuDuty = observedMs > 0L
+                    ? Math.min(1.0, (double) totalAppCpuMs / (double) Math.max(10_000L, observedMs))
+                    : 0.0;
+            double maxAppShareOfDevice = Math.min(0.90, 0.35 + 0.55 * Math.sqrt(cpuDuty));
+            double ceilingUah = totalDeviceDrainUah * maxAppShareOfDevice;
+            if (totalUah > ceilingUah) {
+                anchorScale = ceilingUah / (double) totalUah;
+            }
+        }
+        double manualScale = MirrlyConfig.getPowerCalibrationScale();
+        double applyWindowScale = anchorScale * manualScale;
+        if (Math.abs(applyWindowScale - 1.0) >= 0.005) {
+            long newTotal = 0L;
+            for (int i = 0; i < MODULE_COUNT; i++) {
+                modUah[i] = Math.max(0L, Math.round(modUah[i] * applyWindowScale));
+                newTotal += modUah[i];
+            }
+            totalUah = newTotal;
+            totalS5Uah = Math.max(0L, Math.min(modUah[MODULE_ENGINE], Math.round(totalS5Uah * applyWindowScale)));
+            totalMtUah = Math.max(0L, modUah[MODULE_ENGINE] - totalS5Uah);
+        }
+        double calibrationFactor = (autoCalMode ? sys.calSnapshot.compositeFactor : 1.0) * applyWindowScale;
+
         long engSplitSum = totalS5Uah + totalMtUah;
         double s5ShareOfEng = engSplitSum > 0 ? (totalS5Uah * 100.0 / (double) engSplitSum) : 0.0;
         double mtShareOfEng = engSplitSum > 0 ? (totalMtUah * 100.0 / (double) engSplitSum) : 0.0;
@@ -1979,16 +2412,24 @@ public final class MirrlyPowerTelemetry {
         for (BucketRow r : prevRows) {
             prevTotalUah += r.totalMirrlyUah();
         }
+        prevTotalUah = Math.round(prevTotalUah * MirrlyConfig.getPowerCalibrationScale());
 
-        long observedMs = Math.max(0L, totalScreenOnMs + totalScreenOffMs);
-        double observedHours = observedMs / 3_600_000.0;
+        long rateWindowMs = (MirrlyConfig.isPowerExcludeChargingSamples() && totalDischargingMs >= 60_000L)
+                ? totalDischargingMs
+                : observedMs;
+        double rateHours = rateWindowMs / 3_600_000.0;
         double totalBatteryPct = (totalUah / capUah) * 100.0;
+        double deviceBatteryPct = (totalDeviceDrainUah / capUah) * 100.0;
+        double mirrlyShareOfDevicePct = totalDeviceDrainUah > 0L
+                ? Math.min(100.0, (totalUah * 100.0) / (double) totalDeviceDrainUah)
+                : 0.0;
         double prevBatteryPct = (prevTotalUah / capUah) * 100.0;
         boolean hasPrevComparison = !prevRows.isEmpty() && prevTotalUah > 0;
         double deltaBatteryPct = hasPrevComparison ? (totalBatteryPct - prevBatteryPct) : 0.0;
-        double ratePctPerHour = observedHours >= (1.0 / 60.0) ? (totalBatteryPct / observedHours) : 0.0;
-        double avgMirrlyMa = observedHours >= (1.0 / 60.0) ? ((totalUah / 1000.0) / observedHours) : 0.0;
-        int avgMirrlyMw = (int) Math.round(avgMirrlyMa * ((sys.voltageMv > 0 ? sys.voltageMv : 3850) / 1000.0));
+        double ratePctPerHour = rateHours >= (1.0 / 60.0) ? (totalBatteryPct / rateHours) : 0.0;
+        double deviceRatePctPerHour = rateHours >= (1.0 / 60.0) ? (deviceBatteryPct / rateHours) : 0.0;
+        double avgMirrlyMa = rateHours >= (1.0 / 60.0) ? ((totalUah / 1000.0) / rateHours) : 0.0;
+        int avgMirrlyMw = (int) Math.round(avgMirrlyMa * (sys.getEffectiveEnergyVoltageMv() / 1000.0));
         double savedBatteryPct = (totalSavedUah / capUah) * 100.0;
 
         // Build per-module detailed reports
@@ -1996,7 +2437,7 @@ public final class MirrlyPowerTelemetry {
         for (int i = 0; i < MODULE_COUNT; i++) {
             double mBattPct = (modUah[i] / capUah) * 100.0;
             double mSharePct = totalUah > 0 ? (modUah[i] * 100.0 / (double) totalUah) : 0.0;
-            double mRatePctHr = observedHours >= (1.0 / 60.0) ? (mBattPct / observedHours) : 0.0;
+            double mRatePctHr = rateHours >= (1.0 / 60.0) ? (mBattPct / rateHours) : 0.0;
             modules[i] = buildModuleReport(
                     i,
                     modUah[i],
@@ -2062,13 +2503,13 @@ public final class MirrlyPowerTelemetry {
             }
         }
 
-        GridSeries grid = buildGridSeries(chartPeriod, chartRows, nowWall, chartStepMs, sys.batteryLevel, mtPrimary && !s5Primary);
+        GridSeries grid = buildGridSeries(chartPeriod, chartRows, nowWall, chartStepMs, applyWindowScale, mtPrimary && !s5Primary);
         JSONObject stackBarJson = buildModulesStackJson(grid);
         JSONObject engineTransportJson = buildEngineTransportStackJson(grid);
+        JSONObject deviceComparisonJson = buildDeviceComparisonLineJson(grid);
         List<BucketRow> clockSource = !hourlyAll7d.isEmpty() ? hourlyAll7d : chartRows;
         JSONObject clock24hJson = build24HourClockJson(clockSource);
 
-        boolean chartsReady = stackBarJson != null || engineTransportJson != null;
         long targetWindowMs = period == PERIOD_SESSION ? SESSION_TARGET_WINDOW_MS
                 : (period == PERIOD_7D ? RETENTION_MS : DAY_MS);
         long collectedMs;
@@ -2079,6 +2520,7 @@ public final class MirrlyPowerTelemetry {
             long sessionSpan = sessionStartWallMs > 0L ? Math.max(0L, nowWall - sessionStartWallMs) : 0L;
             collectedMs = Math.max(observedMs, sessionSpan);
         }
+        boolean chartsReady = chartRows.size() >= 2 && (stackBarJson != null || engineTransportJson != null || collectedMs >= SESSION_BUCKET_MS * 2L);
         long etaFirstChartsMs = 0L;
         int progressPercent;
         if (!chartsReady) {
@@ -2111,11 +2553,20 @@ public final class MirrlyPowerTelemetry {
                 startWall,
                 endWall,
                 observedMs,
+                totalDischargingMs,
                 rows.size(),
                 totalUah,
                 prevTotalUah,
                 totalSavedUah,
                 totalDeviceDrainUah,
+                deviceDrainSource,
+                deviceBatteryPct,
+                deviceRatePctPerHour,
+                mirrlyShareOfDevicePct,
+                avgHwCurrentMa,
+                calibrationFactor,
+                totalAppCpuMs,
+                totalUidNetBytes,
                 totalBatteryPct,
                 deltaBatteryPct,
                 hasPrevComparison,
@@ -2134,6 +2585,7 @@ public final class MirrlyPowerTelemetry {
                 recs,
                 stackBarJson,
                 engineTransportJson,
+                deviceComparisonJson,
                 clock24hJson,
                 grid.realPointCount,
                 collection
@@ -2456,13 +2908,25 @@ public final class MirrlyPowerTelemetry {
         final long[][] modTenthsMah;     // [MODULE_COUNT][N] in 0.1 mAh units
         final long[] socks5TenthsMah;    // [N] in 0.1 mAh units
         final long[] mtprotoTenthsMah;   // [N] in 0.1 mAh units
+        final long[] mirrlyTenthsMah;    // [N] total Mirrly in 0.1 mAh units
+        final long[] deviceTenthsMah;    // [N] real OS device drain in 0.1 mAh units
         final int realPointCount;
 
-        GridSeries(long[] x, long[][] modTenthsMah, long[] socks5TenthsMah, long[] mtprotoTenthsMah, int realPointCount) {
+        GridSeries(
+                long[] x,
+                long[][] modTenthsMah,
+                long[] socks5TenthsMah,
+                long[] mtprotoTenthsMah,
+                long[] mirrlyTenthsMah,
+                long[] deviceTenthsMah,
+                int realPointCount
+        ) {
             this.x = x;
             this.modTenthsMah = modTenthsMah;
             this.socks5TenthsMah = socks5TenthsMah;
             this.mtprotoTenthsMah = mtprotoTenthsMah;
+            this.mirrlyTenthsMah = mirrlyTenthsMah;
+            this.deviceTenthsMah = deviceTenthsMah;
             this.realPointCount = realPointCount;
         }
     }
@@ -2473,11 +2937,11 @@ public final class MirrlyPowerTelemetry {
             @NonNull List<BucketRow> rows,
             long nowWall,
             long stepMs,
-            int fallbackBattLevel,
+            double calibrationFactor,
             boolean legacyFallbackMtproto
     ) {
         if (rows.size() < 2) {
-            return new GridSeries(new long[0], new long[MODULE_COUNT][0], new long[0], new long[0], rows.size());
+            return new GridSeries(new long[0], new long[MODULE_COUNT][0], new long[0], new long[0], new long[0], new long[0], rows.size());
         }
 
         long firstAligned;
@@ -2504,6 +2968,7 @@ public final class MirrlyPowerTelemetry {
         long[][] modUahSum = new long[MODULE_COUNT][slots];
         long[] s5UahSum = new long[slots];
         long[] mtUahSum = new long[slots];
+        long[] devUahSum = new long[slots];
 
         for (int i = 0; i < slots; i++) {
             x[i] = firstAligned + i * stepMs;
@@ -2516,16 +2981,19 @@ public final class MirrlyPowerTelemetry {
                 continue;
             }
             for (int m = 0; m < MODULE_COUNT; m++) {
-                modUahSum[m][idx] += r.modUah[m];
+                modUahSum[m][idx] += Math.round(r.modUah[m] * calibrationFactor);
             }
+            long rowDev = r.deviceDrainUah >= 500L ? r.deviceDrainUah : r.levelDrainUah;
+            devUahSum[idx] += rowDev;
             if (r.socks5Uah > 0 || r.mtprotoUah > 0) {
-                s5UahSum[idx] += r.socks5Uah;
-                mtUahSum[idx] += r.mtprotoUah;
+                s5UahSum[idx] += Math.round(r.socks5Uah * calibrationFactor);
+                mtUahSum[idx] += Math.round(r.mtprotoUah * calibrationFactor);
             } else if (r.modUah[MODULE_ENGINE] > 0) {
+                long calEng = Math.round(r.modUah[MODULE_ENGINE] * calibrationFactor);
                 if (legacyFallbackMtproto) {
-                    mtUahSum[idx] += r.modUah[MODULE_ENGINE];
+                    mtUahSum[idx] += calEng;
                 } else {
-                    s5UahSum[idx] += r.modUah[MODULE_ENGINE];
+                    s5UahSum[idx] += calEng;
                 }
             }
         }
@@ -2533,18 +3001,23 @@ public final class MirrlyPowerTelemetry {
         long[][] modTenthsMah = new long[MODULE_COUNT][slots];
         long[] s5Tenths = new long[slots];
         long[] mtTenths = new long[slots];
+        long[] mirrlyTenths = new long[slots];
+        long[] devTenths = new long[slots];
 
         for (int i = 0; i < slots; i++) {
+            long slotMirrlyUah = 0L;
             for (int m = 0; m < MODULE_COUNT; m++) {
-                // Convert uAh to 0.1 mAh (100 uAh = 1 unit); preserve tiny non-zero values as 1 unit so visible
                 long uah = modUahSum[m][i];
+                slotMirrlyUah += uah;
                 modTenthsMah[m][i] = uah > 0 ? Math.max(1L, Math.round(uah / 100.0)) : 0L;
             }
+            mirrlyTenths[i] = slotMirrlyUah > 0 ? Math.max(1L, Math.round(slotMirrlyUah / 100.0)) : 0L;
+            devTenths[i] = devUahSum[i] > 0 ? Math.max(1L, Math.round(devUahSum[i] / 100.0)) : 0L;
             s5Tenths[i] = s5UahSum[i] > 0 ? Math.max(1L, Math.round(s5UahSum[i] / 100.0)) : 0L;
             mtTenths[i] = mtUahSum[i] > 0 ? Math.max(1L, Math.round(mtUahSum[i] / 100.0)) : 0L;
         }
 
-        return new GridSeries(x, modTenthsMah, s5Tenths, mtTenths, rows.size());
+        return new GridSeries(x, modTenthsMah, s5Tenths, mtTenths, mirrlyTenths, devTenths, rows.size());
     }
 
     private static long alignToLocalDay(long wallMs) {
@@ -2683,6 +3156,68 @@ public final class MirrlyPowerTelemetry {
     }
 
     @Nullable
+    private static JSONObject buildDeviceComparisonLineJson(@NonNull GridSeries grid) {
+        if (grid.x.length < 2) {
+            return null;
+        }
+        long devSum = 0L;
+        long mirrlySum = 0L;
+        for (long v : grid.deviceTenthsMah) {
+            devSum += v;
+        }
+        for (long v : grid.mirrlyTenthsMah) {
+            mirrlySum += v;
+        }
+        if (devSum <= 0L && mirrlySum <= 0L) {
+            return null;
+        }
+        try {
+            JSONArray columns = new JSONArray();
+            JSONArray xCol = new JSONArray();
+            xCol.put("x");
+            for (long t : grid.x) {
+                xCol.put(t);
+            }
+            columns.put(xCol);
+
+            JSONArray devCol = new JSONArray();
+            devCol.put("y0");
+            for (long v : grid.deviceTenthsMah) {
+                devCol.put(v);
+            }
+            columns.put(devCol);
+
+            JSONArray mirrlyCol = new JSONArray();
+            mirrlyCol.put("y1");
+            for (long v : grid.mirrlyTenthsMah) {
+                mirrlyCol.put(v);
+            }
+            columns.put(mirrlyCol);
+
+            JSONObject colors = new JSONObject();
+            colors.put("y0", "golden#F5C143");
+            colors.put("y1", "blue#32A7F5");
+
+            JSONObject names = new JSONObject();
+            names.put("y0", LocaleController.getString(R.string.MirrlyPowerChartSeriesDeviceReal));
+            names.put("y1", LocaleController.getString(R.string.MirrlyPowerChartSeriesMirrlyEst));
+
+            JSONObject root = new JSONObject();
+            root.put("columns", columns);
+            root.put("colors", colors);
+            root.put("names", names);
+            root.put("yTickFormatter", "ENERGY_MAH_TENTHS");
+            root.put("yTooltipFormatter", "ENERGY_MAH_TENTHS");
+            root.put("xTickFormatter", "");
+            root.put("xTooltipFormatter", "");
+            return root;
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return null;
+        }
+    }
+
+    @Nullable
     private static JSONObject build24HourClockJson(@NonNull List<BucketRow> hourlyRows) {
         if (hourlyRows.isEmpty()) {
             return null;
@@ -2749,15 +3284,6 @@ public final class MirrlyPowerTelemetry {
             @NonNull SystemPowerSnapshot sys
     ) {
         ArrayList<EcoRecommendation> list = new ArrayList<>();
-        if (MirrlyConfig.isDualTransportEnabled()) {
-            list.add(new EcoRecommendation(
-                    REC_DUAL_TRANSPORT,
-                    LocaleController.getString(R.string.MirrlyPowerRecDualTitle),
-                    LocaleController.getString(R.string.MirrlyPowerRecDualDesc),
-                    LocaleController.getString(R.string.MirrlyPowerRecDisableAction)
-            ));
-        }
-
         SharedPreferences notifPrefs = MessagesController.getGlobalNotificationsSettings();
         boolean pushSvc = notifPrefs.getBoolean("pushService", true);
 
@@ -2783,17 +3309,6 @@ public final class MirrlyPowerTelemetry {
                     REC_LIQUID_EVERYWHERE,
                     LocaleController.getString(R.string.MirrlyPowerRecGlassTitle),
                     LocaleController.getString(R.string.MirrlyPowerRecGlassDesc),
-                    LocaleController.getString(R.string.MirrlyPowerRecDisableAction)
-            ));
-        }
-
-        if (MirrlyConfig.flowsealPerDcEnabled
-                && totalUah > 2_000L
-                && modules[MODULE_ENGINE].sharePercent >= 45.0) {
-            list.add(new EcoRecommendation(
-                    REC_FLOWSEAL_PER_DC,
-                    LocaleController.getString(R.string.MirrlyPowerRecFlowsealTitle),
-                    LocaleController.getString(R.string.MirrlyPowerRecFlowsealDesc),
                     LocaleController.getString(R.string.MirrlyPowerRecDisableAction)
             ));
         }
@@ -2868,6 +3383,66 @@ public final class MirrlyPowerTelemetry {
             return String.format(Locale.US, "%.1f %s", mah, unit);
         }
         return String.format(Locale.US, "%d %s", Math.round(mah), unit);
+    }
+
+    @NonNull
+    public static String formatMwh(long uah, int voltageMv) {
+        double volts = (voltageMv > 0 ? voltageMv : 3850) / 1000.0;
+        double mwh = (uah / 1000.0) * volts;
+        String unit = LocaleController.getString(R.string.MirrlyPowerUnitMwh);
+        if (mwh < 0.5) {
+            return "0 " + unit;
+        }
+        if (mwh < 10.0) {
+            return String.format(Locale.US, "%.1f %s", mwh, unit);
+        }
+        return String.format(Locale.US, "%d %s", Math.round(mwh), unit);
+    }
+
+    @NonNull
+    public static String formatEnergyByUnit(long uah, double batteryPct, int voltageMv, int unitMode) {
+        if (unitMode == MirrlyConfig.POWER_UNIT_MAH) {
+            return formatMah(uah);
+        }
+        if (unitMode == MirrlyConfig.POWER_UNIT_MWH) {
+            return formatMwh(uah, voltageMv);
+        }
+        return formatPercentCompact(batteryPct);
+    }
+
+    @NonNull
+    public static String formatCapacitySource(int capSource) {
+        switch (capSource) {
+            case CAP_SRC_MANUAL:
+                return LocaleController.getString(R.string.MirrlyPowerCalibCapManual);
+            case CAP_SRC_OEM_PROFILE:
+                return LocaleController.getString(R.string.MirrlyPowerCalibCapOem);
+            case CAP_SRC_COULOMB_FIT:
+                return LocaleController.getString(R.string.MirrlyPowerCalibCapFit);
+            case CAP_SRC_DEFAULT:
+            default:
+                return LocaleController.getString(R.string.MirrlyPowerCalibCapDefault);
+        }
+    }
+
+    @NonNull
+    public static String formatAppStandbyBucket(int bucket) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || bucket < 0) {
+            return "—";
+        }
+        if (bucket <= UsageStatsManager.STANDBY_BUCKET_ACTIVE) {
+            return "Active";
+        }
+        if (bucket <= UsageStatsManager.STANDBY_BUCKET_WORKING_SET) {
+            return "Working Set";
+        }
+        if (bucket <= UsageStatsManager.STANDBY_BUCKET_FREQUENT) {
+            return "Frequent";
+        }
+        if (bucket <= UsageStatsManager.STANDBY_BUCKET_RARE) {
+            return "Rare";
+        }
+        return "Restricted";
     }
 
     @NonNull
@@ -2963,13 +3538,24 @@ public final class MirrlyPowerTelemetry {
         public final float currentAvgMa;
         public final int systemPowerMw;
         public final long chargeCounterUah;
+        public final long energyCounterNwh;
         public final double effectiveCapacityMah;
+        public final double oemCapacityMah;
+        public final int capacitySource;
+        public final boolean powerProfileLoaded;
+        public final int standbyBucket;
         public final boolean systemPowerSaveMode;
         public final boolean ignoringBatteryOptimizations;
         public final boolean deviceIdleMode;
         public final boolean screenOn;
         public final int thermalStatus;
         public final int networkType;
+        public final long sessionAppCpuMs;
+        public final long sessionUidNetBytes;
+        @NonNull public final MirrlyBatteryProfiler.BatteryHardwareInfo batteryInfo;
+        @NonNull public final MirrlyHardwareProfiler.HardwareProfile hardwareProfile;
+        @NonNull public final MirrlyHardwareProfiler.LiveHardwareState liveHardware;
+        @NonNull public final MirrlyPowerCalibrator.CalibrationSnapshot calSnapshot;
 
         SystemPowerSnapshot(
                 long timestampMs,
@@ -2984,13 +3570,24 @@ public final class MirrlyPowerTelemetry {
                 float currentAvgMa,
                 int systemPowerMw,
                 long chargeCounterUah,
+                long energyCounterNwh,
                 double effectiveCapacityMah,
+                double oemCapacityMah,
+                int capacitySource,
+                boolean powerProfileLoaded,
+                int standbyBucket,
                 boolean systemPowerSaveMode,
                 boolean ignoringBatteryOptimizations,
                 boolean deviceIdleMode,
                 boolean screenOn,
                 int thermalStatus,
-                int networkType
+                int networkType,
+                long sessionAppCpuMs,
+                long sessionUidNetBytes,
+                @NonNull MirrlyBatteryProfiler.BatteryHardwareInfo batteryInfo,
+                @NonNull MirrlyHardwareProfiler.HardwareProfile hardwareProfile,
+                @NonNull MirrlyHardwareProfiler.LiveHardwareState liveHardware,
+                @NonNull MirrlyPowerCalibrator.CalibrationSnapshot calSnapshot
         ) {
             this.timestampMs = timestampMs;
             this.batteryLevel = batteryLevel;
@@ -3004,24 +3601,51 @@ public final class MirrlyPowerTelemetry {
             this.currentAvgMa = currentAvgMa;
             this.systemPowerMw = systemPowerMw;
             this.chargeCounterUah = chargeCounterUah;
+            this.energyCounterNwh = energyCounterNwh;
             this.effectiveCapacityMah = effectiveCapacityMah;
+            this.oemCapacityMah = oemCapacityMah;
+            this.capacitySource = capacitySource;
+            this.powerProfileLoaded = powerProfileLoaded;
+            this.standbyBucket = standbyBucket;
             this.systemPowerSaveMode = systemPowerSaveMode;
             this.ignoringBatteryOptimizations = ignoringBatteryOptimizations;
             this.deviceIdleMode = deviceIdleMode;
             this.screenOn = screenOn;
             this.thermalStatus = thermalStatus;
             this.networkType = networkType;
+            this.sessionAppCpuMs = sessionAppCpuMs;
+            this.sessionUidNetBytes = sessionUidNetBytes;
+            this.batteryInfo = batteryInfo;
+            this.hardwareProfile = hardwareProfile;
+            this.liveHardware = liveHardware;
+            this.calSnapshot = calSnapshot;
         }
 
         static SystemPowerSnapshot empty() {
+            MirrlyBatteryProfiler.BatteryHardwareInfo emptyBat = new MirrlyBatteryProfiler.BatteryHardwareInfo(
+                    "", 1, MirrlyBatteryProfiler.TOPOLOGY_UNKNOWN, 3850, 3850, 3850, 1,
+                    -1, -1, 0, 0, 0f, 0.0, 0.0, 0f, 0
+            );
+            MirrlyHardwareProfiler.HardwareProfile emptyHw = new MirrlyHardwareProfiler.HardwareProfile(
+                    false, 0.0, 165.0, 130.0, 255.0, 95.0, 4, 1, Collections.emptyList()
+            );
+            MirrlyHardwareProfiler.LiveHardwareState emptyLive = new MirrlyHardwareProfiler.LiveHardwareState(
+                    1.0f, 60f, 1.0f, Float.NaN, 1.0f, 0L
+            );
             return new SystemPowerSnapshot(
                     0L, -1, false, 0, BatteryManager.BATTERY_STATUS_UNKNOWN, BatteryManager.BATTERY_HEALTH_UNKNOWN,
-                    0, 0, 0f, 0f, 0, -1L, DEFAULT_CAPACITY_MAH, false, false, false, true, 0, NET_NONE
+                    0, 0, 0f, 0f, 0, -1L, -1L, DEFAULT_CAPACITY_MAH, 0.0, CAP_SRC_DEFAULT, false, -1,
+                    false, false, false, true, 0, NET_NONE, 0L, 0L,
+                    emptyBat, emptyHw, emptyLive, MirrlyPowerCalibrator.getSnapshot()
             );
         }
 
         public float getTempCelsius() {
             return tempTenthsC / 10f;
+        }
+
+        public int getEffectiveEnergyVoltageMv() {
+            return batteryInfo.energyVoltageMv > 0 ? batteryInfo.energyVoltageMv : (voltageMv > 0 ? voltageMv : 3850);
         }
     }
 
@@ -3211,11 +3835,20 @@ public final class MirrlyPowerTelemetry {
         public final long startWallMs;
         public final long endWallMs;
         public final long observedDurationMs;
+        public final long dischargingDurationMs;
         public final int bucketCount;
         public final long totalMirrlyUah;
         public final long prevMirrlyUah;
         public final long totalSavedUah;
         public final long totalDeviceDrainUah;
+        public final int deviceDrainSource;
+        public final double deviceBatteryPercent;
+        public final double deviceDrainRatePctPerHour;
+        public final double mirrlyShareOfDevicePct;
+        public final int avgHardwareCurrentMa;
+        public final double calibrationAppliedFactor;
+        public final long totalAppCpuMs;
+        public final long totalUidNetBytes;
         public final double totalBatteryPercent;
         public final double deltaBatteryPercent;
         public final boolean hasPrevComparison;
@@ -3234,6 +3867,7 @@ public final class MirrlyPowerTelemetry {
         public final List<EcoRecommendation> recommendations;
         @Nullable public final JSONObject stackBarChartJson;
         @Nullable public final JSONObject engineTransportChartJson;
+        @Nullable public final JSONObject deviceComparisonChartJson;
         @Nullable public final JSONObject clock24hChartJson;
         public final int chartPointCount;
         @NonNull public final CollectionStatus collection;
@@ -3243,11 +3877,20 @@ public final class MirrlyPowerTelemetry {
                 long startWallMs,
                 long endWallMs,
                 long observedDurationMs,
+                long dischargingDurationMs,
                 int bucketCount,
                 long totalMirrlyUah,
                 long prevMirrlyUah,
                 long totalSavedUah,
                 long totalDeviceDrainUah,
+                int deviceDrainSource,
+                double deviceBatteryPercent,
+                double deviceDrainRatePctPerHour,
+                double mirrlyShareOfDevicePct,
+                int avgHardwareCurrentMa,
+                double calibrationAppliedFactor,
+                long totalAppCpuMs,
+                long totalUidNetBytes,
                 double totalBatteryPercent,
                 double deltaBatteryPercent,
                 boolean hasPrevComparison,
@@ -3266,6 +3909,7 @@ public final class MirrlyPowerTelemetry {
                 List<EcoRecommendation> recommendations,
                 @Nullable JSONObject stackBarChartJson,
                 @Nullable JSONObject engineTransportChartJson,
+                @Nullable JSONObject deviceComparisonChartJson,
                 @Nullable JSONObject clock24hChartJson,
                 int chartPointCount,
                 @NonNull CollectionStatus collection
@@ -3274,11 +3918,20 @@ public final class MirrlyPowerTelemetry {
             this.startWallMs = startWallMs;
             this.endWallMs = endWallMs;
             this.observedDurationMs = observedDurationMs;
+            this.dischargingDurationMs = dischargingDurationMs;
             this.bucketCount = bucketCount;
             this.totalMirrlyUah = totalMirrlyUah;
             this.prevMirrlyUah = prevMirrlyUah;
             this.totalSavedUah = totalSavedUah;
             this.totalDeviceDrainUah = totalDeviceDrainUah;
+            this.deviceDrainSource = deviceDrainSource;
+            this.deviceBatteryPercent = deviceBatteryPercent;
+            this.deviceDrainRatePctPerHour = deviceDrainRatePctPerHour;
+            this.mirrlyShareOfDevicePct = mirrlyShareOfDevicePct;
+            this.avgHardwareCurrentMa = avgHardwareCurrentMa;
+            this.calibrationAppliedFactor = calibrationAppliedFactor;
+            this.totalAppCpuMs = totalAppCpuMs;
+            this.totalUidNetBytes = totalUidNetBytes;
             this.totalBatteryPercent = totalBatteryPercent;
             this.deltaBatteryPercent = deltaBatteryPercent;
             this.hasPrevComparison = hasPrevComparison;
@@ -3297,6 +3950,7 @@ public final class MirrlyPowerTelemetry {
             this.recommendations = recommendations;
             this.stackBarChartJson = stackBarChartJson;
             this.engineTransportChartJson = engineTransportChartJson;
+            this.deviceComparisonChartJson = deviceComparisonChartJson;
             this.clock24hChartJson = clock24hChartJson;
             this.chartPointCount = chartPointCount;
             this.collection = collection;
@@ -3306,10 +3960,21 @@ public final class MirrlyPowerTelemetry {
         public String buildClipboardReport() {
             StringBuilder sb = new StringBuilder();
             sb.append("MirrlyGram Power Analytics\n");
-            sb.append("Period: ").append(period == PERIOD_SESSION ? "Session" : (period == PERIOD_7D ? "7d" : "24h")).append("\n");
-            sb.append("Mirrly Impact: ").append(formatPercentCompact(totalBatteryPercent))
+            sb.append("Period: ").append(period == PERIOD_SESSION ? "Session" : (period == PERIOD_7D ? "7d" : "24h"))
+                    .append(" (discharging ").append(formatDurationHuman(dischargingDurationMs))
+                    .append(", total ").append(formatDurationHuman(observedDurationMs)).append(")\n");
+            sb.append("Device Real Drain (OS): ").append(formatPercentCompact(deviceBatteryPercent))
+                    .append(" (").append(String.format(Locale.US, "%.1f mAh", totalDeviceDrainUah / 1000.0))
+                    .append(", ").append(String.format(Locale.US, "%.2f%%/h", deviceDrainRatePctPerHour))
+                    .append(", source=").append(deviceDrainSource == DRAIN_SRC_COULOMB ? "HW_COULOMB" : (deviceDrainSource == DRAIN_SRC_OS_LEVEL ? "OS_LEVEL" : "NONE"))
+                    .append(")\n");
+            sb.append("Mirrly Attribution: ").append(formatPercentCompact(totalBatteryPercent))
                     .append(" (").append(String.format(Locale.US, "%.1f mAh", totalMirrlyUah / 1000.0))
-                    .append(", ").append(String.format(Locale.US, "%.2f%%/h", drainRatePctPerHour)).append(")\n");
+                    .append(", ").append(String.format(Locale.US, "%.2f%%/h", drainRatePctPerHour))
+                    .append(", shareOfDevice=").append(String.format(Locale.US, "%.0f%%", mirrlyShareOfDevicePct))
+                    .append(", cal=").append(String.format(Locale.US, "%.2fx", calibrationAppliedFactor)).append(")\n");
+            sb.append("Kernel Process Accounting: AppCPU=").append(formatCpuDuration(totalAppCpuMs))
+                    .append(", UID Traffic=").append(AndroidUtilities.formatFileSize(totalUidNetBytes)).append("\n");
             if (totalSavedUah > 0) {
                 sb.append("Estimated Savings: ").append(String.format(Locale.US, "%.1f mAh", totalSavedUah / 1000.0)).append("\n");
             }
@@ -3324,11 +3989,32 @@ public final class MirrlyPowerTelemetry {
                             engine.mtprotoConns, engine.mtprotoActiveConns, engine.mtprotoWarmReady, engine.mtprotoWarmTarget, engine.mtprotoErrors));
             sb.append("System Battery: ").append(system.batteryLevel).append("%")
                     .append(system.isCharging ? " (charging)" : " (discharging)")
-                    .append(", ").append(Math.round(system.currentNowMa)).append(" mA")
+                    .append(", tech=").append(system.batteryInfo.technology.isEmpty() ? "unknown" : system.batteryInfo.technology)
+                    .append(", cells=").append(system.batteryInfo.cellCount).append("S")
+                    .append(" (pack ").append(system.batteryInfo.packVoltageMv).append("mV / cell ").append(system.batteryInfo.cellVoltageMv).append("mV)")
+                    .append(", now=").append(Math.round(system.currentNowMa)).append(" mA")
+                    .append(", avgHw=").append(avgHardwareCurrentMa).append(" mA")
                     .append(", ").append(system.systemPowerMw).append(" mW")
-                    .append(", ").append(String.format(Locale.US, "%.1f C", system.getTempCelsius())).append("\n");
+                    .append(", ").append(String.format(Locale.US, "%.1f C", system.getTempCelsius()))
+                    .append(", cap=").append(Math.round(system.effectiveCapacityMah)).append(" mAh (")
+                    .append(formatCapacitySource(system.capacitySource)).append(")");
+            if (system.batteryInfo.sohPercent > 0f) {
+                sb.append(", SoH=").append(Math.round(system.batteryInfo.sohPercent)).append("% (")
+                        .append(Math.round(system.batteryInfo.estimatedFullMah)).append(" mAh)");
+            }
+            if (system.batteryInfo.cycleCount >= 0) {
+                sb.append(", cycles=").append(system.batteryInfo.cycleCount);
+            }
+            sb.append("\n");
+            sb.append("Hardware & Auto-Calibration: clusters=").append(system.hardwareProfile.cpuClusterCount)
+                    .append(" (").append(system.hardwareProfile.cpuCoreCount).append(" cores)")
+                    .append(", avgFreq=").append(system.liveHardware.avgClusterFreqMhz).append(" MHz")
+                    .append(", display=").append(Math.round(system.liveHardware.displayRefreshHz)).append(" Hz")
+                    .append(", confidence=").append(system.calSnapshot.confidencePercent).append("% (n=").append(system.calSnapshot.samplesCount).append(")")
+                    .append(", weights=[").append(system.calSnapshot.formatWeightsCompact()).append("]\n");
             sb.append("System Flags: powerSave=").append(system.systemPowerSaveMode)
                     .append(", doze=").append(system.deviceIdleMode)
+                    .append(", standbyBucket=").append(formatAppStandbyBucket(system.standbyBucket))
                     .append(", unrestricted=").append(system.ignoringBatteryOptimizations)
                     .append(", thermal=").append(system.thermalStatus)
                     .append(", autoEco=").append(MirrlyPowerPolicy.isAutoEcoActive()).append("\n");

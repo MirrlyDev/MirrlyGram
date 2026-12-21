@@ -74,7 +74,7 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
     @Nullable
     private final Theme.ResourcesProvider sheetResourcesProvider;
 
-    private String detectedSourceLang = "auto";
+    private String detectedSourceLang;
     private String targetLang;
     private int selectedProvider;
     @Nullable
@@ -111,7 +111,11 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
         this.delegate = delegate;
         this.sheetResourcesProvider = resourcesProvider;
         this.selectedProvider = MirrlyConfig.getTranslatorProvider();
-        this.targetLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(dialogId, null);
+        this.detectedSourceLang = MirrlyTranslatorEngine.getEffectiveDefaultSourceLanguage();
+        this.targetLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(
+                dialogId,
+                "auto".equals(detectedSourceLang) ? null : detectedSourceLang
+        );
 
         setApplyTopPadding(false);
         setApplyBottomPadding(false);
@@ -156,14 +160,33 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
         langBar.setBackground(Theme.createRoundRectDrawable(dp(12), getSurfaceCardColor()));
         rootLayout.addView(langBar, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 10));
 
-        sourceLangChipView = new TextView(context);
-        sourceLangChipView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-        sourceLangChipView.setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteGrayText));
-        sourceLangChipView.setSingleLine(true);
-        sourceLangChipView.setEllipsize(TextUtils.TruncateAt.END);
+        sourceLangChipView = createPillTextView(context, false);
         sourceLangChipView.setMaxWidth(dp(145));
-        sourceLangChipView.setText(LocaleController.getString(R.string.MirrlyTranslatorDetecting));
-        langBar.addView(sourceLangChipView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        sourceLangChipView.setText(MirrlyTranslatorEngine.isSourceAutoDetect()
+                ? LocaleController.getString(R.string.MirrlyTranslatorDetecting)
+                : formatLanguageDisplay(detectedSourceLang, true) + " ▾");
+        sourceLangChipView.setOnClickListener(v -> showLanguagePickerSheet(
+                getContext(),
+                sheetResourcesProvider,
+                detectedSourceLang,
+                true,
+                R.string.MirrlyTranslatorLangAuto,
+                newCode -> {
+                    detectedSourceLang = TextUtils.isEmpty(newCode) ? "auto" : newCode;
+                    if ("auto".equals(detectedSourceLang)) {
+                        startDetectAndTranslate();
+                    } else {
+                        updateSourceLangLabel();
+                        String remembered = MirrlyConfig.getChatTranslateToLang(dialogId);
+                        if (TextUtils.isEmpty(remembered)) {
+                            targetLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(dialogId, detectedSourceLang);
+                            updateTargetLangLabel();
+                        }
+                        runTranslation();
+                    }
+                }
+        ));
+        langBar.addView(sourceLangChipView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 30, Gravity.CENTER_VERTICAL));
 
         TextView arrowView = new TextView(context);
         arrowView.setText(LocaleController.isRTL ? "←" : "→");
@@ -394,6 +417,10 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
         return iv;
     }
 
+    private void updateSourceLangLabel() {
+        sourceLangChipView.setText(formatLanguageDisplay(detectedSourceLang, true) + " ▾");
+    }
+
     private void updateTargetLangLabel() {
         String label = formatLanguageDisplay(targetLang, false);
         targetLangChipView.setText(label + " ▾");
@@ -414,13 +441,24 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
     }
 
     private void startDetectAndTranslate() {
+        if (!"auto".equals(detectedSourceLang) && !"und".equals(detectedSourceLang)) {
+            updateSourceLangLabel();
+            String remembered = MirrlyConfig.getChatTranslateToLang(dialogId);
+            if (TextUtils.isEmpty(remembered)) {
+                targetLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(dialogId, detectedSourceLang);
+                updateTargetLangLabel();
+            }
+            runTranslation();
+            return;
+        }
         setTranslatingUi(true, LocaleController.getString(R.string.MirrlyTranslatorStatusWorking));
+        sourceLangChipView.setText(LocaleController.getString(R.string.MirrlyTranslatorDetecting));
         MirrlyTranslatorEngine.detectLanguageAsync(sourceText, lang -> {
             if (isDismissed()) {
                 return;
             }
             detectedSourceLang = TextUtils.isEmpty(lang) ? "auto" : lang;
-            sourceLangChipView.setText(formatLanguageDisplay(detectedSourceLang, true));
+            updateSourceLangLabel();
             String remembered = MirrlyConfig.getChatTranslateToLang(dialogId);
             if (TextUtils.isEmpty(remembered)) {
                 targetLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(dialogId, detectedSourceLang);
@@ -452,7 +490,7 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
                         if (("auto".equals(detectedSourceLang) || "und".equals(detectedSourceLang))
                                 && !TextUtils.isEmpty(result.detectedSourceLanguage)) {
                             detectedSourceLang = result.detectedSourceLanguage;
-                            sourceLangChipView.setText(formatLanguageDisplay(detectedSourceLang, true));
+                            updateSourceLangLabel();
                         }
                         previewEditText.setText(result.translatedText);
                         previewEditText.setSelection(previewEditText.length());
@@ -531,13 +569,40 @@ public class MirrlyTranslateSendSheet extends MirrlyUiKit.FrostedBottomSheet {
                 MirrlyConfig.TRANSLATOR_PROVIDER_AUTO,
                 MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE,
                 MirrlyConfig.TRANSLATOR_PROVIDER_LINGVA,
-                MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY
+                MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY,
+                MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE,
+                MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL,
+                MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX,
+                MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI
         };
         for (int id : ids) {
+            final boolean configured = MirrlyConfig.isTranslatorProviderConfigured(id);
+            String label = MirrlyTranslatorEngine.getProviderDisplayName(id);
+            if (!configured) {
+                final int badgeRes = id == MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE
+                        ? R.string.MirrlyTranslatorNeedsUrl
+                        : R.string.MirrlyTranslatorNeedsKey;
+                label = label + " · " + LocaleController.getString(badgeRes);
+            }
             opts.addChecked(
                     id == currentProvider,
-                    MirrlyTranslatorEngine.getProviderDisplayName(id),
-                    () -> onPicked.run(id)
+                    label,
+                    () -> {
+                        if (!MirrlyConfig.isTranslatorProviderConfigured(id)) {
+                            BulletinFactory factory = container instanceof FrameLayout
+                                    ? BulletinFactory.of((FrameLayout) container, rp)
+                                    : BulletinFactory.global();
+                            factory.createSimpleBulletin(
+                                    R.raw.info,
+                                    LocaleController.formatString(
+                                            R.string.MirrlyTranslatorNeedsSetupToast,
+                                            MirrlyTranslatorEngine.getProviderShortName(id)
+                                    )
+                            ).show();
+                            return;
+                        }
+                        onPicked.run(id);
+                    }
             );
         }
         opts.show();

@@ -18,32 +18,45 @@ import org.telegram.tgnet.TLRPC;
 
 /**
  * Non-exported broadcast receiver for MirrlyGram custom notification shade actions
- * (such as one-tap 1-hour mute per dialog/topic).
+ * (custom-duration mute and ghost local dismiss without marking as read).
  */
 public class MirrlyNotificationActionReceiver extends BroadcastReceiver {
 
     public static final String ACTION_MUTE_1H = "org.telegram.messenger.mirrly.ACTION_NOTIF_MUTE_1H";
+    public static final String ACTION_MUTE_CUSTOM = "org.telegram.messenger.mirrly.ACTION_NOTIF_MUTE_CUSTOM";
+    public static final String ACTION_DISMISS_LOCAL = "org.telegram.messenger.mirrly.ACTION_NOTIF_DISMISS_LOCAL";
 
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) {
             return;
         }
-        if (!ACTION_MUTE_1H.equals(intent.getAction())) {
+        String action = intent.getAction();
+        boolean isMute = ACTION_MUTE_CUSTOM.equals(action) || ACTION_MUTE_1H.equals(action);
+        boolean isDismissLocal = ACTION_DISMISS_LOCAL.equals(action);
+        if (!isMute && !isDismissLocal) {
             return;
         }
         ApplicationLoader.postInitApplication();
-        if (SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false)) {
+        boolean locked = SharedConfig.isWaitingForPasscodeEnter || AndroidUtilities.needShowPasscode(false);
+        if (locked && !MirrlyConfig.isNotifLockscreenSafeActions()) {
             return;
         }
         final int currentAccount = intent.getIntExtra("currentAccount", UserConfig.selectedAccount);
         final long dialogId = intent.getLongExtra("dialog_id", 0L);
         final long topicId = intent.getLongExtra("topic_id", 0L);
+        final int muteMinutes = MirrlyConfig.normalizeNotifMuteMinutes(intent.getIntExtra("mute_minutes", MirrlyConfig.getNotifActionMuteMinutes()));
         if (dialogId == 0L || !UserConfig.isValidAccount(currentAccount)) {
             return;
         }
+
+        if (isDismissLocal) {
+            NotificationsController.getInstance(currentAccount).dismissLocalDialogNotificationOnly(dialogId);
+            return;
+        }
+
         AndroidUtilities.runOnUIThread(() -> {
-            int untilTime = ConnectionsManager.getInstance(currentAccount).getCurrentTime() + 60 * 60;
+            int untilTime = ConnectionsManager.getInstance(currentAccount).getCurrentTime() + muteMinutes * 60;
             String key = NotificationsController.getSharedPrefKey(dialogId, topicId);
             SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
             preferences.edit()

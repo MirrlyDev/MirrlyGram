@@ -187,6 +187,9 @@ public class StoriesController {
     }
 
     public void loadAllStories() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return;
+        }
         if (!firstLoad) {
             loadStories();
             loadStoriesRead();
@@ -285,6 +288,10 @@ public class StoriesController {
     }
 
     public void loadStories() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            firstLoad = false;
+            return;
+        }
         if (firstLoad) {
             loadingFromDatabase = true;
             storiesStorage.getAllStories(allStories -> {
@@ -306,6 +313,9 @@ public class StoriesController {
     }
 
     public void loadHiddenStories() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return;
+        }
         if (hasMoreHidden) {
             loadFromServer(true);
         }

@@ -107,7 +107,7 @@ public final class MessageExport {
             return false;
         }
         TLRPC.Message owner = message.messageOwner;
-        if (owner.noforwards) {
+        if (owner.noforwards && !org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(message.currentAccount)) {
             return false;
         }
         if (owner instanceof TLRPC.TL_messageService) {

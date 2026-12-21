@@ -16,6 +16,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
@@ -39,8 +40,10 @@ import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.glass.GlassTabView;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 import me.vkryl.android.animator.BoolAnimator;
 import me.vkryl.android.animator.FactorAnimator;
@@ -86,6 +89,65 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
     private float lastPillClipLeft, lastPillClipTop, lastPillClipRight, lastPillClipBottom, lastPillClipRadius = -1f;
     private int lastPillBoundsLeft = Integer.MIN_VALUE, lastPillBoundsTop, lastPillBoundsRight, lastPillBoundsBottom, lastPillBoundsAlpha = -1;
     private int lastPillEntriesCount = -1;
+
+    public interface ExternalPluginTabsDelegate {
+        void onExternalViewAdded(@NonNull View child);
+        void onExternalViewRemoved(@NonNull View child);
+        boolean onExternalSetViewVisible(@NonNull View child, boolean visible, boolean animated);
+        void onExternalTabClicked(@NonNull View child);
+    }
+
+    private final Set<View> nativeTabViews = Collections.newSetFromMap(new WeakHashMap<>());
+    @Nullable private ExternalPluginTabsDelegate externalTabDelegate;
+    @Nullable private View pendingExternalTouchTarget;
+    private float pendingExternalDownX;
+    private float pendingExternalDownY;
+
+    public void markNativeTabView(@Nullable View view) {
+        if (view != null) {
+            nativeTabViews.add(view);
+        }
+    }
+
+    public boolean isNativeTabView(@Nullable View view) {
+        return view != null && nativeTabViews.contains(view);
+    }
+
+    public void setExternalPluginTabsDelegate(@Nullable ExternalPluginTabsDelegate delegate) {
+        this.externalTabDelegate = delegate;
+    }
+
+    public void setViewVisibleInternal(View child, boolean visible, boolean animated) {
+        super.setViewVisible(child, visible, animated);
+    }
+
+    @Override
+    public void setViewVisible(View child, boolean visible, boolean animated) {
+        if (externalTabDelegate != null && child != null && !isNativeTabView(child)) {
+            final boolean effectiveVisible = externalTabDelegate.onExternalSetViewVisible(child, visible, animated);
+            super.setViewVisible(child, effectiveVisible, animated);
+            return;
+        }
+        super.setViewVisible(child, visible, animated);
+    }
+
+    @Override
+    public void onViewAdded(View child) {
+        super.onViewAdded(child);
+        if (externalTabDelegate != null && child != null && !isNativeTabView(child)) {
+            externalTabDelegate.onExternalViewAdded(child);
+        }
+    }
+
+    @Override
+    public void onViewRemoved(View child) {
+        super.onViewRemoved(child);
+        tabsWithIgnoreClick.remove(child);
+        customActionTabs.remove(child);
+        if (externalTabDelegate != null && child != null && !isNativeTabView(child)) {
+            externalTabDelegate.onExternalViewRemoved(child);
+        }
+    }
 
     public void setMaxWidth(int maxWidthPx) {
         if (this.maxWidthPx != maxWidthPx) {
@@ -713,6 +775,22 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
         tabsWithIgnoreClick.remove(v);
     }
 
+    private final Set<View> customActionTabs = new HashSet<>();
+    public void setTabCustomAction(View v, boolean customAction) {
+        if (v == null) {
+            return;
+        }
+        if (customAction) {
+            customActionTabs.add(v);
+        } else {
+            customActionTabs.remove(v);
+        }
+    }
+
+    public boolean isCustomActionTab(View v) {
+        return customActionTabs.contains(v);
+    }
+
     private final BoolAnimator animatorIsScaled = new BoolAnimator(0, (a, factor, c, g) -> {
         setScaleX(lerp(1, 1.019f, factor));
         setScaleY(lerp(1, 1.019f, factor));
@@ -723,7 +801,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
         public boolean needClickAt(View view, float x, float y) {
             lastLongSelectedView = null;
             final View found = findChildUnder(MainTabsLayout.this, x, y);
-            return found != null && !tabsWithIgnoreClick.contains(found);
+            return found != null && !tabsWithIgnoreClick.contains(found) && !customActionTabs.contains(found);
         }
 
         @Override
@@ -736,7 +814,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
                 return false;
             }
             final View found = findChildUnder(MainTabsLayout.this, x, y);
-            return found != null && !tabsWithIgnoreClick.contains(found);
+            return found != null && !tabsWithIgnoreClick.contains(found) && !customActionTabs.contains(found);
         }
 
         @Override
@@ -894,8 +972,34 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
                 return false;
             }
         }
+        final int action = ev.getActionMasked();
+        if (externalTabDelegate != null) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                View found = findChildUnder(this, ev.getX(), ev.getY());
+                if (found != null && !isNativeTabView(found)) {
+                    pendingExternalTouchTarget = found;
+                    pendingExternalDownX = ev.getX();
+                    pendingExternalDownY = ev.getY();
+                } else {
+                    pendingExternalTouchTarget = null;
+                }
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                pendingExternalTouchTarget = null;
+            }
+        }
         clickHelper.onTouchEvent(this, ev);
-        return super.dispatchTouchEvent(ev);
+        final boolean handled = super.dispatchTouchEvent(ev);
+        if (action == MotionEvent.ACTION_UP) {
+            final View tappedExternal = pendingExternalTouchTarget;
+            pendingExternalTouchTarget = null;
+            if (tappedExternal != null && externalTabDelegate != null && !isInLongPress) {
+                final float slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (Math.hypot(ev.getX() - pendingExternalDownX, ev.getY() - pendingExternalDownY) <= slop * 1.5f) {
+                    externalTabDelegate.onExternalTabClicked(tappedExternal);
+                }
+            }
+        }
+        return handled;
     }
 
 
@@ -913,7 +1017,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            if (parent instanceof MainTabsLayout && !((MainTabsLayout) parent).isViewVisible(view)) {
+            if (parent instanceof MainTabsLayout && (!((MainTabsLayout) parent).isViewVisible(view) || ((MainTabsLayout) parent).isCustomActionTab(view))) {
                 continue;
             }
 
@@ -948,7 +1052,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            if (parent instanceof MainTabsLayout && !((MainTabsLayout) parent).isViewVisible(view)) {
+            if (parent instanceof MainTabsLayout && (!((MainTabsLayout) parent).isViewVisible(view) || ((MainTabsLayout) parent).isCustomActionTab(view))) {
                 continue;
             }
 
@@ -977,7 +1081,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            if (parent instanceof MainTabsLayout && !((MainTabsLayout) parent).isViewVisible(view)) {
+            if (parent instanceof MainTabsLayout && (!((MainTabsLayout) parent).isViewVisible(view) || ((MainTabsLayout) parent).isCustomActionTab(view))) {
                 continue;
             }
 

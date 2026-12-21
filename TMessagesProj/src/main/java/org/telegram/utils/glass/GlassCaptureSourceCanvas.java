@@ -499,7 +499,7 @@ public class GlassCaptureSourceCanvas {
             final boolean glassChanged = lastGlassGeneration != currentGen;
             if (this.glassDownsample != glassDownsample || glassChanged) {
                 this.glassDownsample = glassDownsample;
-                final float blurScale = Math.max(0.25f, Math.min(1.45f, GlassEngine.getCurrentGlassSettings().blurScale));
+                final float blurScale = Math.max(0.25f, Math.min(2.0f, GlassEngine.getCurrentGlassSettings().blurScale));
                 glassRadius = blurRadiusForDownsample(Math.max(0.5f, dpf2(7) * blurScale), Math.max(1, glassDownsample));
                 if (glassRadius >= 1.0f) {
                     renderNode.setRenderEffect(RenderEffect.createBlurEffect(
@@ -510,7 +510,7 @@ public class GlassCaptureSourceCanvas {
             }
             if (this.frostedGlassDownsample != frostedGlassDownsample || glassChanged) {
                 this.frostedGlassDownsample = frostedGlassDownsample;
-                final float blurScale = Math.max(0.25f, Math.min(1.45f, GlassEngine.getCurrentGlassSettings().blurScale));
+                final float blurScale = Math.max(0.25f, Math.min(2.0f, GlassEngine.getCurrentGlassSettings().blurScale));
                 frostedGlassRadius = blurRadiusForDownsample(
                         Math.max(1.0f, dpf2(36) * blurScale), Math.max(1, frostedGlassDownsample));
                 if (frostedGlassRadius >= 1.0f) {
@@ -782,7 +782,8 @@ public class GlassCaptureSourceCanvas {
 
         final int ds = Math.max(1, downsample);
         float sigma = (0.57735f * radius + 0.5f) / ds;
-        return Math.max(1.0f, (sigma - 0.5f) / 0.57735f);
+        float outRadius = Math.max(1.0f, (sigma - 0.5f) / 0.57735f);
+        return Math.min(64f, outRadius);
     }
 
     private final static class GlassCaptureDebugView extends View {

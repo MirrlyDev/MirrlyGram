@@ -72,6 +72,7 @@ import org.telegram.messenger.Utilities;
 import org.telegram.messenger.VideoEditedInfo;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyDeletedChatsStorage;
+import org.telegram.messenger.mirrly.MirrlyDeletedPolicy;
 import org.telegram.messenger.mirrly.MirrlyDeletedStorage;
 import org.telegram.messenger.mirrly.MirrlyVaultStorage;
 import org.telegram.messenger.utils.ViewOutlineProviderImpl;
@@ -238,9 +239,17 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
     private final AtomicInteger nextSyntheticId = new AtomicInteger(-200000);
     private final AtomicInteger reloadGeneration = new AtomicInteger(0);
     private final Set<String> selectedUids = new LinkedHashSet<>();
+    private static final int PAGE_SIZE = MirrlyDeletedPolicy.DEFAULT_PAGE_SIZE;
     private volatile boolean fragmentDestroyed = false;
     private boolean initialLoadCompleted = false;
     private String appliedSearchQuery = "";
+    private final ArrayList<MirrlyDeletedStorage.DeletedRecord> loadedRecords = new ArrayList<>();
+    private final ConcurrentHashMap<String, MirrlyDeletedStorage.DeletedRecord> knownRecordsByOrigUid = new ConcurrentHashMap<>();
+    private final HashMap<Integer, Integer> activeDayHeaderCounts = new HashMap<>();
+    private final AtomicInteger loadMoreGeneration = new AtomicInteger(0);
+    private volatile boolean hasMorePages = false;
+    private volatile boolean isLoadingMore = false;
+    private int loadedRecordsOffset = 0;
 
     private final long filterDialogId;
     private final boolean isArchivedChatMode;
@@ -259,13 +268,17 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
         final int sendDate;
         final boolean deletedByMe;
         final String localMediaPath;
+        final String mediaKind;
+        final String text;
         final MessageObject messageObject;
 
-        CachedSyntheticMessage(int deletedAt, int sendDate, boolean deletedByMe, String localMediaPath, MessageObject messageObject) {
+        CachedSyntheticMessage(int deletedAt, int sendDate, boolean deletedByMe, String localMediaPath, String mediaKind, String text, MessageObject messageObject) {
             this.deletedAt = deletedAt;
             this.sendDate = sendDate;
             this.deletedByMe = deletedByMe;
             this.localMediaPath = localMediaPath != null ? localMediaPath : "";
+            this.mediaKind = mediaKind != null ? mediaKind : "";
+            this.text = text != null ? text : "";
             this.messageObject = messageObject;
         }
 
@@ -273,7 +286,9 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             return deletedAt == rec.deletedAt
                     && sendDate == rec.sendDate
                     && deletedByMe == rec.deletedByMe
-                    && TextUtils.equals(localMediaPath, rec.localMediaPath);
+                    && TextUtils.equals(localMediaPath, rec.localMediaPath)
+                    && TextUtils.equals(mediaKind, rec.mediaKind)
+                    && TextUtils.equals(text, rec.text);
         }
     }
 
@@ -793,6 +808,12 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
                 }
                 updateMessagesVisiblePart();
                 updateScrollDownButtonVisibility();
+                if (hasMorePages && !isLoadingMore && chatLayoutManager != null && !items.isEmpty()) {
+                    int lastVisible = chatLayoutManager.findLastVisibleItemPosition();
+                    if (lastVisible != RecyclerView.NO_POSITION && lastVisible >= items.size() - 12) {
+                        loadNextPage();
+                    }
+                }
             }
         });
 
@@ -1709,12 +1730,22 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             return;
         }
         reloadGeneration.incrementAndGet();
+        loadMoreGeneration.incrementAndGet();
+        isLoadingMore = false;
         HashSet<String> removeSet = uidsToRemove instanceof HashSet
                 ? (HashSet<String>) uidsToRemove
                 : new HashSet<>(uidsToRemove);
         for (String uid : removeSet) {
             syntheticMessageCache.remove(uid);
         }
+        for (int i = loadedRecords.size() - 1; i >= 0; i--) {
+            MirrlyDeletedStorage.DeletedRecord rec = loadedRecords.get(i);
+            if (rec != null && removeSet.contains(rec.uid)) {
+                loadedRecords.remove(i);
+                knownRecordsByOrigUid.remove(MirrlyDeletedStorage.buildUid(rec.dialogId, rec.msgId));
+            }
+        }
+        loadedRecordsOffset = loadedRecords.size();
         ArrayList<DeletedItem> filtered = new ArrayList<>(items.size());
         HashMap<Long, MessageObject.GroupedMessages> rebuiltGroups = new HashMap<>();
         for (int i = 0, n = items.size(); i < n; i++) {
@@ -1748,115 +1779,399 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             return;
         }
         final int gen = reloadGeneration.incrementAndGet();
+        final int pageGen = loadMoreGeneration.incrementAndGet();
+        isLoadingMore = false;
         final String querySnap = searchQuery != null ? searchQuery : "";
         final int filterSnap = activeFilter;
         final long dialogSnap = filterDialogId;
         final boolean archivedSnap = isArchivedChatMode;
         final long selfId = UserConfig.getInstance(currentAccount).getClientUserId();
+        final boolean keepLoadedDepth = animated && TextUtils.equals(appliedSearchQuery, querySnap) && loadedRecordsOffset > PAGE_SIZE;
+        final int fetchLimit = keepLoadedDepth ? Math.min(600, loadedRecordsOffset) : PAGE_SIZE;
+
+        if (!archivedSnap) {
+            MirrlyDeletedStorage.getInstance(currentAccount).sanitizeLegacyUndownloadedRecordsAsync();
+        }
 
         Utilities.globalQueue.postRunnable(() -> {
             if (fragmentDestroyed || gen != reloadGeneration.get()) {
                 return;
             }
             MirrlyDeletedChatsStorage.DeletedChatSummary fetchedSummary = null;
-            List<MirrlyDeletedStorage.DeletedRecord> raw;
+            MirrlyDeletedStorage.PageResult pageResult;
             if (dialogSnap != 0) {
                 if (archivedSnap) {
                     MirrlyDeletedChatsStorage chatsStorage = MirrlyDeletedChatsStorage.getInstance(currentAccount);
                     fetchedSummary = chatsStorage.getChatSummary(dialogSnap);
-                    raw = chatsStorage.getChatMessagesAsDeletedRecords(dialogSnap, querySnap, filterSnap);
+                    pageResult = chatsStorage.getChatMessagesAsDeletedRecordsPaged(dialogSnap, querySnap, filterSnap, fetchLimit, 0);
                 } else {
-                    raw = MirrlyDeletedStorage.getInstance(currentAccount).getRecordsForDialog(dialogSnap, querySnap, filterSnap);
+                    pageResult = MirrlyDeletedStorage.getInstance(currentAccount).getRecordsForDialogPaged(dialogSnap, querySnap, filterSnap, fetchLimit, 0);
                 }
             } else {
-                raw = MirrlyDeletedStorage.getInstance(currentAccount).searchRecords(querySnap, filterSnap);
+                pageResult = MirrlyDeletedStorage.getInstance(currentAccount).searchRecordsPaged(querySnap, filterSnap, fetchLimit, 0);
             }
 
             if (fragmentDestroyed || gen != reloadGeneration.get()) {
                 return;
             }
 
+            final List<MirrlyDeletedStorage.DeletedRecord> raw = pageResult.records;
             final ArrayList<DeletedItem> nextItems = new ArrayList<>(raw.size() + 8);
             final HashMap<Long, MessageObject.GroupedMessages> nextGroups = new HashMap<>();
             final HashSet<Long> usedStableIds = new HashSet<>(raw.size() * 2 + 8);
             final HashMap<Integer, Integer> seenDayHeaderCounts = new HashMap<>();
-            final Calendar cal = Calendar.getInstance();
 
-            if (dialogSnap != 0) {
-                List<MirrlyDeletedStorage.DeletedRecord> orderedRaw = raw.size() > 1 ? new ArrayList<>(raw) : raw;
-                if (orderedRaw.size() > 1) {
-                    Collections.sort(orderedRaw, (a, b) -> {
-                        int tsA = a.sendDate > 0 ? a.sendDate : a.deletedAt;
-                        int tsB = b.sendDate > 0 ? b.sendDate : b.deletedAt;
-                        if (tsA != tsB) {
-                            return Integer.compare(tsA, tsB);
-                        }
-                        if (a.deletedAt != b.deletedAt) {
-                            return Integer.compare(a.deletedAt, b.deletedAt);
-                        }
-                        return Long.compare(a.msgId, b.msgId);
-                    });
-                }
-                // Single-chat archive comes back chronological (oldest -> newest); reverseLayout puts index 0 at the bottom.
-                for (int i = orderedRaw.size() - 1; i >= 0; i--) {
-                    if (fragmentDestroyed || gen != reloadGeneration.get()) {
-                        return;
-                    }
-                    MirrlyDeletedStorage.DeletedRecord rec = orderedRaw.get(i);
-                    MessageObject msgObj = getOrBuildSyntheticMessageObject(rec, selfId);
-                    if (msgObj.hasValidGroupId()) {
-                        MessageObject.GroupedMessages group = nextGroups.get(msgObj.getGroupId());
-                        if (group == null) {
-                            group = new MessageObject.GroupedMessages();
-                            group.reversed = true;
-                            group.groupId = msgObj.getGroupId();
-                            nextGroups.put(group.groupId, group);
-                        }
-                        group.messages.add(msgObj);
-                    }
-                    long msgRowId = obtainUniqueMessageRowId(rec.uid, usedStableIds);
-                    nextItems.add(new DeletedItem(msgRowId, msgObj, rec));
-
-                    int ts = rec.sendDate > 0 ? rec.sendDate : rec.deletedAt;
-                    int dayKey = getDayKey(cal, ts);
-                    int prevTs = (i - 1 >= 0) ? (orderedRaw.get(i - 1).sendDate > 0 ? orderedRaw.get(i - 1).sendDate : orderedRaw.get(i - 1).deletedAt) : -1;
-                    int prevDayKey = (i - 1 >= 0) ? getDayKey(cal, prevTs) : -1;
-                    if (i == 0 || dayKey != prevDayKey) {
-                        long dateRowId = obtainUniqueDateRowId(dayKey, usedStableIds, seenDayHeaderCounts);
-                        nextItems.add(new DeletedItem(dateRowId, buildDateMessageObject(ts, dayKey), null));
-                    }
-                }
-            } else {
-                for (int i = 0, n = raw.size(); i < n; i++) {
-                    if (fragmentDestroyed || gen != reloadGeneration.get()) {
-                        return;
-                    }
-                    MirrlyDeletedStorage.DeletedRecord rec = raw.get(i);
-                    MessageObject msgObj = getOrBuildSyntheticMessageObject(rec, selfId);
-                    long msgRowId = obtainUniqueMessageRowId(rec.uid, usedStableIds);
-                    nextItems.add(new DeletedItem(msgRowId, msgObj, rec));
-
-                    int dayKey = getDayKey(cal, rec.deletedAt);
-                    int nextDayKey = (i + 1 < n) ? getDayKey(cal, raw.get(i + 1).deletedAt) : -1;
-                    if (i == n - 1 || dayKey != nextDayKey) {
-                        long dateRowId = obtainUniqueDateRowId(dayKey, usedStableIds, seenDayHeaderCounts);
-                        nextItems.add(new DeletedItem(dateRowId, buildDateMessageObject(rec.deletedAt, dayKey), null));
-                    }
+            knownRecordsByOrigUid.clear();
+            for (int i = 0; i < raw.size(); i++) {
+                MirrlyDeletedStorage.DeletedRecord r = raw.get(i);
+                if (r != null) {
+                    knownRecordsByOrigUid.put(MirrlyDeletedStorage.buildUid(r.dialogId, r.msgId), r);
                 }
             }
 
-            final MirrlyDeletedChatsStorage.DeletedChatSummary finalSummary = fetchedSummary;
+            buildItemsFromRecordsPage(
+                    raw,
+                    dialogSnap,
+                    archivedSnap,
+                    selfId,
+                    gen,
+                    nextItems,
+                    nextGroups,
+                    usedStableIds,
+                    seenDayHeaderCounts
+            );
 
+            if (fragmentDestroyed || gen != reloadGeneration.get()) {
+                return;
+            }
+
+            final MirrlyDeletedChatsStorage.DeletedChatSummary finalSummary = fetchedSummary;
             AndroidUtilities.runOnUIThread(() -> {
-                if (fragmentDestroyed || gen != reloadGeneration.get()) {
+                if (fragmentDestroyed || gen != reloadGeneration.get() || pageGen != loadMoreGeneration.get()) {
                     return;
                 }
                 if (finalSummary != null) {
                     chatSummary = finalSummary;
                 }
+                loadedRecords.clear();
+                loadedRecords.addAll(raw);
+                loadedRecordsOffset = pageResult.nextOffset;
+                hasMorePages = pageResult.hasMore;
+                isLoadingMore = false;
+                activeDayHeaderCounts.clear();
+                activeDayHeaderCounts.putAll(seenDayHeaderCounts);
                 applyPreparedSnapshotOnUi(nextItems, nextGroups, querySnap, animated);
             });
         });
+    }
+
+    private void loadNextPage() {
+        if (fragmentDestroyed || !hasMorePages || isLoadingMore) {
+            return;
+        }
+        isLoadingMore = true;
+        final int gen = reloadGeneration.get();
+        final int pageGen = loadMoreGeneration.incrementAndGet();
+        final int offsetSnap = loadedRecordsOffset;
+        final String querySnap = appliedSearchQuery != null ? appliedSearchQuery : "";
+        final int filterSnap = activeFilter;
+        final long dialogSnap = filterDialogId;
+        final boolean archivedSnap = isArchivedChatMode;
+        final long selfId = UserConfig.getInstance(currentAccount).getClientUserId();
+
+        final HashSet<Long> usedStableIds = new HashSet<>(items.size() + PAGE_SIZE * 2 + 8);
+        for (int i = 0; i < items.size(); i++) {
+            usedStableIds.add(items.get(i).stableRowId);
+        }
+        final HashMap<Integer, Integer> seenDayHeaderCounts = new HashMap<>(activeDayHeaderCounts);
+        final int lastLoadedTs;
+        if (!loadedRecords.isEmpty()) {
+            MirrlyDeletedStorage.DeletedRecord tail = loadedRecords.get(loadedRecords.size() - 1);
+            lastLoadedTs = dialogSnap != 0 ? (tail.sendDate > 0 ? tail.sendDate : tail.deletedAt) : tail.deletedAt;
+        } else {
+            lastLoadedTs = -1;
+        }
+
+        Utilities.globalQueue.postRunnable(() -> {
+            if (fragmentDestroyed || gen != reloadGeneration.get() || pageGen != loadMoreGeneration.get()) {
+                return;
+            }
+            MirrlyDeletedStorage.PageResult pageResult;
+            if (dialogSnap != 0) {
+                if (archivedSnap) {
+                    pageResult = MirrlyDeletedChatsStorage.getInstance(currentAccount)
+                            .getChatMessagesAsDeletedRecordsPaged(dialogSnap, querySnap, filterSnap, PAGE_SIZE, offsetSnap);
+                } else {
+                    pageResult = MirrlyDeletedStorage.getInstance(currentAccount)
+                            .getRecordsForDialogPaged(dialogSnap, querySnap, filterSnap, PAGE_SIZE, offsetSnap);
+                }
+            } else {
+                pageResult = MirrlyDeletedStorage.getInstance(currentAccount)
+                        .searchRecordsPaged(querySnap, filterSnap, PAGE_SIZE, offsetSnap);
+            }
+
+            if (fragmentDestroyed || gen != reloadGeneration.get() || pageGen != loadMoreGeneration.get()) {
+                return;
+            }
+
+            final List<MirrlyDeletedStorage.DeletedRecord> raw = pageResult.records;
+            for (int i = 0; i < raw.size(); i++) {
+                MirrlyDeletedStorage.DeletedRecord r = raw.get(i);
+                if (r != null) {
+                    knownRecordsByOrigUid.put(MirrlyDeletedStorage.buildUid(r.dialogId, r.msgId), r);
+                }
+            }
+
+            final ArrayList<DeletedItem> pageItems = new ArrayList<>(raw.size() + 8);
+            final HashMap<Long, MessageObject.GroupedMessages> pageGroups = new HashMap<>();
+            buildItemsFromRecordsPage(
+                    raw,
+                    dialogSnap,
+                    archivedSnap,
+                    selfId,
+                    gen,
+                    pageItems,
+                    pageGroups,
+                    usedStableIds,
+                    seenDayHeaderCounts
+            );
+
+            if (fragmentDestroyed || gen != reloadGeneration.get() || pageGen != loadMoreGeneration.get()) {
+                return;
+            }
+
+            AndroidUtilities.runOnUIThread(() -> {
+                if (fragmentDestroyed || gen != reloadGeneration.get() || pageGen != loadMoreGeneration.get()) {
+                    return;
+                }
+                isLoadingMore = false;
+                hasMorePages = pageResult.hasMore;
+                if (raw.isEmpty() || pageItems.isEmpty()) {
+                    return;
+                }
+                loadedRecords.addAll(raw);
+                loadedRecordsOffset = pageResult.nextOffset;
+                activeDayHeaderCounts.clear();
+                activeDayHeaderCounts.putAll(seenDayHeaderCounts);
+
+                Calendar uiCal = Calendar.getInstance();
+                MirrlyDeletedStorage.DeletedRecord firstNew = raw.get(0);
+                int firstNewTs = dialogSnap != 0 ? (firstNew.sendDate > 0 ? firstNew.sendDate : firstNew.deletedAt) : firstNew.deletedAt;
+                if (lastLoadedTs >= 0 && !items.isEmpty() && items.get(items.size() - 1).isDate()) {
+                    if (getDayKey(uiCal, lastLoadedTs) == getDayKey(uiCal, firstNewTs)) {
+                        int removedPos = items.size() - 1;
+                        items.remove(removedPos);
+                        if (deletedAdapter != null) {
+                            deletedAdapter.notifyItemRemoved(removedPos);
+                        }
+                    }
+                }
+
+                int boundaryMsgPos = -1;
+                for (int i = items.size() - 1; i >= 0; i--) {
+                    if (!items.get(i).isDate()) {
+                        boundaryMsgPos = i;
+                        break;
+                    }
+                }
+
+                for (Map.Entry<Long, MessageObject.GroupedMessages> entry : pageGroups.entrySet()) {
+                    MessageObject.GroupedMessages existingGroup = groupedMessagesMap.get(entry.getKey());
+                    if (existingGroup == null) {
+                        entry.getValue().calculate();
+                        groupedMessagesMap.put(entry.getKey(), entry.getValue());
+                    } else {
+                        existingGroup.messages.addAll(entry.getValue().messages);
+                        existingGroup.calculate();
+                    }
+                }
+
+                int insertStart = items.size();
+                items.addAll(pageItems);
+                computePinnedAndHashes(items, groupedMessagesMap, querySnap);
+                if (deletedAdapter != null) {
+                    if (boundaryMsgPos >= 0) {
+                        deletedAdapter.notifyItemChanged(boundaryMsgPos);
+                    }
+                    deletedAdapter.notifyItemRangeInserted(insertStart, pageItems.size());
+                }
+                updateMessagesVisiblePart();
+                updateScrollDownButtonVisibility();
+            });
+        });
+    }
+
+    private void buildItemsFromRecordsPage(
+            @NonNull List<MirrlyDeletedStorage.DeletedRecord> raw,
+            long dialogSnap,
+            boolean archivedSnap,
+            long selfId,
+            int gen,
+            @NonNull ArrayList<DeletedItem> outItems,
+            @NonNull HashMap<Long, MessageObject.GroupedMessages> outGroups,
+            @NonNull HashSet<Long> usedStableIds,
+            @NonNull HashMap<Integer, Integer> seenDayHeaderCounts
+    ) {
+        if (raw.isEmpty()) {
+            return;
+        }
+        final HashMap<String, TLRPC.Message> decodedByUid = new HashMap<>(raw.size());
+        final ArrayList<String> neededDeletedUids = new ArrayList<>();
+        final ArrayList<Integer> neededArchivedMids = new ArrayList<>();
+        final HashSet<String> seenLookupUids = new HashSet<>();
+
+        for (int i = 0, n = raw.size(); i < n; i++) {
+            if (fragmentDestroyed || gen != reloadGeneration.get()) {
+                return;
+            }
+            MirrlyDeletedStorage.DeletedRecord rec = raw.get(i);
+            TLRPC.Message msg = rec.decodeMessage(currentAccount);
+            if (msg != null) {
+                decodedByUid.put(rec.uid, msg);
+                if (msg.reply_to != null && msg.reply_to.reply_to_msg_id != 0) {
+                    long replyDid = (msg.reply_to.reply_to_peer_id != null && DialogObject.getPeerDialogId(msg.reply_to.reply_to_peer_id) != 0)
+                            ? DialogObject.getPeerDialogId(msg.reply_to.reply_to_peer_id)
+                            : rec.dialogId;
+                    String replyOrigUid = MirrlyDeletedStorage.buildUid(replyDid, msg.reply_to.reply_to_msg_id);
+                    if (!knownRecordsByOrigUid.containsKey(replyOrigUid) && seenLookupUids.add(replyOrigUid)) {
+                        if (archivedSnap && replyDid == dialogSnap) {
+                            neededArchivedMids.add(msg.reply_to.reply_to_msg_id);
+                        } else {
+                            neededDeletedUids.add(replyOrigUid);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!neededDeletedUids.isEmpty()) {
+            Map<String, MirrlyDeletedStorage.DeletedRecord> fetchedReplies = MirrlyDeletedStorage.getInstance(currentAccount).getRecordsByUids(neededDeletedUids);
+            knownRecordsByOrigUid.putAll(fetchedReplies);
+        }
+        if (!neededArchivedMids.isEmpty() && dialogSnap != 0) {
+            Map<Integer, MirrlyDeletedStorage.DeletedRecord> fetchedArchivedReplies = MirrlyDeletedChatsStorage.getInstance(currentAccount).getChatMessagesByDialogAndMsgIds(dialogSnap, neededArchivedMids);
+            for (MirrlyDeletedStorage.DeletedRecord ar : fetchedArchivedReplies.values()) {
+                if (ar != null) {
+                    knownRecordsByOrigUid.put(MirrlyDeletedStorage.buildUid(ar.dialogId, ar.msgId), ar);
+                }
+            }
+        }
+
+        final HashMap<String, MessageObject> builtReplyObjs = new HashMap<>();
+        final Calendar cal = Calendar.getInstance();
+
+        for (int i = 0, n = raw.size(); i < n; i++) {
+            if (fragmentDestroyed || gen != reloadGeneration.get()) {
+                return;
+            }
+            MirrlyDeletedStorage.DeletedRecord rec = raw.get(i);
+            TLRPC.Message msg = decodedByUid.get(rec.uid);
+            MessageObject resolvedReplyObj = null;
+            String replyFallbackName = null;
+
+            if (msg != null && msg.reply_to != null) {
+                boolean hasStoryReply = msg.reply_to.story_id != 0;
+                boolean hasStoryObj = msg.replyStory != null;
+                boolean hasReplyMsgId = msg.reply_to.reply_to_msg_id != 0;
+                boolean hasQuote = (msg.reply_to.flags & 64) != 0 && !TextUtils.isEmpty(msg.reply_to.quote_text);
+                boolean hasReplyFrom = msg.reply_to.reply_from != null;
+
+                MirrlyDeletedStorage.DeletedRecord replyRec = null;
+                if (hasReplyMsgId) {
+                    long replyDid = (msg.reply_to.reply_to_peer_id != null && DialogObject.getPeerDialogId(msg.reply_to.reply_to_peer_id) != 0)
+                            ? DialogObject.getPeerDialogId(msg.reply_to.reply_to_peer_id)
+                            : rec.dialogId;
+                    String replyOrigUid = MirrlyDeletedStorage.buildUid(replyDid, msg.reply_to.reply_to_msg_id);
+                    replyRec = knownRecordsByOrigUid.get(replyOrigUid);
+                    if (replyRec != null) {
+                        resolvedReplyObj = builtReplyObjs.get(replyOrigUid);
+                        if (resolvedReplyObj == null) {
+                            TLRPC.Message replyDecoded = replyRec.decodeMessage(currentAccount);
+                            if (replyDecoded != null) {
+                                replyDecoded.reply_to = null;
+                                replyDecoded.flags &= ~8;
+                                resolvedReplyObj = buildSyntheticMessageObjectInternal(replyRec, selfId, replyDecoded, null, null);
+                                builtReplyObjs.put(replyOrigUid, resolvedReplyObj);
+                            } else {
+                                replyRec = null;
+                            }
+                        }
+                        if (replyRec != null && resolvedReplyObj != null) {
+                            replyFallbackName = resolveReplyFallbackName(replyRec, resolvedReplyObj);
+                        }
+                    }
+                }
+                if ((hasStoryReply && !hasStoryObj)
+                        || (hasReplyMsgId && MirrlyDeletedPolicy.shouldStripUnresolvedReply(resolvedReplyObj != null, hasQuote, hasReplyFrom))) {
+                    msg.reply_to = null;
+                    msg.flags &= ~8;
+                    resolvedReplyObj = null;
+                    replyFallbackName = null;
+                }
+            }
+
+            MessageObject msgObj = getOrBuildSyntheticMessageObject(rec, selfId, msg, resolvedReplyObj, replyFallbackName);
+            if (dialogSnap != 0 && msgObj.hasValidGroupId()) {
+                MessageObject.GroupedMessages group = outGroups.get(msgObj.getGroupId());
+                if (group == null) {
+                    group = new MessageObject.GroupedMessages();
+                    group.reversed = true;
+                    group.groupId = msgObj.getGroupId();
+                    outGroups.put(group.groupId, group);
+                }
+                group.messages.add(msgObj);
+            }
+            long msgRowId = obtainUniqueMessageRowId(rec.uid, usedStableIds);
+            outItems.add(new DeletedItem(msgRowId, msgObj, rec));
+
+            int ts = dialogSnap != 0 ? (rec.sendDate > 0 ? rec.sendDate : rec.deletedAt) : rec.deletedAt;
+            int nextTs = (i + 1 < n)
+                    ? (dialogSnap != 0
+                    ? (raw.get(i + 1).sendDate > 0 ? raw.get(i + 1).sendDate : raw.get(i + 1).deletedAt)
+                    : raw.get(i + 1).deletedAt)
+                    : -1;
+            int dayKey = getDayKey(cal, ts);
+            int nextDayKey = (i + 1 < n) ? getDayKey(cal, nextTs) : -1;
+            if (i == n - 1 || dayKey != nextDayKey) {
+                long dateRowId = obtainUniqueDateRowId(dayKey, usedStableIds, seenDayHeaderCounts);
+                outItems.add(new DeletedItem(dateRowId, buildDateMessageObject(ts, dayKey), null));
+            }
+        }
+    }
+
+    @NonNull
+    private String resolveReplyFallbackName(@NonNull MirrlyDeletedStorage.DeletedRecord replyRec, @NonNull MessageObject replyObj) {
+        if (!TextUtils.isEmpty(replyRec.senderName)) {
+            return replyRec.senderName;
+        }
+        if (replyObj.isOutOwner()) {
+            TLRPC.User me = UserConfig.getInstance(currentAccount).getCurrentUser();
+            if (me != null) {
+                String myName = UserObject.getUserName(me);
+                if (!TextUtils.isEmpty(myName)) {
+                    return myName;
+                }
+            }
+        }
+        long fromChatId = replyObj.getFromChatId();
+        if (fromChatId > 0) {
+            TLRPC.User u = MessagesController.getInstance(currentAccount).getUser(fromChatId);
+            if (u != null) {
+                String un = UserObject.getUserName(u);
+                if (!TextUtils.isEmpty(un)) {
+                    return un;
+                }
+            }
+        } else if (fromChatId < 0) {
+            TLRPC.Chat c = MessagesController.getInstance(currentAccount).getChat(-fromChatId);
+            if (c != null && !TextUtils.isEmpty(c.title)) {
+                return c.title;
+            }
+        }
+        if (!TextUtils.isEmpty(replyRec.peerTitle)) {
+            return replyRec.peerTitle;
+        }
+        return getString(R.string.MirrlyDeletedTitle);
     }
 
     private int getDayKey(Calendar cal, int timestampSec) {
@@ -1878,20 +2193,33 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
         return dateObj;
     }
 
-    private MessageObject getOrBuildSyntheticMessageObject(MirrlyDeletedStorage.DeletedRecord rec, long selfId) {
+    private MessageObject getOrBuildSyntheticMessageObject(
+            MirrlyDeletedStorage.DeletedRecord rec,
+            long selfId,
+            @Nullable TLRPC.Message preDecoded,
+            @Nullable MessageObject resolvedReplyObj,
+            @Nullable String replyFallbackName
+    ) {
         CachedSyntheticMessage cached = syntheticMessageCache.get(rec.uid);
-        if (cached != null && cached.matches(rec)) {
+        boolean wantResolvedReply = resolvedReplyObj != null;
+        if (cached != null && cached.matches(rec) && (!wantResolvedReply || cached.messageObject.replyMessageObject != null)) {
             return cached.messageObject;
         }
-        MessageObject built = buildSyntheticMessageObject(rec, selfId);
+        MessageObject built = buildSyntheticMessageObjectInternal(rec, selfId, preDecoded, resolvedReplyObj, replyFallbackName);
         if (syntheticMessageCache.size() > 4000) {
             syntheticMessageCache.clear();
         }
-        syntheticMessageCache.put(rec.uid, new CachedSyntheticMessage(rec.deletedAt, rec.sendDate, rec.deletedByMe, rec.localMediaPath, built));
+        syntheticMessageCache.put(rec.uid, new CachedSyntheticMessage(rec.deletedAt, rec.sendDate, rec.deletedByMe, rec.localMediaPath, rec.mediaKind, rec.text, built));
         return built;
     }
 
-    private MessageObject buildSyntheticMessageObject(MirrlyDeletedStorage.DeletedRecord rec, long selfId) {
+    private MessageObject buildSyntheticMessageObjectInternal(
+            MirrlyDeletedStorage.DeletedRecord rec,
+            long selfId,
+            @Nullable TLRPC.Message preDecoded,
+            @Nullable MessageObject resolvedReplyObj,
+            @Nullable String replyFallbackName
+    ) {
         Integer stableId = stableMessageIdMap.get(rec.uid);
         if (stableId == null) {
             int candidate = nextSyntheticId.getAndDecrement();
@@ -1899,7 +2227,7 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             stableId = raced != null ? raced : candidate;
         }
 
-        TLRPC.Message msg = rec.decodeMessage(currentAccount);
+        TLRPC.Message msg = preDecoded != null ? preDecoded : rec.decodeMessage(currentAccount);
         if (msg == null) {
             TLRPC.TL_message fallback = new TLRPC.TL_message();
             fallback.date = rec.deletedAt > 0 ? rec.deletedAt : (int) (System.currentTimeMillis() / 1000L);
@@ -1948,7 +2276,18 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
         MessageObject obj = new MessageObject(currentAccount, msg, true, false);
         obj.suppressMirrlyNoteBadge = true;
         obj.suppressMirrlyDeletedVisuals = filterDialogId == 0 || !isArchivedChatMode || !rec.deletedByMe;
-        obj.checkMediaExistance();
+        if (resolvedReplyObj != null) {
+            obj.replyMessageObject = resolvedReplyObj;
+            if (!TextUtils.isEmpty(replyFallbackName) && TextUtils.isEmpty(obj.customReplyName)) {
+                long fromId = resolvedReplyObj.getFromChatId();
+                boolean hasPeerInMemory = (fromId > 0 && MessagesController.getInstance(currentAccount).getUser(fromId) != null)
+                        || (fromId < 0 && MessagesController.getInstance(currentAccount).getChat(-fromId) != null);
+                if (!hasPeerInMemory) {
+                    obj.customReplyName = replyFallbackName;
+                }
+            }
+        }
+        obj.checkMediaExistance(false);
         obj.generateThumbs(false);
         return obj;
     }
@@ -3227,7 +3566,7 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
 
                     @Override
                     public boolean doNotShowLoadingReply(MessageObject messageObject) {
-                        return true;
+                        return false;
                     }
 
                     @Override

@@ -7087,7 +7087,7 @@ public class AndroidUtilities {
 
     public static void vibrateCursor(View view) {
         try {
-            if (MirrlyHaptics.isDisabled()) return;
+            if (MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI)) return;
             if (view == null || view.getContext() == null) return;
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
             if (!((Vibrator) view.getContext().getSystemService(Context.VIBRATOR_SERVICE)).hasAmplitudeControl()) return;
@@ -7097,7 +7097,7 @@ public class AndroidUtilities {
 
     public static void vibrate(View view) {
         try {
-            if (MirrlyHaptics.isDisabled()) return;
+            if (MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI)) return;
             if (view == null || view.getContext() == null) return;
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
             if (!((Vibrator) view.getContext().getSystemService(Context.VIBRATOR_SERVICE)).hasAmplitudeControl()) return;

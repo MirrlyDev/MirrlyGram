@@ -557,6 +557,8 @@ public class AlertsCreator {
 
                 }
                 NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, errorText);
+            } else if (error.text != null && (error.text.startsWith("FLOOD_WAIT_") || error.text.startsWith("FLOOD_PREMIUM_WAIT_"))) {
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getFloodWaitString(error.text));
             } else {
                 switch (error.text) {
                     case "PEER_FLOOD":

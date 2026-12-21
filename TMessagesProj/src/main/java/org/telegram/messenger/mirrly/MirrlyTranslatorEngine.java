@@ -68,13 +68,46 @@ public final class MirrlyTranslatorEngine {
 
     public static final class CancelToken {
         private volatile boolean cancelled;
+        private volatile HttpURLConnection activeConnection;
 
         public void cancel() {
             cancelled = true;
+            final HttpURLConnection conn = activeConnection;
+            activeConnection = null;
+            if (conn != null) {
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    EXECUTOR.execute(() -> disconnectQuietly(conn));
+                } else {
+                    disconnectQuietly(conn);
+                }
+            }
         }
 
         public boolean isCancelled() {
             return cancelled;
+        }
+
+        void attachConnection(@Nullable HttpURLConnection conn) {
+            activeConnection = conn;
+            if (cancelled && conn != null) {
+                activeConnection = null;
+                disconnectQuietly(conn);
+            }
+        }
+
+        void detachConnection(@Nullable HttpURLConnection conn) {
+            if (activeConnection == conn) {
+                activeConnection = null;
+            }
+        }
+
+        private static void disconnectQuietly(@Nullable HttpURLConnection conn) {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignore) {
+                }
+            }
         }
     }
 
@@ -124,6 +157,12 @@ public final class MirrlyTranslatorEngine {
     public static void clearCache() {
         synchronized (MEMORY_CACHE) {
             MEMORY_CACHE.evictAll();
+        }
+    }
+
+    public static int getCacheSize() {
+        synchronized (MEMORY_CACHE) {
+            return MEMORY_CACHE.size();
         }
     }
 
@@ -190,17 +229,57 @@ public final class MirrlyTranslatorEngine {
     }
 
     @NonNull
+    public static String getEffectiveDefaultSourceLanguage() {
+        String configured = MirrlyConfig.getTranslatorSourceLang();
+        if (TextUtils.isEmpty(configured) || "auto".equalsIgnoreCase(configured) || "und".equalsIgnoreCase(configured)) {
+            return "auto";
+        }
+        String norm = normalizeLangCode(configured);
+        return TextUtils.isEmpty(norm) || "und".equals(norm) ? "auto" : norm;
+    }
+
+    public static boolean isSourceAutoDetect() {
+        return "auto".equals(getEffectiveDefaultSourceLanguage());
+    }
+
+    @NonNull
+    public static String getSystemTargetLanguageCode() {
+        String sysLang = LocaleController.getSystemLocaleStringIso639();
+        String normSys = TextUtils.isEmpty(sysLang) ? "" : normalizeLangCode(sysLang);
+        if (!TextUtils.isEmpty(normSys) && !"und".equals(normSys)) {
+            return normSys;
+        }
+        return getAppTargetLanguageCode();
+    }
+
+    @NonNull
+    public static String getAppTargetLanguageCode() {
+        Locale currentLocale = LocaleController.getInstance().getCurrentLocale();
+        String appLang = currentLocale != null ? currentLocale.getLanguage() : LocaleController.getLocaleStringIso639();
+        String normApp = TextUtils.isEmpty(appLang) ? "" : normalizeLangCode(appLang);
+        return TextUtils.isEmpty(normApp) || "und".equals(normApp) ? "en" : normApp;
+    }
+
+    @NonNull
     public static String getEffectiveDefaultTargetLanguage() {
-        String configured = MirrlyConfig.getTranslatorTargetLang();
-        if (!TextUtils.isEmpty(configured)) {
-            return normalizeLangCode(configured);
+        int mode = MirrlyConfig.getTranslatorTargetMode();
+        if (mode == MirrlyConfig.TRANSLATOR_TARGET_MODE_CUSTOM) {
+            String configured = MirrlyConfig.getTranslatorTargetLang();
+            if (!TextUtils.isEmpty(configured)) {
+                return normalizeLangCode(configured);
+            }
+        }
+        if (mode == MirrlyConfig.TRANSLATOR_TARGET_MODE_SYSTEM) {
+            return getSystemTargetLanguageCode();
+        }
+        if (mode == MirrlyConfig.TRANSLATOR_TARGET_MODE_APP) {
+            return getAppTargetLanguageCode();
         }
         String globalTo = TranslateAlert2.getToLanguage();
         if (!TextUtils.isEmpty(globalTo)) {
             return normalizeLangCode(globalTo);
         }
-        String appLang = LocaleController.getInstance().getCurrentLocale().getLanguage();
-        return TextUtils.isEmpty(appLang) ? "en" : normalizeLangCode(appLang);
+        return getAppTargetLanguageCode();
     }
 
     @NonNull
@@ -329,6 +408,18 @@ public final class MirrlyTranslatorEngine {
             @Nullable CancelToken cancelToken,
             @NonNull Utilities.Callback<TranslationResult> callback
     ) {
+        translateAsync(text, sourceLang, targetLang, providerOverride, cancelToken, false, callback);
+    }
+
+    public static void translateAsync(
+            @Nullable String text,
+            @Nullable String sourceLang,
+            @NonNull String targetLang,
+            int providerOverride,
+            @Nullable CancelToken cancelToken,
+            boolean bypassCache,
+            @NonNull Utilities.Callback<TranslationResult> callback
+    ) {
         if (TextUtils.isEmpty(text)) {
             AndroidUtilities.runOnUIThread(() -> callback.run(
                     TranslationResult.fail(providerOverride, getProviderShortName(providerOverride), 0L, false, "Empty text")
@@ -339,7 +430,7 @@ public final class MirrlyTranslatorEngine {
             if (cancelToken != null && cancelToken.isCancelled()) {
                 return;
             }
-            TranslationResult res = translateSync(text, sourceLang, targetLang, providerOverride, cancelToken);
+            TranslationResult res = translateSync(text, sourceLang, targetLang, providerOverride, cancelToken, bypassCache);
             if (cancelToken != null && cancelToken.isCancelled()) {
                 return;
             }
@@ -355,23 +446,38 @@ public final class MirrlyTranslatorEngine {
             int providerOverride,
             @Nullable CancelToken cancelToken
     ) {
+        return translateSync(rawText, sourceLang, targetLang, providerOverride, cancelToken, false);
+    }
+
+    @NonNull
+    public static TranslationResult translateSync(
+            @Nullable String rawText,
+            @Nullable String sourceLang,
+            @NonNull String targetLang,
+            int providerOverride,
+            @Nullable CancelToken cancelToken,
+            boolean bypassCache
+    ) {
         final long startMs = System.currentTimeMillis();
         if (TextUtils.isEmpty(rawText)) {
             return TranslationResult.fail(providerOverride, getProviderShortName(providerOverride), 0L, false, "Empty text");
         }
-        final int effectiveProvider = providerOverride < 0 ? MirrlyConfig.getTranslatorProvider() : providerOverride;
+        final boolean explicitSelection = providerOverride >= 0;
+        final int effectiveProvider = explicitSelection ? providerOverride : MirrlyConfig.getTranslatorProvider();
         final String normTarget = TextUtils.isEmpty(targetLang) ? getEffectiveDefaultTargetLanguage() : normalizeLangCode(targetLang);
         final String normSource = TextUtils.isEmpty(sourceLang) || "und".equalsIgnoreCase(sourceLang) ? "auto" : normalizeLangCode(sourceLang);
 
-        final String cacheKey = effectiveProvider + "|" + normSource + "|" + normTarget + "|" + rawText.hashCode() + "|" + rawText.length();
-        synchronized (MEMORY_CACHE) {
-            TranslationResult cached = MEMORY_CACHE.get(cacheKey);
-            if (cached != null && cached.success) {
-                return cached;
+        final String cacheKey = effectiveProvider + "|" + normSource + "|" + normTarget + "|" + computeTextCacheDigest(rawText);
+        if (!bypassCache) {
+            synchronized (MEMORY_CACHE) {
+                TranslationResult cached = MEMORY_CACHE.get(cacheKey);
+                if (cached != null && cached.success) {
+                    return cached;
+                }
             }
         }
 
-        List<Integer> cascade = buildProviderPlan(effectiveProvider);
+        List<Integer> cascade = buildProviderPlan(effectiveProvider, explicitSelection);
         boolean anyRateLimit = false;
         String lastError = null;
         for (int p : cascade) {
@@ -403,11 +509,30 @@ public final class MirrlyTranslatorEngine {
     }
 
     @NonNull
-    private static List<Integer> buildProviderPlan(int requestedProvider) {
-        if ((requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE && TextUtils.isEmpty(MirrlyConfig.getTranslatorCustomUrl()))
+    private static String computeTextCacheDigest(@NonNull String rawText) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(rawText.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                int v = b & 0xFF;
+                if (v < 0x10) {
+                    hex.append('0');
+                }
+                hex.append(Integer.toHexString(v));
+            }
+            return hex.toString();
+        } catch (Throwable ignore) {
+            return rawText.length() + ":" + rawText.hashCode();
+        }
+    }
+
+    @NonNull
+    private static List<Integer> buildProviderPlan(int requestedProvider, boolean strictExplicit) {
+        if (!strictExplicit && ((requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE && TextUtils.isEmpty(MirrlyConfig.getTranslatorCustomUrl()))
                 || (requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL && TextUtils.isEmpty(MirrlyConfig.getTranslatorDeepLApiKey()))
                 || (requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX && TextUtils.isEmpty(MirrlyConfig.getTranslatorYandexApiKey()))
-                || (requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI && TextUtils.isEmpty(MirrlyConfig.getGeminiApiKey()))) {
+                || (requestedProvider == MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI && TextUtils.isEmpty(MirrlyConfig.getGeminiApiKey())))) {
             requestedProvider = MirrlyConfig.TRANSLATOR_PROVIDER_AUTO;
         }
         List<Integer> plan = new ArrayList<>();
@@ -420,8 +545,11 @@ public final class MirrlyTranslatorEngine {
         plan.add(MirrlyConfig.TRANSLATOR_PROVIDER_LINGVA);
         plan.add(MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY);
         String customUrl = MirrlyConfig.getTranslatorCustomUrl();
-        if (!TextUtils.isEmpty(customUrl) && customUrl.toLowerCase(Locale.ROOT).contains("translate")) {
-            plan.add(MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE);
+        if (!TextUtils.isEmpty(customUrl)) {
+            String lower = customUrl.toLowerCase(Locale.ROOT);
+            if (lower.contains("translate") || lower.contains("libre")) {
+                plan.add(MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE);
+            }
         }
         if (!TextUtils.isEmpty(MirrlyConfig.getTranslatorDeepLApiKey())) {
             plan.add(MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL);
@@ -493,12 +621,12 @@ public final class MirrlyTranslatorEngine {
                         + URLEncoder.encode(sl, "UTF-8")
                         + "&tl=" + URLEncoder.encode(tl, "UTF-8")
                         + "&dt=t";
-                HttpResult http = executePostForm(uri, "q=" + q, null);
+                HttpResult http = executePostForm(uri, "q=" + q, null, cancelToken);
                 if (http.code == 429) {
                     return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google", elapsed(start), true, "HTTP 429");
                 }
                 if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google", elapsed(start), http.code == 403, "HTTP " + http.code);
+                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google", elapsed(start), http.code == 403, extractApiErrorMessage(http.code, http.body));
                 }
                 JSONArray array = new JSONArray(new JSONTokener(http.body));
                 JSONArray lines = array.optJSONArray(0);
@@ -543,12 +671,12 @@ public final class MirrlyTranslatorEngine {
                 String uri = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl="
                         + URLEncoder.encode(sl, "UTF-8")
                         + "&tl=" + URLEncoder.encode(tl, "UTF-8");
-                HttpResult http = executePostForm(uri, "q=" + q, null);
+                HttpResult http = executePostForm(uri, "q=" + q, null, cancelToken);
                 if (http.code == 429) {
                     return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google Mirror", elapsed(start), true, "HTTP 429");
                 }
                 if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google Mirror", elapsed(start), http.code == 403, "HTTP " + http.code);
+                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GOOGLE, "Google Mirror", elapsed(start), http.code == 403, extractApiErrorMessage(http.code, http.body));
                 }
                 Object parsed = new JSONTokener(http.body).nextValue();
                 if (parsed instanceof JSONArray) {
@@ -598,10 +726,13 @@ public final class MirrlyTranslatorEngine {
     ) {
         List<String> hosts = new ArrayList<>();
         String custom = MirrlyConfig.getTranslatorCustomUrl();
-        if (!TextUtils.isEmpty(custom) && !custom.toLowerCase(Locale.ROOT).contains("/translate")) {
-            String normalized = normalizeBaseUrl(custom);
-            if (isSafeEndpointUrl(normalized)) {
-                hosts.add(normalized);
+        if (!TextUtils.isEmpty(custom)) {
+            String lowerCustom = custom.toLowerCase(Locale.ROOT);
+            if (!lowerCustom.contains("/translate") && !lowerCustom.contains("libre")) {
+                String normalized = normalizeBaseUrl(custom);
+                if (isSafeEndpointUrl(normalized)) {
+                    hosts.add(normalized);
+                }
             }
         }
         for (String mirror : LINGVA_MIRRORS) {
@@ -627,12 +758,12 @@ public final class MirrlyTranslatorEngine {
                     String safeText = chunk.replace("/", " ");
                     String url = host + "/api/v1/" + URLEncoder.encode(sl, "UTF-8") + "/"
                             + URLEncoder.encode(tl, "UTF-8") + "/" + encodePathSegment(safeText);
-                    HttpResult http = executeGet(url, null);
+                    HttpResult http = executeGet(url, null, cancelToken);
                     if (http.code == 429) {
                         rateLimited = true;
                     }
                     if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                        lastErr = "HTTP " + http.code;
+                        lastErr = extractApiErrorMessage(http.code, http.body);
                         hostOk = false;
                         break;
                     }
@@ -695,12 +826,12 @@ public final class MirrlyTranslatorEngine {
             try {
                 String url = "https://api.mymemory.translated.net/get?q=" + URLEncoder.encode(chunks.get(i), "UTF-8")
                         + "&langpair=" + URLEncoder.encode(effectiveSrc + "|" + effectiveDst, "UTF-8");
-                HttpResult http = executeGet(url, null);
+                HttpResult http = executeGet(url, null, cancelToken);
                 if (http.code == 429) {
                     return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY, "MyMemory", elapsed(start), true, "HTTP 429");
                 }
                 if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY, "MyMemory", elapsed(start), false, "HTTP " + http.code);
+                    return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_MYMEMORY, "MyMemory", elapsed(start), false, extractApiErrorMessage(http.code, http.body));
                 }
                 JSONObject root = new JSONObject(http.body);
                 int status = root.optInt("responseStatus", 200);
@@ -749,12 +880,12 @@ public final class MirrlyTranslatorEngine {
             payload.put("source", "auto".equals(srcLang) ? "auto" : toIso2(srcLang));
             payload.put("target", toIso2(dstLang));
             payload.put("format", "text");
-            HttpResult http = executePostJson(endpoint, payload.toString(), null);
+            HttpResult http = executePostJson(endpoint, payload.toString(), null, cancelToken);
             if (http.code == 429) {
                 return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE, "LibreTranslate", elapsed(start), true, "HTTP 429");
             }
             if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE, "LibreTranslate", elapsed(start), false, "HTTP " + http.code);
+                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE, "LibreTranslate", elapsed(start), false, extractApiErrorMessage(http.code, http.body));
             }
             JSONObject obj = new JSONObject(http.body);
             String tr = obj.optString("translatedText", null);
@@ -802,12 +933,12 @@ public final class MirrlyTranslatorEngine {
             }
             HttpResult http = executePostJson(endpoint, body.toString(), new String[][]{
                     {"Authorization", "DeepL-Auth-Key " + apiKey}
-            });
+            }, cancelToken);
             if (http.code == 429 || http.code == 456) {
                 return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL, "DeepL", elapsed(start), true, "DeepL quota / rate limit (" + http.code + ")");
             }
             if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL, "DeepL", elapsed(start), false, "HTTP " + http.code);
+                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_DEEPL, "DeepL", elapsed(start), false, extractApiErrorMessage(http.code, http.body));
             }
             JSONObject root = new JSONObject(http.body);
             JSONArray translations = root.optJSONArray("translations");
@@ -856,13 +987,14 @@ public final class MirrlyTranslatorEngine {
             HttpResult http = executePostJson(
                     "https://translate.api.cloud.yandex.net/translate/v2/translate",
                     body.toString(),
-                    new String[][]{{"Authorization", "Api-Key " + apiKey}}
+                    new String[][]{{"Authorization", "Api-Key " + apiKey}},
+                    cancelToken
             );
             if (http.code == 429) {
                 return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX, "Yandex Cloud", elapsed(start), true, "HTTP 429");
             }
             if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX, "Yandex Cloud", elapsed(start), false, "HTTP " + http.code);
+                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX, "Yandex Cloud", elapsed(start), false, extractApiErrorMessage(http.code, http.body));
             }
             JSONObject root = new JSONObject(http.body);
             JSONArray translations = root.optJSONArray("translations");
@@ -916,13 +1048,14 @@ public final class MirrlyTranslatorEngine {
             HttpResult http = executePostJson(
                     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
                     payload.toString(),
-                    new String[][]{{"x-goog-api-key", apiKey}}
+                    new String[][]{{"x-goog-api-key", apiKey}},
+                    cancelToken
             );
             if (http.code == 429) {
                 return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI, "Gemini", elapsed(start), true, "HTTP 429");
             }
             if (http.code < 200 || http.code >= 300 || TextUtils.isEmpty(http.body)) {
-                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI, "Gemini", elapsed(start), false, "HTTP " + http.code);
+                return TranslationResult.fail(MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI, "Gemini", elapsed(start), false, extractApiErrorMessage(http.code, http.body));
             }
             JSONObject root = new JSONObject(http.body);
             JSONArray candidates = root.optJSONArray("candidates");
@@ -956,17 +1089,26 @@ public final class MirrlyTranslatorEngine {
         }
     }
 
-    private static HttpResult executeGet(@NonNull String urlString, @Nullable String[][] headers) throws IOException {
+    private static HttpResult executeGet(@NonNull String urlString, @Nullable String[][] headers, @Nullable CancelToken cancelToken) throws IOException {
         HttpURLConnection conn = openConnection(urlString, "GET", headers);
+        if (cancelToken != null) {
+            cancelToken.attachConnection(conn);
+        }
         try {
             return readHttpResponse(conn);
         } finally {
+            if (cancelToken != null) {
+                cancelToken.detachConnection(conn);
+            }
             conn.disconnect();
         }
     }
 
-    private static HttpResult executePostForm(@NonNull String urlString, @NonNull String formBody, @Nullable String[][] headers) throws IOException {
+    private static HttpResult executePostForm(@NonNull String urlString, @NonNull String formBody, @Nullable String[][] headers, @Nullable CancelToken cancelToken) throws IOException {
         HttpURLConnection conn = openConnection(urlString, "POST", headers);
+        if (cancelToken != null) {
+            cancelToken.attachConnection(conn);
+        }
         conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
         conn.setDoOutput(true);
         try {
@@ -977,12 +1119,18 @@ public final class MirrlyTranslatorEngine {
             }
             return readHttpResponse(conn);
         } finally {
+            if (cancelToken != null) {
+                cancelToken.detachConnection(conn);
+            }
             conn.disconnect();
         }
     }
 
-    private static HttpResult executePostJson(@NonNull String urlString, @NonNull String jsonBody, @Nullable String[][] headers) throws IOException {
+    private static HttpResult executePostJson(@NonNull String urlString, @NonNull String jsonBody, @Nullable String[][] headers, @Nullable CancelToken cancelToken) throws IOException {
         HttpURLConnection conn = openConnection(urlString, "POST", headers);
+        if (cancelToken != null) {
+            cancelToken.attachConnection(conn);
+        }
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         conn.setDoOutput(true);
         try {
@@ -993,8 +1141,45 @@ public final class MirrlyTranslatorEngine {
             }
             return readHttpResponse(conn);
         } finally {
+            if (cancelToken != null) {
+                cancelToken.detachConnection(conn);
+            }
             conn.disconnect();
         }
+    }
+
+    @NonNull
+    static String extractApiErrorMessage(int code, @Nullable String body) {
+        if (!TextUtils.isEmpty(body)) {
+            try {
+                Object parsed = new JSONTokener(body).nextValue();
+                if (parsed instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) parsed;
+                    String msg = null;
+                    JSONObject errObj = obj.optJSONObject("error");
+                    if (errObj != null) {
+                        msg = errObj.optString("message", null);
+                    }
+                    if (TextUtils.isEmpty(msg)) {
+                        msg = obj.optString("message", null);
+                    }
+                    if (TextUtils.isEmpty(msg)) {
+                        msg = obj.optString("error", null);
+                    }
+                    if (!TextUtils.isEmpty(msg)) {
+                        msg = msg.replace('\r', ' ').replace('\n', ' ').trim();
+                        if (msg.length() > 140) {
+                            msg = msg.substring(0, 140) + "...";
+                        }
+                        if (!TextUtils.isEmpty(msg)) {
+                            return "HTTP " + code + ": " + msg;
+                        }
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        return "HTTP " + code;
     }
 
     private static HttpURLConnection openConnection(@NonNull String urlString, @NonNull String method, @Nullable String[][] headers) throws IOException {
@@ -1051,8 +1236,16 @@ public final class MirrlyTranslatorEngine {
                 return true;
             }
             if ("http".equalsIgnoreCase(scheme)) {
-                if ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host) || "::1".equals(host)) {
+                String lowerHost = host.toLowerCase(Locale.ROOT);
+                if ("localhost".equals(lowerHost) || "127.0.0.1".equals(lowerHost) || "::1".equals(lowerHost)
+                        || lowerHost.endsWith(".local")
+                        || lowerHost.startsWith("10.")
+                        || lowerHost.startsWith("192.168.")
+                        || isPrivate172Literal(lowerHost)) {
                     return true;
+                }
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    return false;
                 }
                 InetAddress addr = InetAddress.getByName(host);
                 return addr.isLoopbackAddress() || addr.isSiteLocalAddress();
@@ -1060,6 +1253,22 @@ public final class MirrlyTranslatorEngine {
         } catch (Exception ignore) {
         }
         return false;
+    }
+
+    private static boolean isPrivate172Literal(@NonNull String host) {
+        if (!host.startsWith("172.")) {
+            return false;
+        }
+        int dot = host.indexOf('.', 4);
+        if (dot <= 4) {
+            return false;
+        }
+        try {
+            int secondOctet = Integer.parseInt(host.substring(4, dot));
+            return secondOctet >= 16 && secondOctet <= 31;
+        } catch (NumberFormatException ignore) {
+            return false;
+        }
     }
 
     @NonNull

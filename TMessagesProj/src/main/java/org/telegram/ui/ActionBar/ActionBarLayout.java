@@ -1664,6 +1664,9 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
     private final android.graphics.RectF predictiveBackRect = new android.graphics.RectF();
 
     public boolean onBackStarted(float touchX, float touchY) {
+        if (!org.telegram.ui.mirrly.predictiveback.PredictiveBackAnimationHelper.isEnabled()) {
+            return false;
+        }
         if (animationInProgress) {
             if (backAnimator != null) {
                 backAnimator.end();
@@ -3372,7 +3375,7 @@ public class ActionBarLayout extends FrameLayout implements INavigationLayout, F
             }
             if (settings.accentId != -1 && settings.theme != null) {
                 settings.theme.setCurrentAccentId(settings.accentId);
-                Theme.saveThemeAccents(settings.theme, true, false, true, false);
+                Theme.saveThemeAccents(settings.theme, true, false, settings.accentId < 100, false);
             }
             if (onDone == null) {
                 Theme.applyTheme(settings.theme, settings.nightTheme);

@@ -18,9 +18,13 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Persistent configuration for MirrlyGram home screen, bottom navigation bar,
@@ -36,19 +40,25 @@ public final class MirrlyInterfaceConfig {
     private static final String KEY_SHOW_TOP_PROXY_BTN = "iface_show_top_proxy_btn";
     private static final String KEY_SHOW_TOP_GHOST_BTN = "iface_show_top_ghost_btn";
     private static final String KEY_SHOW_TOP_DONATE_BTN = "iface_show_top_donate_btn";
+    private static final String KEY_SHOW_TOP_DOWNLOADS_BTN = "iface_show_top_downloads_btn";
     private static final String KEY_SHOW_TOP_MORE_BTN = "iface_show_top_more_btn";
     private static final String KEY_SHOW_REGISTRATION_DATE = "iface_show_registration_date";
+    private static final String KEY_SHOW_PROFILE_ID = "iface_show_profile_id";
     private static final String KEY_PREDICTIVE_BACK_INTENSITY = "iface_predictive_back_intensity";
     private static final String KEY_TOP_SETTINGS_CIRCLE_MODE = "iface_top_settings_circle_mode";
     private static final String KEY_HIDE_FAB_STORIES = "iface_hide_fab_stories";
     private static final String KEY_HIDE_FAB_NEW_CHAT = "iface_hide_fab_new_chat";
+    private static final String KEY_HOME_TOP_DEFAULTS_V2 = "iface_home_top_defaults_v2";
 
     private static final String KEY_BAR_COLLAPSE_MODE = "iface_bar_collapse_mode";
     private static final String KEY_BAR_ALIGNMENT = "iface_bar_alignment";
+    private static final String KEY_BAR_TUTORIAL_PENDING = "iface_bar_tutorial_pending";
+    private static final String KEY_BAR_TUTORIAL_DISMISSED_FOREVER = "iface_bar_tutorial_dismissed_forever";
     private static final String KEY_BAR_SLOT_MODE_PREFIX = "iface_bar_slot_mode_";
     private static final String KEY_BAR_SLOT_ACTION_PREFIX = "iface_bar_slot_action_";
     private static final String KEY_BAR_SLOT_CHAT_ID_PREFIX = "iface_bar_slot_chat_id_";
     private static final String KEY_BAR_SLOT_CHAT_TITLE_PREFIX = "iface_bar_slot_chat_title_";
+    private static final String KEY_BAR_PLUGIN_RECORDS_JSON = "iface_bar_plugin_records_v1";
 
     private static final String KEY_DRAWER_ORDER = "iface_drawer_order";
     private static final String KEY_DRAWER_VIS_PREFIX = "iface_drawer_vis_";
@@ -84,6 +94,25 @@ public final class MirrlyInterfaceConfig {
     public static final int ALIGN_LEFT = 0;
     public static final int ALIGN_CENTER = 1;
     public static final int ALIGN_RIGHT = 2;
+
+    // External plugin-injected bottom bar tab visibility/placement modes
+    public static final int PLUGIN_MODE_BAR = 0;
+    public static final int PLUGIN_MODE_CIRCLE_ONLY = 1;
+    public static final int PLUGIN_MODE_HIDDEN = 2;
+
+    public static final class StoredPluginTab {
+        @NonNull public final String key;
+        @NonNull public final String label;
+        @Nullable public final String pluginId;
+        public final int mode;
+
+        public StoredPluginTab(@NonNull String key, @NonNull String label, @Nullable String pluginId, int mode) {
+            this.key = key;
+            this.label = label;
+            this.pluginId = pluginId;
+            this.mode = normalizePluginTabMode(mode);
+        }
+    }
 
     // Quick action identifiers (22 actions)
     public static final String QUICK_SAVED = "saved";
@@ -263,8 +292,10 @@ public final class MirrlyInterfaceConfig {
     private static volatile boolean showTopProxyBtn = true;
     private static volatile boolean showTopGhostBtn = true;
     private static volatile boolean showTopDonateBtn = true;
+    private static volatile boolean showTopDownloadsBtn = false;
     private static volatile boolean showTopMoreBtn = true;
     private static volatile boolean showRegistrationDate = true;
+    private static volatile boolean showProfileId = false;
     private static volatile float predictiveBackIntensity = 1.0f;
     private static volatile int topSettingsCircleMode = TOP_SETTINGS_AUTO;
     private static volatile boolean hideFabStories = false;
@@ -278,6 +309,9 @@ public final class MirrlyInterfaceConfig {
     private static final String[] slotCustomChatTitles = new String[]{"", "", "", ""};
     private static volatile int bottomBarCollapseMode = COLLAPSE_AUTO;
     private static volatile int bottomBarAlignment = ALIGN_CENTER;
+    private static volatile boolean bottomBarTutorialPending = true;
+    private static volatile boolean bottomBarTutorialDismissedForever = false;
+    private static final LinkedHashMap<String, StoredPluginTab> bottomBarPluginTabs = new LinkedHashMap<>();
 
     private static final ArrayList<String> drawerMenuOrder = new ArrayList<>(DEFAULT_DRAWER_ORDER);
     private static final Map<String, Boolean> drawerVisibility = new HashMap<>();
@@ -348,14 +382,26 @@ public final class MirrlyInterfaceConfig {
         }
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Activity.MODE_PRIVATE);
 
+        if (!prefs.getBoolean(KEY_HOME_TOP_DEFAULTS_V2, false)) {
+            prefs.edit()
+                    .putBoolean(KEY_SHOW_TOP_THEME_TOGGLE, true)
+                    .putBoolean(KEY_SHOW_TOP_PROXY_BTN, true)
+                    .putBoolean(KEY_SHOW_TOP_DONATE_BTN, true)
+                    .putBoolean(KEY_SHOW_TOP_MORE_BTN, true)
+                    .putBoolean(KEY_HOME_TOP_DEFAULTS_V2, true)
+                    .apply();
+        }
+
         hideTopStories = prefs.getBoolean(KEY_HIDE_TOP_STORIES, false);
         hideArchiveFromChats = prefs.getBoolean(KEY_HIDE_ARCHIVE_CHATS, false);
         showTopThemeToggle = prefs.getBoolean(KEY_SHOW_TOP_THEME_TOGGLE, true);
         showTopProxyBtn = prefs.getBoolean(KEY_SHOW_TOP_PROXY_BTN, true);
         showTopGhostBtn = prefs.getBoolean(KEY_SHOW_TOP_GHOST_BTN, true);
         showTopDonateBtn = prefs.getBoolean(KEY_SHOW_TOP_DONATE_BTN, true);
+        showTopDownloadsBtn = prefs.getBoolean(KEY_SHOW_TOP_DOWNLOADS_BTN, false);
         showTopMoreBtn = prefs.getBoolean(KEY_SHOW_TOP_MORE_BTN, true);
         showRegistrationDate = prefs.getBoolean(KEY_SHOW_REGISTRATION_DATE, true);
+        showProfileId = prefs.getBoolean(KEY_SHOW_PROFILE_ID, false);
         predictiveBackIntensity = prefs.getFloat(KEY_PREDICTIVE_BACK_INTENSITY, 1.0f);
         topSettingsCircleMode = normalizeTopSettingsMode(prefs.getInt(KEY_TOP_SETTINGS_CIRCLE_MODE, TOP_SETTINGS_AUTO));
         hideFabStories = prefs.getBoolean(KEY_HIDE_FAB_STORIES, false);
@@ -363,6 +409,8 @@ public final class MirrlyInterfaceConfig {
 
         bottomBarCollapseMode = normalizeCollapseMode(prefs.getInt(KEY_BAR_COLLAPSE_MODE, COLLAPSE_AUTO));
         bottomBarAlignment = normalizeAlignment(prefs.getInt(KEY_BAR_ALIGNMENT, ALIGN_CENTER));
+        bottomBarTutorialPending = prefs.getBoolean(KEY_BAR_TUTORIAL_PENDING, true);
+        bottomBarTutorialDismissedForever = prefs.getBoolean(KEY_BAR_TUTORIAL_DISMISSED_FOREVER, false);
         for (int i = 0; i < SLOT_COUNT; i++) {
             slotModes.set(i, normalizeSlotMode(prefs.getInt(KEY_BAR_SLOT_MODE_PREFIX + i, SLOT_MODE_DEFAULT)));
             slotCustomChatIds[i] = prefs.getLong(KEY_BAR_SLOT_CHAT_ID_PREFIX + i, 0L);
@@ -371,6 +419,7 @@ public final class MirrlyInterfaceConfig {
             String action = prefs.getString(KEY_BAR_SLOT_ACTION_PREFIX + i, QUICK_SAVED);
             slotActions[i] = normalizeQuickActionForSlotLocked(i, action);
         }
+        parseBottomBarPluginRecordsLocked(prefs.getString(KEY_BAR_PLUGIN_RECORDS_JSON, ""));
 
         parseOrder(prefs.getString(KEY_DRAWER_ORDER, ""), DEFAULT_DRAWER_ORDER, VALID_DRAWER_ITEMS, drawerMenuOrder);
         drawerArchiveUserSet = prefs.getBoolean(KEY_DRAWER_ARCHIVE_USER_SET, false);
@@ -550,6 +599,47 @@ public final class MirrlyInterfaceConfig {
         }
     }
 
+    public static boolean isShowTopDownloadsBtn() {
+        load();
+        return showTopDownloadsBtn;
+    }
+
+    public static void setShowTopDownloadsBtn(boolean value) {
+        boolean changed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            changed = showTopDownloadsBtn != value;
+            showTopDownloadsBtn = value;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_SHOW_TOP_DOWNLOADS_BTN, value).apply();
+            }
+        }
+        if (changed) {
+            postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
+        }
+    }
+
+    public static boolean computeNaturalDownloadsItemVisible(
+            boolean hasUnviewedDownloads,
+            boolean hasActiveDownloads,
+            boolean currentlyFullyShown,
+            boolean forceRefresh,
+            boolean forcedByConfig
+    ) {
+        return hasUnviewedDownloads
+                || hasActiveDownloads
+                || (!forcedByConfig && currentlyFullyShown && !forceRefresh);
+    }
+
+    public static boolean shouldShowDownloadsItem(
+            boolean naturalVisible,
+            boolean isRootMainDialogsHeader,
+            boolean forceShowTopDownloadsBtn
+    ) {
+        return naturalVisible || (isRootMainDialogsHeader && forceShowTopDownloadsBtn);
+    }
+
     public static boolean isShowTopMoreBtn() {
         load();
         return showTopMoreBtn;
@@ -585,6 +675,27 @@ public final class MirrlyInterfaceConfig {
             SharedPreferences prefs = getPrefs();
             if (prefs != null) {
                 prefs.edit().putBoolean(KEY_SHOW_REGISTRATION_DATE, value).apply();
+            }
+        }
+        if (changed) {
+            postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
+        }
+    }
+
+    public static boolean isShowProfileId() {
+        load();
+        return showProfileId;
+    }
+
+    public static void setShowProfileId(boolean value) {
+        boolean changed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            changed = showProfileId != value;
+            showProfileId = value;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_SHOW_PROFILE_ID, value).apply();
             }
         }
         if (changed) {
@@ -706,8 +817,10 @@ public final class MirrlyInterfaceConfig {
             showTopProxyBtn = true;
             showTopGhostBtn = true;
             showTopDonateBtn = true;
+            showTopDownloadsBtn = false;
             showTopMoreBtn = true;
             showRegistrationDate = true;
+            showProfileId = false;
             predictiveBackIntensity = 1.0f;
             topSettingsCircleMode = TOP_SETTINGS_AUTO;
             hideFabStories = false;
@@ -721,8 +834,10 @@ public final class MirrlyInterfaceConfig {
                         .putBoolean(KEY_SHOW_TOP_PROXY_BTN, true)
                         .putBoolean(KEY_SHOW_TOP_GHOST_BTN, true)
                         .putBoolean(KEY_SHOW_TOP_DONATE_BTN, true)
+                        .putBoolean(KEY_SHOW_TOP_DOWNLOADS_BTN, false)
                         .putBoolean(KEY_SHOW_TOP_MORE_BTN, true)
                         .putBoolean(KEY_SHOW_REGISTRATION_DATE, true)
+                        .putBoolean(KEY_SHOW_PROFILE_ID, false)
                         .putFloat(KEY_PREDICTIVE_BACK_INTENSITY, 1.0f)
                         .putInt(KEY_TOP_SETTINGS_CIRCLE_MODE, TOP_SETTINGS_AUTO)
                         .putBoolean(KEY_HIDE_FAB_STORIES, false)
@@ -730,6 +845,7 @@ public final class MirrlyInterfaceConfig {
                         .apply();
             }
         }
+        MirrlyConfig.setDialogsGlassHeader(true);
         postNotification(NotificationCenter.mirrlyInterfaceSettingsChanged);
     }
 
@@ -885,7 +1001,7 @@ public final class MirrlyInterfaceConfig {
         }
     }
 
-    public static int getVisibleBottomTabsCount() {
+    public static int getVisibleNativeSlotsCount() {
         load();
         int count = 0;
         for (int i = 0; i < SLOT_COUNT; i++) {
@@ -894,6 +1010,18 @@ public final class MirrlyInterfaceConfig {
             }
         }
         return count;
+    }
+
+    public static int getVisibleBottomTabsCount() {
+        int barCount = getVisibleNativeSlotsCount() + MirrlyBottomBarPluginRegistry.getBarVisiblePluginTabsCount();
+        int circleOnlyCount = MirrlyBottomBarPluginRegistry.getCircleOnlyPluginTabsCount();
+        if (barCount == 0 && circleOnlyCount > 0) {
+            return 1;
+        }
+        if (hasInlinePluginCircleButton()) {
+            return barCount + 1;
+        }
+        return barCount;
     }
 
     public static int getNativeBottomTabsCount() {
@@ -908,18 +1036,256 @@ public final class MirrlyInterfaceConfig {
     }
 
     public static boolean isBottomBarCompletelyHidden() {
-        return getVisibleBottomTabsCount() == 0;
+        return getVisibleNativeSlotsCount() == 0
+                && MirrlyBottomBarPluginRegistry.getBarVisiblePluginTabsCount() == 0
+                && MirrlyBottomBarPluginRegistry.getCircleOnlyPluginTabsCount() == 0;
     }
 
     public static boolean shouldCollapseToCircle() {
         load();
-        int visible = getVisibleBottomTabsCount();
-        if (visible <= 0) {
+        if (isBottomBarCompletelyHidden()) {
             return false;
+        }
+        int barCount = getVisibleNativeSlotsCount() + MirrlyBottomBarPluginRegistry.getBarVisiblePluginTabsCount();
+        int circleOnlyCount = MirrlyBottomBarPluginRegistry.getCircleOnlyPluginTabsCount();
+        if (barCount == 0 && circleOnlyCount > 0) {
+            return true;
         }
         int mode = bottomBarCollapseMode;
         return mode == COLLAPSE_ALWAYS
-                || (mode == COLLAPSE_AUTO && visible <= 2);
+                || (mode == COLLAPSE_AUTO && barCount <= 2);
+    }
+
+    public static boolean hasInlinePluginCircleButton() {
+        load();
+        if (isBottomBarCompletelyHidden() || shouldCollapseToCircle()) {
+            return false;
+        }
+        int barCount = getVisibleNativeSlotsCount() + MirrlyBottomBarPluginRegistry.getBarVisiblePluginTabsCount();
+        int circleOnlyCount = MirrlyBottomBarPluginRegistry.getCircleOnlyPluginTabsCount();
+        return barCount > 0 && circleOnlyCount > 0;
+    }
+
+    public static int normalizePluginTabMode(int mode) {
+        if (mode == PLUGIN_MODE_CIRCLE_ONLY || mode == PLUGIN_MODE_HIDDEN) {
+            return mode;
+        }
+        return PLUGIN_MODE_BAR;
+    }
+
+    public static int getBottomBarPluginMode(@Nullable String key) {
+        if (TextUtils.isEmpty(key)) {
+            return PLUGIN_MODE_BAR;
+        }
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            StoredPluginTab tab = bottomBarPluginTabs.get(key);
+            return tab != null ? tab.mode : PLUGIN_MODE_BAR;
+        }
+    }
+
+    public static void setBottomBarPluginMode(@Nullable String key, int mode) {
+        if (TextUtils.isEmpty(key)) {
+            return;
+        }
+        int normalized = normalizePluginTabMode(mode);
+        boolean changed = false;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            StoredPluginTab prev = bottomBarPluginTabs.get(key);
+            if (prev == null) {
+                bottomBarPluginTabs.put(key, new StoredPluginTab(key, "", null, normalized));
+                saveBottomBarPluginRecordsLocked(null);
+                changed = true;
+            } else if (prev.mode != normalized) {
+                bottomBarPluginTabs.put(key, new StoredPluginTab(key, prev.label, prev.pluginId, normalized));
+                saveBottomBarPluginRecordsLocked(null);
+                changed = true;
+            }
+        }
+        if (changed) {
+            postBottomBarAndInterfaceNotifications();
+        }
+    }
+
+    public static void recordDetectedBottomBarPlugin(@NonNull String key, @Nullable String label, @Nullable String pluginId) {
+        if (TextUtils.isEmpty(key)) {
+            return;
+        }
+        String safeLabel = label != null ? label.trim() : "";
+        String safePid = !TextUtils.isEmpty(pluginId) ? pluginId : null;
+        boolean changed = false;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            StoredPluginTab prev = bottomBarPluginTabs.get(key);
+            if (prev == null) {
+                bottomBarPluginTabs.put(key, new StoredPluginTab(key, safeLabel, safePid, PLUGIN_MODE_BAR));
+                saveBottomBarPluginRecordsLocked(null);
+                changed = true;
+            } else {
+                String nextLabel = !safeLabel.isEmpty() ? safeLabel : prev.label;
+                String nextPid = safePid != null ? safePid : prev.pluginId;
+                if (!TextUtils.equals(nextLabel, prev.label) || !TextUtils.equals(nextPid, prev.pluginId)) {
+                    bottomBarPluginTabs.put(key, new StoredPluginTab(key, nextLabel, nextPid, prev.mode));
+                    saveBottomBarPluginRecordsLocked(null);
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            postBottomBarAndInterfaceNotifications();
+        }
+    }
+
+    public static void migrateBottomBarPluginKey(@Nullable String oldKey, @NonNull String newKey, @Nullable String label, @Nullable String pluginId) {
+        if (TextUtils.isEmpty(newKey) || TextUtils.equals(oldKey, newKey)) {
+            return;
+        }
+        String safeLabel = label != null ? label.trim() : "";
+        String safePid = !TextUtils.isEmpty(pluginId) ? pluginId : null;
+        boolean changed = false;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            StoredPluginTab oldEntry = !TextUtils.isEmpty(oldKey) ? bottomBarPluginTabs.get(oldKey) : null;
+            StoredPluginTab targetEntry = bottomBarPluginTabs.get(newKey);
+            int mode = targetEntry != null
+                    ? targetEntry.mode
+                    : (oldEntry != null ? oldEntry.mode : PLUGIN_MODE_BAR);
+            String nextLabel = !safeLabel.isEmpty()
+                    ? safeLabel
+                    : (targetEntry != null ? targetEntry.label : (oldEntry != null ? oldEntry.label : ""));
+            String nextPid = safePid != null
+                    ? safePid
+                    : (targetEntry != null ? targetEntry.pluginId : (oldEntry != null ? oldEntry.pluginId : null));
+            if (oldEntry != null) {
+                bottomBarPluginTabs.remove(oldKey);
+                changed = true;
+            }
+            if (targetEntry == null || !TextUtils.equals(nextLabel, targetEntry.label)
+                    || !TextUtils.equals(nextPid, targetEntry.pluginId) || targetEntry.mode != mode) {
+                bottomBarPluginTabs.put(newKey, new StoredPluginTab(newKey, nextLabel, nextPid, mode));
+                changed = true;
+            }
+            if (changed) {
+                saveBottomBarPluginRecordsLocked(null);
+            }
+        }
+        if (changed) {
+            postBottomBarAndInterfaceNotifications();
+        }
+    }
+
+    public static void forgetDetectedBottomBarPlugin(@Nullable String key) {
+        if (TextUtils.isEmpty(key)) {
+            return;
+        }
+        boolean removed;
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            removed = bottomBarPluginTabs.remove(key) != null;
+            if (removed) {
+                saveBottomBarPluginRecordsLocked(null);
+            }
+        }
+        if (removed) {
+            postBottomBarAndInterfaceNotifications();
+        }
+    }
+
+    @NonNull
+    public static LinkedHashMap<String, StoredPluginTab> getStoredBottomBarPluginRecords() {
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            return new LinkedHashMap<>(bottomBarPluginTabs);
+        }
+    }
+
+    private static void parseBottomBarPluginRecordsLocked(@Nullable String rawJson) {
+        bottomBarPluginTabs.clear();
+        if (TextUtils.isEmpty(rawJson)) {
+            return;
+        }
+        try {
+            JSONArray array = new JSONArray(rawJson);
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject obj = array.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                String key = obj.optString("k", "");
+                if (TextUtils.isEmpty(key)) {
+                    continue;
+                }
+                String label = obj.optString("l", "");
+                String pid = obj.has("pid") && !obj.isNull("pid") ? obj.optString("pid", null) : null;
+                if (TextUtils.isEmpty(pid)) {
+                    pid = null;
+                }
+                int mode = normalizePluginTabMode(obj.optInt("m", PLUGIN_MODE_BAR));
+                bottomBarPluginTabs.put(key, new StoredPluginTab(key, label, pid, mode));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void saveBottomBarPluginRecordsLocked(@Nullable SharedPreferences.Editor existingEditor) {
+        try {
+            JSONArray array = new JSONArray();
+            for (StoredPluginTab tab : bottomBarPluginTabs.values()) {
+                JSONObject obj = new JSONObject();
+                obj.put("k", tab.key);
+                obj.put("l", tab.label);
+                if (!TextUtils.isEmpty(tab.pluginId)) {
+                    obj.put("pid", tab.pluginId);
+                }
+                obj.put("m", tab.mode);
+                array.put(obj);
+            }
+            String json = array.toString();
+            if (existingEditor != null) {
+                existingEditor.putString(KEY_BAR_PLUGIN_RECORDS_JSON, json);
+            } else {
+                SharedPreferences prefs = getPrefs();
+                if (prefs != null) {
+                    prefs.edit().putString(KEY_BAR_PLUGIN_RECORDS_JSON, json).apply();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean shouldShowBottomBarTutorial() {
+        load();
+        return bottomBarTutorialPending && !bottomBarTutorialDismissedForever;
+    }
+
+    public static void consumeBottomBarTutorial() {
+        load();
+        if (!bottomBarTutorialPending) {
+            return;
+        }
+        synchronized (MirrlyInterfaceConfig.class) {
+            bottomBarTutorialPending = false;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_BAR_TUTORIAL_PENDING, false).apply();
+            }
+        }
+    }
+
+    public static void dismissBottomBarTutorialForever() {
+        synchronized (MirrlyInterfaceConfig.class) {
+            load();
+            bottomBarTutorialPending = false;
+            bottomBarTutorialDismissedForever = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit()
+                        .putBoolean(KEY_BAR_TUTORIAL_PENDING, false)
+                        .putBoolean(KEY_BAR_TUTORIAL_DISMISSED_FOREVER, true)
+                        .apply();
+            }
+        }
     }
 
     public static void resetBottomBarDefaults() {
@@ -944,6 +1310,15 @@ public final class MirrlyInterfaceConfig {
                             .putLong(KEY_BAR_SLOT_CHAT_ID_PREFIX + i, 0L)
                             .putString(KEY_BAR_SLOT_CHAT_TITLE_PREFIX + i, "");
                 }
+            }
+            if (!bottomBarPluginTabs.isEmpty()) {
+                for (Map.Entry<String, StoredPluginTab> e : bottomBarPluginTabs.entrySet()) {
+                    StoredPluginTab cur = e.getValue();
+                    if (cur != null && cur.mode != PLUGIN_MODE_BAR) {
+                        e.setValue(new StoredPluginTab(cur.key, cur.label, cur.pluginId, PLUGIN_MODE_BAR));
+                    }
+                }
+                saveBottomBarPluginRecordsLocked(editor);
             }
             if (editor != null) {
                 editor.apply();

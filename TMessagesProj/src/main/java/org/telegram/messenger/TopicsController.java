@@ -282,6 +282,9 @@ public class TopicsController extends BaseController {
                     deletedTopics.add((long) newTopic.id);
                     continue;
                 }
+                if (!fromCache) {
+                    org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.applyServerTopicState(currentAccount, -chatId, newTopic, -1, -1);
+                }
                 if (!topicsMap.containsKey(newTopic.id)) {
                     if (messagesMap != null) {
                         newTopic.topMessage = messagesMap.get(newTopic.top_message);
@@ -699,6 +702,18 @@ public class TopicsController extends BaseController {
     public void updateMaxReadId(long chatId, long topicId, int readMaxId, int unreadCount, int mentionsUnread) {
         TLRPC.TL_forumTopic topic = findTopic(chatId, topicId);
         if (topic != null) {
+            final long dialogId = -chatId;
+            if (!org.telegram.messenger.mirrly.MirrlyGhostController.shouldKeepLocalUnread(currentAccount, dialogId)) {
+                int localMax = org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.getLocalTopicReadInboxMax(currentAccount, dialogId, topicId);
+                if (readMaxId < localMax) {
+                    readMaxId = localMax;
+                    if (topic.top_message > 0 && topic.top_message <= readMaxId) {
+                        unreadCount = 0;
+                    }
+                } else if (readMaxId > 0) {
+                    org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.recordTopicReadInboxMax(currentAccount, dialogId, topicId, readMaxId);
+                }
+            }
             topic.read_inbox_max_id = readMaxId;
             topic.unread_count = unreadCount;
             if (mentionsUnread >= 0) {

@@ -106,26 +106,29 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
         ));
 
         // Section 1: Flowseal CDN + Cloudflare Worker
+        boolean manualUnlocked = !MirrlyConfig.isAutoPilotActive();
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMediaGroupBothHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_TLS_SPLIT_ALL,
                 R.drawable.outline_shield_check,
                 LocaleController.getString(R.string.MirrlyMediaTlsSplitAll),
                 MirrlyConfig.tlsSplitAllDomains
-        ));
+        ).setEnabled(manualUnlocked));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_HTTP_FALLBACK,
-                R.drawable.msg_instant,
+                R.drawable.menu_instant_view,
                 LocaleController.getString(R.string.MirrlyMediaHttpFallback),
                 MirrlyConfig.wsHttpFallback
-        ));
+        ).setEnabled(manualUnlocked));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_SAFE_SOCKS5,
                 R.drawable.msg_download,
                 LocaleController.getString(R.string.MirrlyMediaSafeSocks5),
                 MirrlyConfig.socks5SafeMediaHandshake
-        ));
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMediaGroupBothHint)));
+        ).setEnabled(manualUnlocked));
+        items.add(UItem.asShadow(manualUnlocked
+                ? LocaleController.getString(R.string.MirrlyMediaGroupBothHint)
+                : LocaleController.getString(R.string.MirrlyAutoPilotManualLockedHint)));
 
         // Section 2: Flowseal CDN only
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMediaGroupCdnHeader)));
@@ -134,7 +137,7 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
                 R.drawable.msg_language,
                 LocaleController.getString(R.string.MirrlyMediaCdnStripe),
                 MirrlyConfig.mediaCdnStripe
-        ));
+        ).setEnabled(manualUnlocked));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMediaGroupCdnHint)));
 
         // Section 3: Cloudflare Worker only
@@ -143,28 +146,30 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
         items.add(UItem.asRadio(
                 ID_GW_DEFAULT,
                 LocaleController.getString(R.string.MirrlyMediaGatewayDefault)
-        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_DEFAULT));
+        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_DEFAULT).setEnabled(manualUnlocked));
         items.add(UItem.asRadio(
                 ID_GW_220,
                 LocaleController.getString(R.string.MirrlyMediaGateway220)
-        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_FLOWSEAL_220));
+        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_FLOWSEAL_220).setEnabled(manualUnlocked));
         items.add(UItem.asRadio(
                 ID_GW_PASSTHROUGH,
                 LocaleController.getString(R.string.MirrlyMediaGatewayPassthrough)
-        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_PASSTHROUGH));
+        ).setChecked(gwMode == MirrlyConfig.MEDIA_GATEWAY_PASSTHROUGH).setEnabled(manualUnlocked));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMediaGroupWorkerHint)));
 
         // Section 4: Management
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMediaControlHeader)));
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_SOFT_RECONNECT,
                 R.drawable.msg_retry,
-                LocaleController.getString(R.string.MirrlyNetworkReconnect)
+                LocaleController.getString(R.string.MirrlyNetworkReconnect),
+                null
         ).accent());
-        items.add(UItem.asButton(
+        items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_RESET_DEFAULTS,
                 R.drawable.msg_reset,
-                LocaleController.getString(R.string.MirrlyMediaResetDefaults)
+                LocaleController.getString(R.string.MirrlyMediaResetDefaults),
+                null
         ).red());
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyMediaControlHint)));
     }
@@ -172,6 +177,15 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
     @Override
     protected void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) {
+            return;
+        }
+        if (MirrlyConfig.isAutoPilotActive() && (item.id == ID_TLS_SPLIT_ALL || item.id == ID_HTTP_FALLBACK
+                || item.id == ID_SAFE_SOCKS5 || item.id == ID_CDN_STRIPE
+                || item.id == ID_GW_DEFAULT || item.id == ID_GW_220 || item.id == ID_GW_PASSTHROUGH)) {
+            BulletinFactory.of(this).createSimpleBulletin(
+                    R.raw.info,
+                    LocaleController.getString(R.string.MirrlyAutoPilotManualLockedToast)
+            ).show();
             return;
         }
         switch (item.id) {
@@ -245,7 +259,7 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
             }
 
             case ID_RESET_DEFAULTS: {
-                if (MirrlyConfig.getActiveMediaRescueCount() == 0) {
+                if (MirrlyConfig.isMediaRescueAtDefaults()) {
                     if (view != null) {
                         shakeShiftDp = -shakeShiftDp;
                         AndroidUtilities.shakeViewSpring(view, shakeShiftDp);

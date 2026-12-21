@@ -112,7 +112,7 @@ class UnknownSourcesBottomSheet(fragment: BaseFragment, onConfirm: () -> Unit) :
         linearLayout.addView(
             makeHint(
                 activity,
-                R.drawable.msg_permissions,
+                R.drawable.mirrly_plugin_requests,
                 R.string.PluginsUnknownSourcesAccount,
                 R.string.PluginsUnknownSourcesAccountInfo,
             ),
@@ -146,7 +146,7 @@ class UnknownSourcesBottomSheet(fragment: BaseFragment, onConfirm: () -> Unit) :
         linearLayout.addView(
             makeHint(
                 activity,
-                R.drawable.msg_language,
+                R.drawable.mirrly_plugin_dev,
                 R.string.PluginsUnknownSourcesCode,
                 R.string.PluginsUnknownSourcesCodeInfo,
             ),

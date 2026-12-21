@@ -1045,6 +1045,8 @@ async fn run_packet_mux(
     // No per-packet allocation/task is needed to retain an admission future.
     let mut pending_send = std::pin::pin!(None);
     let mut pending_proxy = std::pin::pin!(None);
+    let mut logged_first_proxy_tx = false;
+    let mut logged_first_proxy_rx = false;
     // Own at most one direct classification/setup and its first packet. TUN
     // ingress remains ordered and bounded while both return paths and proxy
     // traffic continue to make progress during physical authorization.
@@ -1160,12 +1162,96 @@ async fn run_packet_mux(
                     .try_into_mut()
                     .unwrap_or_else(|packet| bytes::BytesMut::from(packet.as_ref()));
                 if flows.route_outgoing(PacketOrigin::Proxy, &mut packet) {
+                    if !logged_first_proxy_tx {
+                        logged_first_proxy_tx = true;
+                        let version = packet.first().map(|b| b >> 4).unwrap_or(0);
+                        let proto = if version == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+                        tracing::info!(bytes = packet.len(), version, ?proto, "packet_mux first proxy TX queued");
+                    }
+                    if tracing::enabled!(tracing::Level::DEBUG) {
+                        let version = packet.first().map(|b| b >> 4).unwrap_or(0);
+                        let proto = if version == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+                        if proto == Some(17) {
+                            static UDP_TX_SEQ: std::sync::atomic::AtomicU32 =
+                                std::sync::atomic::AtomicU32::new(0);
+                            let seq = UDP_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                            if seq <= 12 || seq % 50 == 0 {
+                                if version == 4 && packet.len() >= 28 {
+                                    let ihl = usize::from(packet[0] & 0x0f) * 4;
+                                    let src_ip = std::net::Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
+                                    let dst_ip = std::net::Ipv4Addr::new(packet[16], packet[17], packet[18], packet[19]);
+                                    let ip_csum = u16::from_be_bytes([packet[10], packet[11]]);
+                                    let (sp, dp, ulen, ucsum, pay_head) = if packet.len() >= ihl + 8 {
+                                        let h = &packet[ihl..];
+                                        let pay_end = (ihl + 8 + 8).min(packet.len());
+                                        (
+                                            u16::from_be_bytes([h[0], h[1]]),
+                                            u16::from_be_bytes([h[2], h[3]]),
+                                            u16::from_be_bytes([h[4], h[5]]),
+                                            u16::from_be_bytes([h[6], h[7]]),
+                                            format!("{:02x?}", &packet[ihl + 8..pay_end]),
+                                        )
+                                    } else {
+                                        (0, 0, 0, 0, String::new())
+                                    };
+                                    tracing::debug!(
+                                        seq,
+                                        bytes = packet.len(),
+                                        %src_ip,
+                                        %dst_ip,
+                                        ttl = packet[8],
+                                        ip_csum = format_args!("0x{ip_csum:04x}"),
+                                        src_port = sp,
+                                        dst_port = dp,
+                                        udp_len = ulen,
+                                        udp_csum = format_args!("0x{ucsum:04x}"),
+                                        %pay_head,
+                                        "packet_mux UDP v4 TX"
+                                    );
+                                } else if version == 6 && packet.len() >= 48 {
+                                    let src_ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&packet[8..24]).unwrap_or([0; 16]));
+                                    let dst_ip = std::net::Ipv6Addr::from(<[u8; 16]>::try_from(&packet[24..40]).unwrap_or([0; 16]));
+                                    let h = &packet[40..];
+                                    let sp = u16::from_be_bytes([h[0], h[1]]);
+                                    let dp = u16::from_be_bytes([h[2], h[3]]);
+                                    let ulen = u16::from_be_bytes([h[4], h[5]]);
+                                    let ucsum = u16::from_be_bytes([h[6], h[7]]);
+                                    let pay_end = (48 + 8).min(packet.len());
+                                    let pay_head = format!("{:02x?}", &packet[48..pay_end]);
+                                    tracing::debug!(
+                                        seq,
+                                        version,
+                                        bytes = packet.len(),
+                                        %src_ip,
+                                        %dst_ip,
+                                        src_port = sp,
+                                        dst_port = dp,
+                                        udp_len = ulen,
+                                        udp_csum = format_args!("0x{ucsum:04x}"),
+                                        %pay_head,
+                                        "packet_mux UDP v6 TX"
+                                    );
+                                } else {
+                                    tracing::debug!(seq, version, bytes = packet.len(), "packet_mux UDP TX");
+                                }
+                            }
+                        }
+                    }
                     pending_send.set(Some(send_mux_packet(
                         sender.clone(),
                         packet,
                         None,
                         Some(queue_entry),
                     )));
+                } else {
+                    static REJECTED_TX_SEQ: std::sync::atomic::AtomicU32 =
+                        std::sync::atomic::AtomicU32::new(0);
+                    let seq = REJECTED_TX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if seq <= 10 || seq % 50 == 0 {
+                        let version = packet.first().map(|b| b >> 4).unwrap_or(0);
+                        let proto = if version == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+                        tracing::warn!(seq, bytes = packet.len(), version, ?proto, "packet_mux rejected proxy TX packet");
+                    }
                 }
                 // Rejected packets and cancelled admissions release accounting by RAII.
             }
@@ -1177,7 +1263,34 @@ async fn run_packet_mux(
                 let mut proxy_batch = Vec::new();
                 let mut copied_bytes = 0;
                 while let Some(packet) = batch.pop_front() {
+                    let pkt_len = packet.len();
+                    let pkt_ver = packet.first().map(|b| b >> 4).unwrap_or(0);
+                    let pkt_proto = if pkt_ver == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+                    let pkt_ports = if pkt_ver == 4 && packet.len() >= 24 {
+                        let ihl = usize::from(packet[0] & 0x0f) * 4;
+                        if packet.len() >= ihl + 4 {
+                            Some((
+                                u16::from_be_bytes([packet[ihl], packet[ihl + 1]]),
+                                u16::from_be_bytes([packet[ihl + 2], packet[ihl + 3]]),
+                            ))
+                        } else {
+                            None
+                        }
+                    } else if pkt_ver == 6 && packet.len() >= 44 {
+                        Some((
+                            u16::from_be_bytes([packet[40], packet[41]]),
+                            u16::from_be_bytes([packet[42], packet[43]]),
+                        ))
+                    } else {
+                        None
+                    };
                     let Some(routed) = flows.route_owned_incoming(packet) else {
+                        static UNMATCHED_RX_SEQ: std::sync::atomic::AtomicU32 =
+                            std::sync::atomic::AtomicU32::new(0);
+                        let seq = UNMATCHED_RX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if seq <= 10 || seq % 50 == 0 {
+                            tracing::warn!(seq, pkt_len, pkt_ver, ?pkt_proto, ?pkt_ports, "packet_mux dropped unmatched incoming RX");
+                        }
                         continue;
                     };
                     copied_bytes += routed.copied_bytes;
@@ -1187,6 +1300,20 @@ async fn run_packet_mux(
                             .push_back(packet)
                             .expect("a subset fits the original bounded batch"),
                         PacketOrigin::Proxy => {
+                            if !logged_first_proxy_rx {
+                                logged_first_proxy_rx = true;
+                                let version = packet.first().map(|b| b >> 4).unwrap_or(0);
+                                let proto = if version == 4 { packet.get(9).copied() } else { packet.get(6).copied() };
+                                tracing::info!(bytes = packet.len(), version, ?proto, "packet_mux first proxy RX delivered");
+                            }
+                            if pkt_proto == Some(17) && tracing::enabled!(tracing::Level::DEBUG) {
+                                static UDP_RX_SEQ: std::sync::atomic::AtomicU32 =
+                                    std::sync::atomic::AtomicU32::new(0);
+                                let seq = UDP_RX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                                if seq <= 12 || seq % 50 == 0 {
+                                    tracing::debug!(seq, pkt_len, pkt_ver, ?pkt_ports, "packet_mux UDP proxy RX delivered");
+                                }
+                            }
                             let entry = proxy_incoming_metrics.start_entry(packet.len());
                             proxy_batch.push((packet, entry));
                         }

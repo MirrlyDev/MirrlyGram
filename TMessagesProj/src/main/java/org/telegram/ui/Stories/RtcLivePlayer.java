@@ -273,7 +273,7 @@ public class RtcLivePlayer extends LivePlayer implements AudioManager.OnAudioFoc
         if (destroyed) return;
 
         Instance.Proxy voipProxy = null;
-        if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabled()) {
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isVoipProxyEnabledForCall(true)) {
             if (!acquiredVoipProxy) {
                 if (org.telegram.messenger.mirrly.masque.MasqueProxyController.acquireForCall(org.telegram.messenger.ApplicationLoader.applicationContext)) {
                     acquiredVoipProxy = true;

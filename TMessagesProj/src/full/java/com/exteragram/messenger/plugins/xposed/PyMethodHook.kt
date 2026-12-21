@@ -21,6 +21,7 @@ import com.exteragram.messenger.plugins.PluginsController
 import com.exteragram.messenger.plugins.hooks.HookFilter
 import de.robv.android.xposed.XC_MethodHook
 import org.telegram.messenger.FileLog
+import org.telegram.messenger.mirrly.MirrlyBottomBarPluginRegistry
 
 class PyMethodHook : XC_MethodHook, AutoCloseable {
     private val pluginId: String
@@ -117,7 +118,12 @@ class PyMethodHook : XC_MethodHook, AutoCloseable {
             if (!executeFilters(beforeHookedFilters, param, true)) {
                 return
             }
-            callback.call(param)
+            val prevPluginId = MirrlyBottomBarPluginRegistry.enterPluginHookScope(pluginId)
+            try {
+                callback.call(param)
+            } finally {
+                MirrlyBottomBarPluginRegistry.exitPluginHookScope(prevPluginId)
+            }
         } catch (t: Throwable) {
             handleHookError("beforeHookedMethod", t)
         }
@@ -136,7 +142,12 @@ class PyMethodHook : XC_MethodHook, AutoCloseable {
             if (!executeFilters(afterHookedFilters, param, false)) {
                 return
             }
-            callback.call(param)
+            val prevPluginId = MirrlyBottomBarPluginRegistry.enterPluginHookScope(pluginId)
+            try {
+                callback.call(param)
+            } finally {
+                MirrlyBottomBarPluginRegistry.exitPluginHookScope(prevPluginId)
+            }
         } catch (t: Throwable) {
             handleHookError("afterHookedMethod", t)
         }

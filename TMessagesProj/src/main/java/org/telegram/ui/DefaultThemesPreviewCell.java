@@ -107,7 +107,17 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
                 }
             }
 
-            Theme.switchThemeWithReveal(info, false, accentId, view);
+            if (info != null) {
+                SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
+                editor.putString(currentType == ThemeActivity.THEME_TYPE_NIGHT || info.isDark() ? "lastDarkTheme" : "lastDayTheme", info.getKey());
+                editor.commit();
+            }
+
+            if (currentType != ThemeActivity.THEME_TYPE_NIGHT) {
+                Theme.turnOffAutoNight(parentFragment);
+            }
+
+            Theme.switchThemeWithReveal(info, currentType == ThemeActivity.THEME_TYPE_NIGHT, accentId, view);
 
             selectedPosition = position;
             for (int i = 0; i < adapter.items.size(); i++) {
@@ -122,14 +132,6 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
                 }
             }
             ((ThemeSmallPreviewView) view).playEmojiAnimation();
-
-            if (info != null) {
-                SharedPreferences.Editor editor = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE).edit();
-                editor.putString(currentType == ThemeActivity.THEME_TYPE_NIGHT || info.isDark() ? "lastDarkTheme" : "lastDayTheme", info.getKey());
-                editor.commit();
-            }
-
-            Theme.turnOffAutoNight(parentFragment);
         });
 
         progressView = new FlickerLoadingView(getContext(), null);
@@ -221,10 +223,9 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
                             dayNightCell.setTextAndIcon(LocaleController.getString(R.string.SettingsSwitchToDayMode), darkThemeDrawable, true);
                             dayNightCell.imageLeft += 2;
                         }
-
-                        Theme.turnOffAutoNight(parentFragment);
                     };
 
+                    Theme.turnOffAutoNight(parentFragment);
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.needSetDayNightTheme, themeInfo, false, pos, -1, toDark, dayNightCell.getImageView(), dayNightCell, then);
                 }
             });
@@ -396,6 +397,7 @@ public class DefaultThemesPreviewCell extends LinearLayout implements Theme.Colo
             if (themeInfo == Theme.getActiveTheme()) {
                 return;
             }
+            Theme.turnOffAutoNight(parentFragment);
             Theme.switchThemeWithReveal(themeInfo, false, -1, null);
         }
     }

@@ -35,6 +35,7 @@ public:
     uint32_t retryCount = 0;
     bool failedBySalt = false;
     int32_t failedByFloodWait = 0;
+    uint16_t floodWaitCount = 0;
     bool awaitingIntegrityCheck = false;
     bool awaitingCaptchaCheck = false;
     int32_t captchaCheckGeneration = 0;

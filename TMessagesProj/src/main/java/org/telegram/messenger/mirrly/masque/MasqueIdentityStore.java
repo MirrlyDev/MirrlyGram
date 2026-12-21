@@ -38,6 +38,8 @@ public final class MasqueIdentityStore {
     private static final String DIR_NAME = "mirrly_masque";
     private static final String FILE_NAME = "identity_v1.enc";
     private static final String TMP_FILE_NAME = "identity_v1.enc.tmp";
+    private static final String WG_FILE_NAME = "wg_identity_v1.enc";
+    private static final String WG_TMP_FILE_NAME = "wg_identity_v1.enc.tmp";
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String KEYSTORE_ALIAS = "mirrly_masque_identity_key_v1";
     private static final String CIPHER_ALGORITHM = "AES/GCM/NoPadding";
@@ -46,10 +48,13 @@ public final class MasqueIdentityStore {
     private static final int GCM_TAG_BITS = 128;
     private static final int MAX_FILE_BYTES = 512 * 1024;
     private static final byte[] AAD_BYTES = "mirrlygram-masque-identity-v1".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] WG_AAD_BYTES = "mirrlygram-wg-identity-v1".getBytes(StandardCharsets.UTF_8);
 
     private static final Object LOCK = new Object();
     private static volatile @Nullable IdentityEnvelope cachedEnvelope;
     private static volatile boolean cacheLoaded;
+    private static volatile @Nullable byte[] cachedWgIdentityBytes;
+    private static volatile boolean wgCacheLoaded;
 
     private MasqueIdentityStore() {
     }
@@ -221,18 +226,123 @@ public final class MasqueIdentityStore {
         synchronized (LOCK) {
             cachedEnvelope = null;
             cacheLoaded = true;
+            cachedWgIdentityBytes = null;
+            wgCacheLoaded = true;
             File dir = getStorageDir(context, false);
             if (dir != null) {
-                File tmp = new File(dir, TMP_FILE_NAME);
-                if (tmp.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    tmp.delete();
+                for (String name : new String[]{TMP_FILE_NAME, FILE_NAME, WG_TMP_FILE_NAME, WG_FILE_NAME}) {
+                    File file = new File(dir, name);
+                    if (file.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                    }
                 }
-                File file = new File(dir, FILE_NAME);
-                if (file.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    file.delete();
+            }
+        }
+    }
+
+    @Nullable
+    public static byte[] loadWgIdentityBytes(@Nullable Context context) {
+        synchronized (LOCK) {
+            if (wgCacheLoaded) {
+                return cachedWgIdentityBytes != null ? cachedWgIdentityBytes.clone() : null;
+            }
+            wgCacheLoaded = true;
+            File dir = getStorageDir(context, false);
+            if (dir == null) {
+                return null;
+            }
+            File file = new File(dir, WG_FILE_NAME);
+            if (!file.exists()) {
+                return null;
+            }
+            byte[] raw = readBounded(file);
+            if (raw == null || raw.length < 18 || raw[0] != FORMAT_VERSION) {
+                return null;
+            }
+            int ivLen = raw[1] & 0xFF;
+            if (ivLen == 0 || 2 + ivLen >= raw.length) {
+                return null;
+            }
+            try {
+                SecretKey key = getOrCreateSecretKey(false);
+                if (key == null) {
+                    return null;
                 }
+                byte[] iv = new byte[ivLen];
+                System.arraycopy(raw, 2, iv, 0, ivLen);
+                int cipherLen = raw.length - 2 - ivLen;
+                byte[] ciphertext = new byte[cipherLen];
+                System.arraycopy(raw, 2 + ivLen, ciphertext, 0, cipherLen);
+
+                Cipher cipher = Cipher.getInstance(CIPHER_ALGORITHM);
+                cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_BITS, iv));
+                cipher.updateAAD(WG_AAD_BYTES);
+                byte[] plain = cipher.doFinal(ciphertext);
+                cachedWgIdentityBytes = plain;
+                return plain.clone();
+            } catch (AEADBadTagException | KeyPermanentlyInvalidatedException e) {
+                FileLog.e("MasqueIdentityStore: stored WG identity corrupted, clearing");
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+                cachedWgIdentityBytes = null;
+                return null;
+            } catch (Throwable t) {
+                FileLog.e("MasqueIdentityStore: failed to load WG identity: " + t.getClass().getSimpleName());
+                return null;
+            }
+        }
+    }
+
+    public static boolean saveWgIdentityBytes(@Nullable Context context, @Nullable byte[] wgJsonBytes) {
+        if (wgJsonBytes == null || wgJsonBytes.length == 0 || wgJsonBytes.length > MAX_FILE_BYTES) {
+            return false;
+        }
+        Context appContext = resolveContext(context);
+        if (appContext == null) {
+            return false;
+        }
+        synchronized (LOCK) {
+            try {
+                File dir = getStorageDir(appContext, true);
+                if (dir == null) {
+                    return false;
+                }
+                SecretKey key = getOrCreateSecretKey(true);
+                if (key == null) {
+                    return false;
+                }
+                Cipher cipher = Cipher.getInstance(CIPHER_ALGORITHM);
+                cipher.init(Cipher.ENCRYPT_MODE, key);
+                cipher.updateAAD(WG_AAD_BYTES);
+                byte[] iv = cipher.getIV();
+                byte[] ciphertext = cipher.doFinal(wgJsonBytes);
+                if (iv == null || iv.length == 0 || iv.length > 255) {
+                    throw new GeneralSecurityException("Invalid GCM IV length");
+                }
+                File tmpFile = new File(dir, WG_TMP_FILE_NAME);
+                File dstFile = new File(dir, WG_FILE_NAME);
+                try (FileOutputStream fos = new FileOutputStream(tmpFile, false)) {
+                    fos.write(FORMAT_VERSION);
+                    fos.write(iv.length & 0xFF);
+                    fos.write(iv);
+                    fos.write(ciphertext);
+                    fos.flush();
+                    fos.getFD().sync();
+                }
+                if (dstFile.exists() && !tmpFile.renameTo(dstFile)) {
+                    if (!dstFile.delete() || !tmpFile.renameTo(dstFile)) {
+                        throw new IOException("Unable to replace encrypted WG identity file");
+                    }
+                } else if (!dstFile.exists() && !tmpFile.renameTo(dstFile)) {
+                    throw new IOException("Unable to commit encrypted WG identity file");
+                }
+                cachedWgIdentityBytes = wgJsonBytes.clone();
+                wgCacheLoaded = true;
+                return true;
+            } catch (Throwable t) {
+                FileLog.e("MasqueIdentityStore: failed to save encrypted WG identity: " + t.getClass().getSimpleName());
+                return false;
             }
         }
     }

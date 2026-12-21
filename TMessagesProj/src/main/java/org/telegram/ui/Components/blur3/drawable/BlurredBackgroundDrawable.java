@@ -325,13 +325,20 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
             ((BlurredBackgroundColorProviderThemed) colorProvider).updateColors();
         }
 
+        final GlassSettings gs = getGlassSettings();
+        final float shadowScale = gs.shadowScale;
         backgroundColor = colorProvider.getBackgroundColor();
-        shadowColor = colorProvider.getShadowColor();
+        int rawShadow = colorProvider.getShadowColor();
+        if (rawShadow == 0 && shadowScale > 1.02f && Theme.isCurrentThemeDark()) {
+            shadowColor = scaleRimColor(0x28000000, shadowScale - 1.0f);
+        } else {
+            shadowColor = scaleRimColor(rawShadow, shadowScale);
+        }
         strokeColorTop = colorProvider.getStrokeColorTop();
         strokeColorBottom = colorProvider.getStrokeColorBottom();
         // the outline and the shadow may follow the theme too (e.g. compact mode's glass)
-        outlineShadowColor = colorProvider.getOutlineShadowColor();
-        outlineColor = colorProvider.getOutlineColor();
+        outlineShadowColor = scaleRimColor(colorProvider.getOutlineShadowColor(), shadowScale);
+        outlineColor = scaleRimColor(colorProvider.getOutlineColor(), shadowScale);
         outlineWidth = colorProvider.getOutlineWidth();
         if (colorProvider instanceof BlurredBackgroundProvider) {
             final BlurredBackgroundProvider provider = (BlurredBackgroundProvider) colorProvider;
@@ -1351,13 +1358,14 @@ public class BlurredBackgroundDrawable extends GlassDrawable implements Theme.Co
                 } else {
                     liquidGlassEffect.clearArrow();
                 }
+                final float effectiveIor = Math.max(1.02f, Math.min(2.20f, boundProps.liquidIndex * gs.refractIndexScale));
                 liquidGlassEffect.update(
                     body.width(), body.height(),
                     body.left - b.left, body.top - b.top,
                     boundProps.shaderRadii[0], boundProps.shaderRadii[2], boundProps.shaderRadii[4], boundProps.shaderRadii[6],
                     thickness,
                     boundProps.liquidIntensity * gs.refractScale,
-                    boundProps.liquidIndex,
+                    effectiveIor,
                     backgroundColor,
                     originX - sL, originY - sT,
                     downsample

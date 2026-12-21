@@ -49,6 +49,7 @@ public final class MirrlyBlockedUsersController {
 
     private final int currentAccount;
     private final Set<Long> blockedPeers = ConcurrentHashMap.newKeySet();
+    private final Set<String> revealedReplyKeys = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, Boolean> pendingDelta = new ConcurrentHashMap<>();
     private final Object cacheLock = new Object();
 
@@ -183,27 +184,43 @@ public final class MirrlyBlockedUsersController {
     }
 
     public void syncFullBlockedList(boolean force) {
+        syncFullBlockedList(force, null);
+    }
+
+    public void syncFullBlockedList(boolean force, @Nullable Runnable onComplete) {
         ensureCacheLoaded();
         if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
+            if (onComplete != null) {
+                AndroidUtilities.runOnUIThread(onComplete);
+            }
             return;
         }
         long now = SystemClock.elapsedRealtime();
         if (!force && lastFullSyncElapsedMs > 0 && (now - lastFullSyncElapsedMs) < MIN_SYNC_INTERVAL_MS) {
+            if (onComplete != null) {
+                AndroidUtilities.runOnUIThread(onComplete);
+            }
             return;
         }
         synchronized (this) {
             if (syncing) {
+                if (onComplete != null) {
+                    AndroidUtilities.runOnUIThread(onComplete);
+                }
                 return;
             }
             syncing = true;
             pendingDelta.clear();
         }
-        fetchBlockedPage(0, 0, new HashSet<>(), -1);
+        fetchBlockedPage(0, 0, new HashSet<>(), -1, onComplete);
     }
 
-    private void fetchBlockedPage(int offset, int pageIndex, HashSet<Long> accumulated, int knownTotal) {
+    private void fetchBlockedPage(int offset, int pageIndex, HashSet<Long> accumulated, int knownTotal, @Nullable Runnable onComplete) {
         if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
             syncing = false;
+            if (onComplete != null) {
+                AndroidUtilities.runOnUIThread(onComplete);
+            }
             return;
         }
         TLRPC.TL_contacts_getBlocked req = new TLRPC.TL_contacts_getBlocked();
@@ -212,6 +229,9 @@ public final class MirrlyBlockedUsersController {
         ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
             if (error != null || !(response instanceof TLRPC.contacts_Blocked)) {
                 syncing = false;
+                if (onComplete != null) {
+                    AndroidUtilities.runOnUIThread(onComplete);
+                }
                 return;
             }
             TLRPC.contacts_Blocked res = (TLRPC.contacts_Blocked) response;
@@ -229,7 +249,7 @@ public final class MirrlyBlockedUsersController {
                     && (pageIndex + 1) < SYNC_MAX_PAGES
                     && (res.count <= 0 || (offset + res.blocked.size()) < res.count);
             if (hasMore) {
-                fetchBlockedPage(offset + res.blocked.size(), pageIndex + 1, accumulated, total);
+                fetchBlockedPage(offset + res.blocked.size(), pageIndex + 1, accumulated, total, onComplete);
                 return;
             }
             boolean changed;
@@ -259,6 +279,9 @@ public final class MirrlyBlockedUsersController {
             saveCacheAsync();
             if (changed) {
                 postUpdatedNotification();
+            }
+            if (onComplete != null) {
+                AndroidUtilities.runOnUIThread(onComplete);
             }
         });
     }
@@ -343,6 +366,7 @@ public final class MirrlyBlockedUsersController {
     public void onCleanup() {
         synchronized (this) {
             blockedPeers.clear();
+            revealedReplyKeys.clear();
             pendingDelta.clear();
             syncing = false;
             lastFullSyncElapsedMs = 0L;
@@ -393,6 +417,13 @@ public final class MirrlyBlockedUsersController {
 
     public static boolean shouldHidePeer(int account, long peerId) {
         return MirrlyConfig.isHideBlockedUsers() && isPeerBlocked(account, peerId);
+    }
+
+    public static boolean shouldHideSearchObject(int account, @Nullable Object obj) {
+        if (!MirrlyConfig.isHideBlockedUsers() || !MirrlyConfig.isHideBlockedInSearch() || obj == null) {
+            return false;
+        }
+        return shouldHideObject(account, obj);
     }
 
     public static boolean shouldHideObject(int account, @Nullable Object obj) {
@@ -455,7 +486,18 @@ public final class MirrlyBlockedUsersController {
         if (messageObject.isDateObject || messageObject.isSponsored()) {
             return false;
         }
-        return shouldHideMessage(account, messageObject.messageOwner);
+        if (shouldHideMessage(account, messageObject.messageOwner)) {
+            return true;
+        }
+        if (MirrlyConfig.getHideBlockedRepliesMode() == MirrlyConfig.BLOCKED_REPLIES_HIDE_WHOLE) {
+            long selfId = UserConfig.getInstance(account).getClientUserId();
+            if (selfId == 0L || messageObject.getDialogId() != selfId) {
+                if (isReplyTargetBlocked(account, messageObject)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean shouldHideMessage(int account, @Nullable TLRPC.Message msg) {
@@ -476,17 +518,21 @@ public final class MirrlyBlockedUsersController {
             return true;
         }
 
-        if (msg.action instanceof TLRPC.TL_messageActionChatAddUser) {
-            TLRPC.TL_messageActionChatAddUser addAction = (TLRPC.TL_messageActionChatAddUser) msg.action;
-            if (addAction.users != null && addAction.users.size() == 1) {
-                Long addedUid = addAction.users.get(0);
-                if (addedUid != null && isPeerBlocked(account, addedUid)) {
+        if (MirrlyConfig.isHideBlockedServiceActions()) {
+            if (msg.action instanceof TLRPC.TL_messageActionChatAddUser) {
+                TLRPC.TL_messageActionChatAddUser addAction = (TLRPC.TL_messageActionChatAddUser) msg.action;
+                if (addAction.users != null) {
+                    for (int i = 0, n = addAction.users.size(); i < n; i++) {
+                        Long addedUid = addAction.users.get(i);
+                        if (addedUid != null && isPeerBlocked(account, addedUid)) {
+                            return true;
+                        }
+                    }
+                }
+            } else if (msg.action instanceof TLRPC.TL_messageActionChatDeleteUser) {
+                if (isPeerBlocked(account, msg.action.user_id)) {
                     return true;
                 }
-            }
-        } else if (msg.action instanceof TLRPC.TL_messageActionChatDeleteUser) {
-            if (isPeerBlocked(account, msg.action.user_id)) {
-                return true;
             }
         }
 
@@ -503,19 +549,20 @@ public final class MirrlyBlockedUsersController {
                     return true;
                 }
             }
+            if (MirrlyConfig.getHideBlockedRepliesMode() == MirrlyConfig.BLOCKED_REPLIES_HIDE_WHOLE
+                    && msg.reply_to != null && msg.reply_to.reply_from != null && msg.reply_to.reply_from.from_id != null) {
+                long replyAuthorId = DialogObject.getPeerDialogId(msg.reply_to.reply_from.from_id);
+                if (replyAuthorId != 0L && isPeerBlocked(account, replyAuthorId)) {
+                    return true;
+                }
+            }
         }
 
         return false;
     }
 
-    public static boolean shouldMaskReply(int account, @Nullable MessageObject messageObject) {
-        if (!MirrlyConfig.isHideBlockedUsers() || !MirrlyConfig.isHideBlockedRepliesForwards()
-                || messageObject == null || messageObject.messageOwner == null
-                || !UserConfig.isValidAccount(account)) {
-            return false;
-        }
-        long selfId = UserConfig.getInstance(account).getClientUserId();
-        if (selfId != 0L && messageObject.getDialogId() == selfId) {
+    private static boolean isReplyTargetBlocked(int account, @Nullable MessageObject messageObject) {
+        if (messageObject == null || messageObject.messageOwner == null || !UserConfig.isValidAccount(account)) {
             return false;
         }
         if (messageObject.replyMessageObject != null && shouldHideMessage(account, messageObject.replyMessageObject)) {
@@ -537,5 +584,34 @@ public final class MirrlyBlockedUsersController {
             }
         }
         return false;
+    }
+
+    private static String buildRevealKey(long dialogId, int msgId) {
+        return dialogId + ":" + msgId;
+    }
+
+    public static boolean revealMaskedReplyOnce(int account, @Nullable MessageObject messageObject) {
+        if (messageObject == null || !shouldMaskReply(account, messageObject)) {
+            return false;
+        }
+        getInstance(account).revealedReplyKeys.add(buildRevealKey(messageObject.getDialogId(), messageObject.getId()));
+        return true;
+    }
+
+    public static boolean shouldMaskReply(int account, @Nullable MessageObject messageObject) {
+        if (!MirrlyConfig.isHideBlockedUsers()
+                || MirrlyConfig.getHideBlockedRepliesMode() != MirrlyConfig.BLOCKED_REPLIES_MASK
+                || messageObject == null || messageObject.messageOwner == null
+                || !UserConfig.isValidAccount(account)) {
+            return false;
+        }
+        long selfId = UserConfig.getInstance(account).getClientUserId();
+        if (selfId != 0L && messageObject.getDialogId() == selfId) {
+            return false;
+        }
+        if (getInstance(account).revealedReplyKeys.contains(buildRevealKey(messageObject.getDialogId(), messageObject.getId()))) {
+            return false;
+        }
+        return isReplyTargetBlocked(account, messageObject);
     }
 }

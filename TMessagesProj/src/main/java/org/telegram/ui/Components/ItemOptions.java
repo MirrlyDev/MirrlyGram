@@ -410,10 +410,8 @@ public class ItemOptions {
         });
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -445,10 +443,8 @@ public class ItemOptions {
 
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
     }
 
     public ItemOptions addCheckedIf(boolean condition, boolean checked, CharSequence text, Runnable onClickListener) {
@@ -531,10 +527,8 @@ public class ItemOptions {
         }
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -564,10 +558,8 @@ public class ItemOptions {
 
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return subItem;
     }
@@ -640,10 +632,8 @@ public class ItemOptions {
 
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -715,10 +705,8 @@ public class ItemOptions {
         });
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -781,10 +769,8 @@ public class ItemOptions {
         });
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -822,10 +808,8 @@ public class ItemOptions {
         });
         if (minWidthDp > 0) {
             subItem.setMinimumWidth(dp(minWidthDp));
-            addView(subItem, LayoutHelper.createLinear(minWidthDp, LayoutHelper.WRAP_CONTENT));
-        } else {
-            addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
         }
+        addView(subItem, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
 
         return this;
     }
@@ -1422,12 +1406,18 @@ public class ItemOptions {
                 }
             }
         } else if (minWidthDp > 0) {
-            for (int j = 0; j < layout.getChildCount() - 1; ++j) {
-                View child = j == layout.getChildCount() - 1 ? lastLayout : layout.getChildAt(j);
-                if (child instanceof ActionBarPopupWindow.ActionBarPopupWindowLayout) {
-                    ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout = (ActionBarPopupWindow.ActionBarPopupWindowLayout) child;
-                    for (int i = 0; i < popupLayout.getItemsCount(); ++i) {
-                        popupLayout.getItemAt(i).setMinimumWidth(dp(minWidthDp));
+            if (layout == lastLayout) {
+                for (int i = 0; i < lastLayout.getItemsCount(); ++i) {
+                    lastLayout.getItemAt(i).setMinimumWidth(dp(minWidthDp));
+                }
+            } else {
+                for (int j = 0; j < layout.getChildCount(); ++j) {
+                    View child = layout.getChildAt(j);
+                    if (child instanceof ActionBarPopupWindow.ActionBarPopupWindowLayout) {
+                        ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout = (ActionBarPopupWindow.ActionBarPopupWindowLayout) child;
+                        for (int i = 0; i < popupLayout.getItemsCount(); ++i) {
+                            popupLayout.getItemAt(i).setMinimumWidth(dp(minWidthDp));
+                        }
                     }
                 }
             }

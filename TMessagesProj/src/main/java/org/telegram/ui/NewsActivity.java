@@ -54,6 +54,7 @@ import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.tgnet.TLObject;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.tgnet.tl.TL_feed;
@@ -192,6 +193,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (!super.onFragmentCreate()) return false;
         getNotificationCenter().addWeakObserver(this, NotificationCenter.channelNewsUpdated);
         getNotificationCenter().addWeakObserver(this, NotificationCenter.didReceiveNewMessages);
+        NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.mirrlyBottomBarConfigChanged);
         for (int i = 0; i < reads.length; i++) reads[i] = new FeedReports.Reads(currentAccount, surface(i));
         AndroidUtilities.runOnUIThread(telemetryTick, 100);
         FeedReports.resume(currentAccount);
@@ -199,6 +201,10 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
     }
 
     @Override public void didReceivedNotification(int id, int account, Object... args) {
+        if (id == NotificationCenter.mirrlyBottomBarConfigChanged) {
+            updateInterestsButton(false);
+            return;
+        }
         if (id == NotificationCenter.channelNewsUpdated) {
             loadFeed(1, true);
         } else if (id == NotificationCenter.didReceiveNewMessages) {
@@ -389,7 +395,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         loadCategories();
         Bulletin.addDelegate(this, new Bulletin.Delegate() {
             @Override public int getBottomOffset(int tag) {
-                return navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS + (isInterestsButtonVisible() ? 60 : 0));
+                return navigationBarHeight + dp(getMainTabsBottomOffsetDp() + (isInterestsButtonVisible() ? 60 : 0));
             }
         });
         return root;
@@ -995,8 +1001,12 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         updateInterestsButton(true);
     }
 
+    private int getMainTabsBottomOffsetDp() {
+        return MirrlyInterfaceConfig.isBottomBarCompletelyHidden() ? 0 : DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS;
+    }
+
     private int getListBottomPadding(int page) {
-        int padding = navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS + (isInterestsButtonVisible() ? 60 : 0));
+        int padding = navigationBarHeight + dp(getMainTabsBottomOffsetDp() + (isInterestsButtonVisible() ? 60 : 0));
         return page == SEARCH ? Math.max(padding, imeHeight) : padding;
     }
 
@@ -1039,7 +1049,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
             saveInterestsButton.setCount(selectedCategories.size(), animated);
             saveInterestsPill.setContentDescription(getString(R.string.NewsSaveInterests) + ", " + selectedCategories.size());
             FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) saveInterestsPill.getLayoutParams();
-            params.bottomMargin = navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
+            params.bottomMargin = navigationBarHeight + dp(getMainTabsBottomOffsetDp());
             saveInterestsPill.setLayoutParams(params);
         }
         for (int i = 0; i < feeds.length; i++) {
@@ -1157,6 +1167,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         if (searchRunnable != null) AndroidUtilities.cancelRunOnUIThread(searchRunnable);
         getNotificationCenter().removeObserver(this, NotificationCenter.channelNewsUpdated);
         getNotificationCenter().removeObserver(this, NotificationCenter.didReceiveNewMessages);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyBottomBarConfigChanged);
         Bulletin.removeDelegate(this);
         super.onFragmentDestroy();
         for (FeedState state : feeds) {
@@ -1201,7 +1212,7 @@ public class NewsActivity extends BaseFragment implements MainTabsActivity.TabFr
         int[] location = new int[2];
         fragmentView.getLocationInWindow(location);
         int insetTop = location[1] + getHeaderHeight();
-        int insetBottom = fragmentView.getRootView().getHeight() - location[1] - fragmentView.getHeight() + navigationBarHeight + dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS);
+        int insetBottom = fragmentView.getRootView().getHeight() - location[1] - fragmentView.getHeight() + navigationBarHeight + dp(getMainTabsBottomOffsetDp());
         int available = fragmentView.getRootView().getHeight() - insetTop - insetBottom;
         int width = cell.getWidth(), height = cell.getHeight();
         float scale = Math.min((width - dp(32)) / (float) width, (available - menuHeight - dp(32)) / (float) height);

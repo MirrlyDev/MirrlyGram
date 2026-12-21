@@ -90,6 +90,7 @@ import org.telegram.utils.settings.SharedSettings;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.browser.Browser;
+import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
@@ -220,14 +221,20 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             .add(NotificationCenter.updateInterfaces)
             .add(NotificationCenter.starBalanceUpdated)
             .add(NotificationCenter.newSuggestionsAvailable)
-            .add(NotificationCenter.mirrlyPhonePrivacyChanged);
+            .add(NotificationCenter.mirrlyPhonePrivacyChanged)
+            .addGlobal(NotificationCenter.mirrlyBottomBarConfigChanged);
 
         if (arguments != null) {
             hasMainTabs = arguments.getBoolean("hasMainTabs", false);
         }
 
-        additionNavigationBarHeight = hasMainTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
+        updateMainTabsOffsets();
         return super.onFragmentCreate();
+    }
+
+    private void updateMainTabsOffsets() {
+        final boolean showTabs = hasMainTabs && !MirrlyInterfaceConfig.isBottomBarCompletelyHidden();
+        additionNavigationBarHeight = showTabs ? dp(DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS) : 0;
     }
 
     private boolean ignoreClearViews;
@@ -478,13 +485,30 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         subtitleView.setEllipsize(TextUtils.TruncateAt.END);
         subtitleView.setOnClickListener(v -> {
             TLRPC.User user = getUserConfig().getCurrentUser();
-            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, ownPhoneTempRevealed);
-            if (resolved.canCopy) {
-                AndroidUtilities.vibrateCursor(v);
-                MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
-            } else if (resolved.hiddenLabel) {
+            MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_SETTINGS_HEADER
+            );
+            MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, user, ownPhoneTempRevealed, MirrlyPhonePrivacyManager.SCOPE_SETTINGS_HEADER
+            );
+            if (resolved.copyBlockedByPolicy) {
                 AndroidUtilities.shakeViewSpring(subtitleContainer, 4f);
                 BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.error, LocaleController.getString(R.string.MirrlyPhoneCopyBlockedToast)).show();
+            } else if (resolved.canCopy) {
+                AndroidUtilities.vibrateCursor(v);
+                MirrlyUiKit.copyTextWithBulletin(this, resolved.copyValue, getString(R.string.PhoneCopied), null, resourceProvider);
+            } else if (resolved.hiddenLabel || resolved.spoilered || resolved.masked) {
+                if (baseResolved.canEyeToggle) {
+                    AndroidUtilities.vibrateCursor(v);
+                    ownPhoneTempRevealed = true;
+                    MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+                    setInfo(user, true);
+                } else {
+                    AndroidUtilities.shakeViewSpring(subtitleContainer, 4f);
+                    BotWebViewVibrationEffect.APP_ERROR.vibrate();
+                    BulletinFactory.of(this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyPhoneEyeDisabledHint)).show();
+                }
             }
         });
 
@@ -495,11 +519,19 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         subtitleEyeButton.setVisibility(View.GONE);
         ScaleStateListAnimator.apply(subtitleEyeButton, 0.08f, 1.4f);
         subtitleEyeButton.setOnClickListener(v -> {
-            if (!MirrlyPhonePrivacyManager.isOwnHidden(currentAccount)) {
+            MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                    currentAccount, getUserConfig().getCurrentUser(), false, MirrlyPhonePrivacyManager.SCOPE_SETTINGS_HEADER
+            );
+            if (!baseResolved.canEyeToggle) {
                 return;
             }
             AndroidUtilities.vibrateCursor(v);
             ownPhoneTempRevealed = !ownPhoneTempRevealed;
+            if (ownPhoneTempRevealed) {
+                MirrlyPhonePrivacyManager.grantTempReveal(currentAccount);
+            } else {
+                MirrlyPhonePrivacyManager.revokeTempReveal(currentAccount);
+            }
             setInfo(getUserConfig().getCurrentUser(), true);
         });
 
@@ -570,8 +602,15 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             if (listView != null) {
                 listView.adapter.update(true);
             }
+        } else if (id == NotificationCenter.mirrlyBottomBarConfigChanged) {
+            updateMainTabsOffsets();
+            checkUi_listViewPadding();
         } else if (id == NotificationCenter.mirrlyPhonePrivacyChanged) {
-            if (!MirrlyPhonePrivacyManager.isOwnHidden(currentAccount)) {
+            int reason = args != null && args.length > 1 && args[1] instanceof Integer
+                    ? (Integer) args[1]
+                    : MirrlyPhonePrivacyManager.REASON_SETTINGS_CHANGED;
+            if (reason == MirrlyPhonePrivacyManager.REASON_TEMP_REVEAL_EXPIRED
+                    || !MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, ownPhoneTempRevealed)) {
                 ownPhoneTempRevealed = false;
             }
             setInfo(getUserConfig().getCurrentUser(), true);
@@ -597,13 +636,21 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         avatarView.setForUserOrChat(user, avatarDrawable);
         titleView.setText(UserObject.getUserName(user));
 
-        boolean isOwnHidden = MirrlyPhonePrivacyManager.isOwnHidden(currentAccount);
-        if (!isOwnHidden) {
+        MirrlyPhonePrivacyManager.ResolvedPhone baseResolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                currentAccount, user, false, MirrlyPhonePrivacyManager.SCOPE_SETTINGS_HEADER
+        );
+        if (!baseResolved.canEyeToggle) {
             ownPhoneTempRevealed = false;
         }
-        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(currentAccount, user, ownPhoneTempRevealed);
+        boolean effectiveRevealed = MirrlyPhonePrivacyManager.isTempRevealEffective(currentAccount, ownPhoneTempRevealed);
+        MirrlyPhonePrivacyManager.ResolvedPhone resolved = MirrlyPhonePrivacyManager.resolveSelfPhone(
+                currentAccount, user, effectiveRevealed, MirrlyPhonePrivacyManager.SCOPE_SETTINGS_HEADER
+        );
         final StringBuilder sb = new StringBuilder();
-        if (user != null) {
+        final boolean isBot = UserObject.isBot(user);
+        if (isBot) {
+            sb.append(UserObject.getBotStatus(user));
+        } else if (user != null) {
             sb.append(resolved.plainDisplayText);
         }
         final String username = UserObject.getPublicUsername(user);
@@ -635,11 +682,12 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
             subtitleView.setText(nextText);
         }
         if (subtitleEyeButton != null && subtitleEyeDrawable != null) {
-            subtitleEyeButton.setVisibility(isOwnHidden ? View.VISIBLE : View.GONE);
-            if (isOwnHidden) {
-                subtitleEyeDrawable.setSlashed(ownPhoneTempRevealed, animated);
+            boolean showEye = !isBot && baseResolved.canEyeToggle;
+            subtitleEyeButton.setVisibility(showEye ? View.VISIBLE : View.GONE);
+            if (showEye) {
+                subtitleEyeDrawable.setSlashed(effectiveRevealed, animated);
                 subtitleEyeButton.setContentDescription(LocaleController.getString(
-                        ownPhoneTempRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
+                        effectiveRevealed ? R.string.MirrlyPhoneHideDesc : R.string.MirrlyPhoneShowDesc
                 ));
             }
         }
@@ -874,7 +922,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 }
             ));
             items.add(UItem.asShadow(null));
-        } else if (suggestions.contains("VALIDATE_PHONE_NUMBER") && getUserConfig().getCurrentUser() != null) {
+        } else if (suggestions.contains("VALIDATE_PHONE_NUMBER") && getUserConfig().getCurrentUser() != null && !UserObject.isBot(getUserConfig().getCurrentUser())) {
             items.add(SuggestionCell.Factory.of(
                 MirrlyPhonePrivacyManager.resolveCheckPhoneBannerText(currentAccount, getUserConfig().getCurrentUser()),
                 replaceSingleTag(getString(R.string.CheckPhoneNumberInfo), () -> {
@@ -929,7 +977,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
                 102,
                 IconBackgroundColors.BLUE.top,
                 IconBackgroundColors.BLUE.bottom,
-                R.drawable.msg_plugins,
+                R.drawable.mirrly_settings_plugins,
                 getString(R.string.Plugins),
                 LocaleController.getString(R.string.MirrlySettingsPluginsSub)
         ));
@@ -1221,15 +1269,23 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         return false;
     }
 
+    private int statusBarHeight;
     private int navigationBarHeight;
     private int additionNavigationBarHeight;
+
+    private void checkUi_listViewPadding() {
+        if (listView != null) {
+            BaseFragmentSimpleGlass.setListViewParams(listView, statusBarHeight, navigationBarHeight, dp(12), additionNavigationBarHeight);
+        }
+    }
 
     @NonNull
     private WindowInsetsCompat onApplyWindowInsets(@NonNull View v, @NonNull WindowInsetsCompat insets) {
         final Insets systemInsets = AndroidUtilities.getDefaultWindowInsets(insets, false);
+        statusBarHeight = systemInsets.top;
         navigationBarHeight = systemInsets.bottom;
         updateActionBarFadeHeight(systemInsets.top);
-        BaseFragmentSimpleGlass.setListViewParams(listView, systemInsets.top, systemInsets.bottom, dp(12), additionNavigationBarHeight);
+        checkUi_listViewPadding();
         return WindowInsetsCompat.CONSUMED;
     }
 

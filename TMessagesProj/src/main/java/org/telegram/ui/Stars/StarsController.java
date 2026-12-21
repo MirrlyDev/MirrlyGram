@@ -199,6 +199,14 @@ public class StarsController {
     }
 
     public TL_stars.StarsAmount getBalance(boolean withMinus, Runnable loaded, boolean force) {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            balanceLoading = false;
+            balanceLoaded = true;
+            if (loaded != null) {
+                AndroidUtilities.runOnUIThread(loaded);
+            }
+            return balance;
+        }
         if ((!balanceLoaded || System.currentTimeMillis() - lastBalanceLoaded > 1000 * 60) && !balanceLoading || force) {
             balanceLoading = true;
             TL_stars.TL_payments_getStarsStatus req = new TL_stars.TL_payments_getStarsStatus();
@@ -610,6 +618,11 @@ public class StarsController {
         }
     }
     public void loadTransactions(int type) {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            loading[type] = false;
+            endReached[type] = true;
+            return;
+        }
         if (loading[type] || endReached[type]) {
             return;
         }
@@ -3773,6 +3786,11 @@ public class StarsController {
         }
 
         public void load() {
+            if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                loading = false;
+                endReached = true;
+                return;
+            }
             if (loading || endReached) return;
 
             boolean first = lastOffset == null;

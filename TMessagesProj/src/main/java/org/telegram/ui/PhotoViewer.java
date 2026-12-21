@@ -13892,10 +13892,26 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 MessageObject.getMedia(message.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(message.messageOwner).webpage != null
             ) {
                 if (message.isGif()) {
-                    return ImageLocation.getForDocument(message.getDocument());
+                    TLRPC.Document doc = message.getDocument();
+                    if (message.isMirrlyDeleted() && message.hasLocalSavedAttachFile()) {
+                        File docF = doc != null ? FileLoader.getInstance(currentAccount).getPathToAttach(doc, null, false, false) : null;
+                        if (docF == null || !docF.exists() || docF.length() <= 0) {
+                            return ImageLocation.getForPath(message.messageOwner.attachPath);
+                        }
+                    }
+                    return ImageLocation.getForDocument(doc);
                 } else {
                     TLRPC.FileLocation location;
                     TLRPC.PhotoSize sizeFull = FileLoader.getClosestPhotoSizeWithSize(message.photoThumbs, AndroidUtilities.getPhotoSize(true), false, null, true);
+                    if (message.isMirrlyDeleted() && message.hasLocalSavedAttachFile()) {
+                        File cachedFull = sizeFull != null ? FileLoader.getInstance(currentAccount).getPathToAttach(sizeFull, null, false, false) : null;
+                        if (cachedFull == null || !cachedFull.exists() || cachedFull.length() <= 0) {
+                            if (size != null) {
+                                size[0] = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, new File(message.messageOwner.attachPath).length()));
+                            }
+                            return ImageLocation.getForPath(message.messageOwner.attachPath);
+                        }
+                    }
                     if (sizeFull != null) {
                         if (size != null) {
                             size[0] = sizeFull.size;
@@ -14313,7 +14329,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
 
         animatorPollAttachButtonsVisibility.setValue(sendPhotoTypeIsPollMediaEdit, false);
 
-        final boolean noforwards = messageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(messageObject.getDialogId()) || (messageObject.messageOwner != null && messageObject.messageOwner.noforwards) || messageObject.hasRevealedExtendedMedia());
+        final boolean bypassNoForwards = org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
+        final boolean noforwards = messageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(messageObject.getDialogId()) || (!bypassNoForwards && messageObject.messageOwner != null && messageObject.messageOwner.noforwards) || messageObject.hasRevealedExtendedMedia());
         if (messageObject != null && messages == null) {
             if (messageObject.messageOwner != null && MessageObject.getMedia(messageObject.messageOwner) instanceof TLRPC.TL_messageMediaWebPage && MessageObject.getMedia(messageObject.messageOwner).webpage != null) {
                 TLRPC.WebPage webPage = MessageObject.getMedia(messageObject.messageOwner).webpage;
@@ -14761,7 +14778,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
             actionBarContainer.setSubtitle(subtitle, animated);
 
             boolean isInvoice = newMessageObject.isInvoice();
-            boolean noforwards = MessagesController.getInstance(currentAccount).isPeerNoForwards(newMessageObject.getDialogId()) || (newMessageObject.messageOwner != null && newMessageObject.messageOwner.noforwards) || newMessageObject.hasRevealedExtendedMedia();
+            boolean bypassNoForwards = org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
+            boolean noforwards = MessagesController.getInstance(currentAccount).isPeerNoForwards(newMessageObject.getDialogId()) || (!bypassNoForwards && newMessageObject.messageOwner != null && newMessageObject.messageOwner.noforwards) || newMessageObject.hasRevealedExtendedMedia();
             if (isVideo && !isLivePhoto) {
                 bottomLayout.setVisibility(View.VISIBLE);
                 bottomLayout.setTag(1);
@@ -15888,7 +15906,8 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 return;
             }
             MessageObject newMessageObject = imagesArr.get(currentIndex);
-            final boolean noforwards = newMessageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(newMessageObject.getDialogId()) || (newMessageObject.messageOwner != null && newMessageObject.messageOwner.noforwards) || newMessageObject.hasRevealedExtendedMedia());
+            final boolean bypassNoForwards = org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
+            final boolean noforwards = newMessageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(newMessageObject.getDialogId()) || (!bypassNoForwards && newMessageObject.messageOwner != null && newMessageObject.messageOwner.noforwards) || newMessageObject.hasRevealedExtendedMedia());
             sameImage = init && currentMessageObject != null && currentMessageObject.getId() == newMessageObject.getId();
             if (sameImage) {
                 newMessageObject.putInDownloadsStore = currentMessageObject.putInDownloadsStore;
@@ -17051,22 +17070,35 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                     imageReceiver.setImageBitmap(parentActivity.getResources().getDrawable(R.drawable.photoview_placeholder));
                     return;
                 } else if (messageObject.isVideo()) {
+                    ImageLocation videoThumbFallback = null;
+                    if (messageObject.isMirrlyDeleted() && messageObject.hasLocalSavedAttachFile()) {
+                        videoThumbFallback = ImageLocation.getForPath("vthumb://0:" + messageObject.messageOwner.attachPath);
+                    }
                     if (messageObject.photoThumbs != null && !messageObject.photoThumbs.isEmpty()) {
                         ImageReceiver.BitmapHolder placeHolder = null;
                         if (currentThumb != null && imageReceiver == centerImage) {
                             placeHolder = currentThumb;
                         }
                         TLRPC.PhotoSize thumbLocation = FileLoader.getClosestPhotoSizeWithSize(messageObject.photoThumbs, 320);
+                        ImageLocation thumbLoc = ImageLocation.getForObject(thumbLocation, messageObject.photoThumbsObject);
+                        if (videoThumbFallback != null && (thumbLocation == null
+                                || ((!FileLoader.getInstance(currentAccount).getPathToAttach(thumbLocation, null, false, false).exists())
+                                && (!FileLoader.getInstance(currentAccount).getPathToAttach(thumbLocation, null, true, false).exists())))) {
+                            thumbLoc = videoThumbFallback;
+                        }
                         if (messageObject.isLivePhoto()) {
                             imageReceiver.setNeedsQualityThumb(true);
-                            imageReceiver.setImage(getImageLocation(index, null), null, placeHolder == null ? ImageLocation.getForObject(thumbLocation, messageObject.photoThumbsObject) : null, "b", placeHolder != null ? new BitmapDrawable(placeHolder.bitmap) : null, 0, null, messageObject, 1);
+                            imageReceiver.setImage(getImageLocation(index, null), null, placeHolder == null ? thumbLoc : null, "b", placeHolder != null ? new BitmapDrawable(placeHolder.bitmap) : null, 0, null, messageObject, 1);
                         } else {
                             imageReceiver.setNeedsQualityThumb(thumbLocation.w < 100 && thumbLocation.h < 100);
-                            imageReceiver.setImage(null, null, placeHolder == null ? ImageLocation.getForObject(thumbLocation, messageObject.photoThumbsObject) : null, "b", placeHolder != null ? new BitmapDrawable(placeHolder.bitmap) : null, 0, null, messageObject, 1);
+                            imageReceiver.setImage(null, null, placeHolder == null ? thumbLoc : null, "b", placeHolder != null ? new BitmapDrawable(placeHolder.bitmap) : null, 0, null, messageObject, 1);
                         }
                         if (currentThumb != null) {
                             imageReceiver.setOrientation(currentThumb.orientation, false);
                         }
+                    } else if (videoThumbFallback != null) {
+                        ImageReceiver.BitmapHolder placeHolder = currentThumb != null && imageReceiver == centerImage ? currentThumb : null;
+                        imageReceiver.setImage(null, null, placeHolder == null ? videoThumbFallback : null, "b", placeHolder != null ? new BitmapDrawable(placeHolder.bitmap) : null, 0, null, messageObject, 1);
                     } else {
                         imageReceiver.setImageBitmap(parentActivity.getResources().getDrawable(R.drawable.photoview_placeholder));
                     }
@@ -17675,12 +17707,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
                 WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR |
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM |
                 WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
-            if (chatActivity != null && chatActivity.getCurrentEncryptedChat() != null ||
-                avatarsDialogId != 0 && MessagesController.getInstance(currentAccount).isPeerNoForwards(avatarsDialogId) ||
-                messageObject != null && (MessagesController.getInstance(currentAccount).isPeerNoForwards(messageObject.getDialogId()) ||
+            boolean screenshotRestricted =
+                chatActivity != null && chatActivity.getCurrentEncryptedChat() != null ||
+                avatarsDialogId != 0 && MessagesController.getInstance(currentAccount).isRawPeerNoForwards(avatarsDialogId) ||
+                messageObject != null && (MessagesController.getInstance(currentAccount).isRawPeerNoForwards(messageObject.getDialogId()) ||
                 (messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) || messageObject != null && messageObject.hasRevealedExtendedMedia() ||
-                isPageBlocksNoForwards(pageBlocksAdapter)
-            ) {
+                isRawPageBlocksNoForwards(pageBlocksAdapter);
+            if (!org.telegram.messenger.mirrly.MirrlyGhostConfig.isDisableScreenshotProtection(currentAccount) && screenshotRestricted) {
                 windowLayoutParams.flags |= WindowManager.LayoutParams.FLAG_SECURE;
                 AndroidUtilities.logFlagSecure();
             } else {
@@ -19698,6 +19731,13 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
     }
 
     private boolean isPageBlocksNoForwards(PageBlocksAdapter adapter) {
+        if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount)) {
+            return false;
+        }
+        return isRawPageBlocksNoForwards(adapter);
+    }
+
+    private boolean isRawPageBlocksNoForwards(PageBlocksAdapter adapter) {
         if (adapter == null) {
             return false;
         }
@@ -19706,7 +19746,7 @@ public class PhotoViewer implements NotificationCenter.NotificationCenterDelegat
         final Object parent = adapter.getParentObject();
         if (parent instanceof MessageObject && ((MessageObject) parent).messageOwner != null) {
             final MessageObject messageObject = (MessageObject) parent;
-            return MessagesController.getInstance(currentAccount).isPeerNoForwards(messageObject.getDialogId()) || messageObject.messageOwner.noforwards || messageObject.hasRevealedExtendedMedia();
+            return MessagesController.getInstance(currentAccount).isRawPeerNoForwards(messageObject.getDialogId()) || messageObject.messageOwner.noforwards || messageObject.hasRevealedExtendedMedia();
         }
         return false;
     }

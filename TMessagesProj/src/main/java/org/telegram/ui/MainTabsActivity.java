@@ -7,6 +7,7 @@ import static org.telegram.messenger.LocaleController.getString;
 import static org.telegram.ui.Components.Premium.LimitReachedBottomSheet.TYPE_ACCOUNTS;
 
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.mirrly.MirrlyBottomBarPluginRegistry;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import android.animation.Animator;
@@ -143,11 +144,20 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     private IUpdateLayout updateLayout;
 
+    private static final int COLLAPSE_ACTION_NONE = 0;
+    private static final int COLLAPSE_ACTION_EXPAND = 1;
+    private static final int COLLAPSE_ACTION_PLUGIN_POPUP = 2;
+
     private UpdateLayoutWrapper updateLayoutWrapper;
     private FrameLayout tabsViewWrapper;
     private MainTabsLayout tabsView;
     private GlassTabView collapsedCircleTab;
+    private int collapsedCircleAction = COLLAPSE_ACTION_NONE;
     private boolean isCircleExpanded;
+    private boolean isSyncingBottomBarConfig;
+    private boolean pendingExternalSyncPosted;
+    private boolean pendingExternalSyncAnimated;
+    private int lastExternalBarSignature;
     private boolean pendingOpenSearch;
     private final Rect pillSampleRect = new Rect();
     private BlurredBackgroundDrawable tabsViewBackground;
@@ -412,8 +422,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
 
         for (int index = 0; index < tabs.length; index++) {
+            tabsView.markNativeTabView(tabs[index]);
             tabsView.addView(tabs[index]);
-            tabsView.setViewVisible(tabs[index], false, false);
+            tabsView.setViewVisibleInternal(tabs[index], false, false);
         }
 
         collapsedCircleTab = GlassTabView.createMainTab(context, resourceProvider, GlassTabView.TabAnimation.CHATS, R.string.MainTabsChats);
@@ -422,15 +433,70 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         ScaleStateListAnimator.apply(collapsedCircleTab, 0.1f, 1.5f);
         collapsedCircleTab.setOnClickListener(v -> {
             AndroidUtilities.vibrateCursor(v);
+            if (collapsedCircleAction == COLLAPSE_ACTION_PLUGIN_POPUP) {
+                openCircleOnlyPluginsMenu(v);
+                return;
+            }
             if (tabsView != null) {
                 tabsView.pulseBounce();
             }
             setCircleExpanded(true, true);
         });
         collapsedCircleTab.setOnLongClickListener(this::openQuickCustomizeShortcut);
+        tabsView.markNativeTabView(collapsedCircleTab);
         tabsView.addView(collapsedCircleTab);
         tabsView.addTabToIgnoreClick(collapsedCircleTab);
-        tabsView.setViewVisible(collapsedCircleTab, false, false);
+        tabsView.setViewVisibleInternal(collapsedCircleTab, false, false);
+
+        MirrlyBottomBarPluginRegistry.attachMainLayout(tabsView);
+        tabsView.setExternalPluginTabsDelegate(new MainTabsLayout.ExternalPluginTabsDelegate() {
+            @Override
+            public void onExternalViewAdded(@NonNull View child) {
+                if (tabsView == null) {
+                    return;
+                }
+                int order = tabsView.indexOfChild(child);
+                MirrlyBottomBarPluginRegistry.registerOrUpdateExternalView(tabsView, child, order, null);
+                if (!isSyncingBottomBarConfig) {
+                    scheduleExternalTabsSync(false);
+                }
+            }
+
+            @Override
+            public void onExternalViewRemoved(@NonNull View child) {
+                if (tabsView == null) {
+                    return;
+                }
+                MirrlyBottomBarPluginRegistry.unregisterExternalView(tabsView, child);
+                if (!isSyncingBottomBarConfig) {
+                    scheduleExternalTabsSync(true);
+                }
+            }
+
+            @Override
+            public boolean onExternalSetViewVisible(@NonNull View child, boolean visible, boolean animated) {
+                if (tabsView == null) {
+                    return visible;
+                }
+                int order = tabsView.indexOfChild(child);
+                MirrlyBottomBarPluginRegistry.registerOrUpdateExternalView(tabsView, child, order, visible);
+                if (!isSyncingBottomBarConfig) {
+                    scheduleExternalTabsSync(animated);
+                }
+                return resolveEffectiveExternalVisibility(child, visible);
+            }
+
+            @Override
+            public void onExternalTabClicked(@NonNull View child) {
+                if (isCircleExpanded) {
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (isCircleExpanded) {
+                            setCircleExpanded(false, true);
+                        }
+                    });
+                }
+            }
+        });
 
         iBlur3SourceColor.setColor(getEstBackgroundColor());
 
@@ -491,7 +557,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         } else {
             tabs[INDEX_CHATS].setCounter(null, false, animated);
         }
-        if (collapsedCircleTab != null && MirrlyInterfaceConfig.shouldCollapseToCircle() && !isCircleExpanded) {
+        if (collapsedCircleTab != null && (MirrlyInterfaceConfig.shouldCollapseToCircle() && !isCircleExpanded
+                || collapsedCircleAction == COLLAPSE_ACTION_PLUGIN_POPUP)) {
             updateCollapsedCircleBadge(animated);
         }
     }
@@ -844,7 +911,18 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final TextView textView = new TextView(getContext());
         textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
         ThemeBind.textColor(textView, Theme.key_dialogTextBlack, getResourceProvider());
-        textView.setText(UserObject.getUserName(user));
+        final String displayName = UserObject.getUserName(user);
+        if (UserObject.isBot(user)) {
+            android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(displayName);
+            String botBadge = "  " + getString(R.string.Bot);
+            int start = sb.length();
+            sb.append(botBadge);
+            sb.setSpan(new android.text.style.ForegroundColorSpan(getThemedColor(Theme.key_dialogTextGray3)), start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            sb.setSpan(new android.text.style.RelativeSizeSpan(0.82f), start, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            textView.setText(sb);
+        } else {
+            textView.setText(displayName);
+        }
         textView.setMaxLines(2);
         textView.setEllipsize(TextUtils.TruncateAt.END);
         btn.addView(textView, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 13, 0, 14, 0));
@@ -905,11 +983,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected int getStartPosition() {
-        for (int pos = 0; pos < MirrlyInterfaceConfig.SLOT_COUNT; pos++) {
-            if (MirrlyInterfaceConfig.getSlotMode(pos) == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
-                return pos;
-            }
-        }
         return POSITION_CHATS;
     }
 
@@ -1070,7 +1143,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private boolean canScrollInternal(MotionEvent ev, boolean forward) {
         if (viewPager != null) {
             final int targetPosition = viewPager.getCurrentPosition() + (forward ? 1 : -1);
-            if (targetPosition < 0 || targetPosition >= TABS_COUNT || !isNativeTabSlot(targetPosition)) {
+            if (targetPosition < 0 || targetPosition >= TABS_COUNT || (!isNativeTabSlot(targetPosition) && targetPosition != POSITION_CHATS)) {
                 return false;
             }
         }
@@ -1194,7 +1267,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
             refreshCustomChatSlotsIfNeeded();
             if (collapsedCircleTab != null && MirrlyInterfaceConfig.shouldCollapseToCircle() && !isCircleExpanded) {
-                updateCollapsedCircleContent(callsTabShown, false);
+                updateCollapsedCircleContent(callsTabShown, false, false);
             }
         } else if (id == NotificationCenter.contactsPermissionBadgeCheck) {
             checkContactsTabBadge();
@@ -1204,7 +1277,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (tabsViewWrapper != null) {
                 tabsViewWrapper.invalidate();
             }
-        } else if (id == NotificationCenter.mirrlyBottomBarConfigChanged) {
+        } else if (id == NotificationCenter.mirrlyBottomBarConfigChanged || id == NotificationCenter.pluginsUpdated) {
             syncBottomBarConfig(fragmentView != null && fragmentView.isAttachedToWindow());
             blur3_updateFragmentsGlass();
         } else if (id == NotificationCenter.appConfigUpdated || id == NotificationCenter.currentUserPremiumStatusChanged || id == NotificationCenter.callTabsVisibleToggled) {
@@ -1295,7 +1368,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             .addGlobal(NotificationCenter.needSetDayNightTheme)
             .addGlobal(NotificationCenter.didSetNewTheme)
             .addGlobal(NotificationCenter.mirrlyGlassSettingsDidChange)
-            .addGlobal(NotificationCenter.mirrlyBottomBarConfigChanged);
+            .addGlobal(NotificationCenter.mirrlyBottomBarConfigChanged)
+            .addGlobal(NotificationCenter.pluginsUpdated);
 
         // the pages are made by these two, and checkOptionalTabs() keeps them, the tabs and the pages together
         newsTabShown = getMessagesController().newsFeedAllowed();
@@ -1307,6 +1381,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     @Override
     public void onFragmentDestroy() {
         cancelMainTabsAdaptiveTick();
+        pendingExternalSyncPosted = false;
+        AndroidUtilities.cancelRunOnUIThread(externalTabsSyncRunnable);
+        if (tabsView != null) {
+            tabsView.setExternalPluginTabsDelegate(null);
+            MirrlyBottomBarPluginRegistry.detachMainLayout(tabsView);
+        }
         Bulletin.removeDelegate(this);
         Bulletin.removeDelegate(contentView);
 
@@ -1385,20 +1465,105 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         syncBottomBarConfig(animated);
     }
 
+    private final Runnable externalTabsSyncRunnable = () -> {
+        pendingExternalSyncPosted = false;
+        if (tabsView == null || tabs == null) {
+            return;
+        }
+        final boolean anim = pendingExternalSyncAnimated && fragmentView != null && fragmentView.isAttachedToWindow();
+        pendingExternalSyncAnimated = false;
+        syncBottomBarConfig(anim);
+        int sig = computeExternalBarStateSignature(tabsView);
+        if (sig != lastExternalBarSignature) {
+            lastExternalBarSignature = sig;
+            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyBottomBarConfigChanged);
+        }
+    };
+
+    private void scheduleExternalTabsSync(boolean animated) {
+        pendingExternalSyncAnimated |= animated;
+        if (pendingExternalSyncPosted) {
+            return;
+        }
+        pendingExternalSyncPosted = true;
+        AndroidUtilities.runOnUIThread(externalTabsSyncRunnable);
+    }
+
+    private void refreshExternalPluginTabs(@NonNull MainTabsLayout layout) {
+        for (int i = 0, N = layout.getChildCount(); i < N; i++) {
+            View child = layout.getChildAt(i);
+            if (!layout.isNativeTabView(child)) {
+                MirrlyBottomBarPluginRegistry.registerOrUpdateExternalView(layout, child, i, null);
+            }
+        }
+    }
+
+    private int computeExternalBarStateSignature(@NonNull MainTabsLayout layout) {
+        int h = 17;
+        for (int i = 0, N = layout.getChildCount(); i < N; i++) {
+            View child = layout.getChildAt(i);
+            if (!layout.isNativeTabView(child)) {
+                String k = MirrlyBottomBarPluginRegistry.getKeyForView(child);
+                int mode = k != null ? MirrlyInterfaceConfig.getBottomBarPluginMode(k) : MirrlyInterfaceConfig.PLUGIN_MODE_BAR;
+                boolean reqVis = MirrlyBottomBarPluginRegistry.isRequestedVisible(child);
+                h = 31 * h + (k != null ? k.hashCode() : i);
+                h = 31 * h + mode;
+                h = 31 * h + (reqVis ? 1 : 0);
+            }
+        }
+        return h;
+    }
+
+    private boolean resolveEffectiveExternalVisibility(@NonNull View child, boolean requestedVisible) {
+        if (!requestedVisible || MirrlyInterfaceConfig.isBottomBarCompletelyHidden()) {
+            return false;
+        }
+        final boolean shouldCollapse = MirrlyInterfaceConfig.shouldCollapseToCircle();
+        if (shouldCollapse && !isCircleExpanded) {
+            return false;
+        }
+        return isCircleExpanded
+                ? MirrlyBottomBarPluginRegistry.isExternalViewShownWhenCircleExpanded(child)
+                : MirrlyBottomBarPluginRegistry.isExternalViewShownAsBarItem(child);
+    }
+
+    private void syncExternalViewsVisibility(@NonNull MainTabsLayout layout, boolean allowBar, boolean expanded, boolean animated) {
+        for (int i = 0, N = layout.getChildCount(); i < N; i++) {
+            View child = layout.getChildAt(i);
+            if (layout.isNativeTabView(child)) {
+                continue;
+            }
+            boolean show = false;
+            if (allowBar && MirrlyBottomBarPluginRegistry.isRequestedVisible(child)) {
+                show = expanded
+                        ? MirrlyBottomBarPluginRegistry.isExternalViewShownWhenCircleExpanded(child)
+                        : MirrlyBottomBarPluginRegistry.isExternalViewShownAsBarItem(child);
+            }
+            layout.setViewVisibleInternal(child, show, animated);
+        }
+    }
+
     private void syncBottomBarConfig(boolean animated) {
         if (tabsView == null || tabs == null) {
             return;
         }
-        final boolean allHidden = MirrlyInterfaceConfig.isBottomBarCompletelyHidden();
-        final boolean shouldCollapse = MirrlyInterfaceConfig.shouldCollapseToCircle();
-        if (!shouldCollapse || allHidden) {
-            isCircleExpanded = false;
-        }
-        final boolean showCalls = callsTabShown;
+        isSyncingBottomBarConfig = true;
+        try {
+            refreshExternalPluginTabs(tabsView);
+            lastExternalBarSignature = computeExternalBarStateSignature(tabsView);
+
+            final boolean allHidden = MirrlyInterfaceConfig.isBottomBarCompletelyHidden();
+            final boolean shouldCollapse = MirrlyInterfaceConfig.shouldCollapseToCircle();
+            final boolean inlinePluginCircle = MirrlyInterfaceConfig.hasInlinePluginCircleButton();
+            if (!shouldCollapse || allHidden) {
+                isCircleExpanded = false;
+            }
+            final boolean showCalls = callsTabShown;
 
         // Slot 0: Chats
         final int slot0Mode = MirrlyInterfaceConfig.getSlotMode(MirrlyInterfaceConfig.SLOT_CHATS);
         if (slot0Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
+            tabsView.setTabCustomAction(tabs[INDEX_CHATS], false);
             tabs[INDEX_CHATS].restoreMainTab(GlassTabView.TabAnimation.CHATS, getString(R.string.MainTabsChats));
             tabs[INDEX_CHATS].setContentDescription(getString(R.string.MainTabsChats));
             tabs[INDEX_CHATS].setOnClickListener(createNativeTabClickListener(POSITION_CHATS));
@@ -1407,12 +1572,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         } else if (slot0Mode == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
             bindCustomSlot(tabs[INDEX_CHATS], MirrlyInterfaceConfig.SLOT_CHATS);
         } else {
+            tabsView.setTabCustomAction(tabs[INDEX_CHATS], false);
             tabs[INDEX_CHATS].setCounter(null, false, false);
         }
 
         // Slot 1: News or Contacts
         final int slot1Mode = MirrlyInterfaceConfig.getSlotMode(MirrlyInterfaceConfig.SLOT_CONTACTS);
         if (slot1Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
+            tabsView.setTabCustomAction(tabs[INDEX_NEWS], false);
+            tabsView.setTabCustomAction(tabs[INDEX_CONTACTS], false);
             if (newsTabShown) {
                 tabs[INDEX_NEWS].restoreMainTab(GlassTabView.TabAnimation.NEWS, getString(R.string.NewsTitle));
                 tabs[INDEX_NEWS].setContentDescription(getString(R.string.NewsTitle));
@@ -1429,9 +1597,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 tabs[INDEX_NEWS].setCounter(null, false, false);
             }
         } else if (slot1Mode == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
+            tabsView.setTabCustomAction(tabs[INDEX_NEWS], false);
             tabs[INDEX_NEWS].setCounter(null, false, false);
             bindCustomSlot(tabs[INDEX_CONTACTS], MirrlyInterfaceConfig.SLOT_CONTACTS);
         } else {
+            tabsView.setTabCustomAction(tabs[INDEX_NEWS], false);
+            tabsView.setTabCustomAction(tabs[INDEX_CONTACTS], false);
             tabs[INDEX_NEWS].setCounter(null, false, false);
             tabs[INDEX_CONTACTS].setCounter(null, false, false);
         }
@@ -1440,8 +1611,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final int slot2Mode = MirrlyInterfaceConfig.getSlotMode(MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS);
         final GlassTabView activeSlot2 = showCalls ? tabs[INDEX_CALLS] : tabs[INDEX_SETTINGS];
         final GlassTabView inactiveSlot2 = showCalls ? tabs[INDEX_SETTINGS] : tabs[INDEX_CALLS];
+        tabsView.setTabCustomAction(inactiveSlot2, false);
         inactiveSlot2.setCounter(null, false, false);
         if (slot2Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
+            tabsView.setTabCustomAction(activeSlot2, false);
             if (showCalls) {
                 tabs[INDEX_CALLS].restoreMainTab(GlassTabView.TabAnimation.CALLS, getString(R.string.MainTabsCalls));
                 tabs[INDEX_CALLS].setContentDescription(getString(R.string.MainTabsCalls));
@@ -1458,12 +1631,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         } else if (slot2Mode == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
             bindCustomSlot(activeSlot2, MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS);
         } else {
+            tabsView.setTabCustomAction(activeSlot2, false);
             activeSlot2.setCounter(null, false, false);
         }
 
         // Slot 3: Profile
         final int slot3Mode = MirrlyInterfaceConfig.getSlotMode(MirrlyInterfaceConfig.SLOT_PROFILE);
         if (slot3Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
+            tabsView.setTabCustomAction(tabs[INDEX_PROFILE], false);
             tabs[INDEX_PROFILE].restoreUserAvatarTab(currentAccount, getString(R.string.MainTabsProfile));
             tabs[INDEX_PROFILE].setContentDescription(getString(R.string.MainTabsProfile));
             tabs[INDEX_PROFILE].setOnClickListener(createNativeTabClickListener(POSITION_PROFILE));
@@ -1472,10 +1647,12 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         } else if (slot3Mode == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
             bindCustomSlot(tabs[INDEX_PROFILE], MirrlyInterfaceConfig.SLOT_PROFILE);
         } else {
+            tabsView.setTabCustomAction(tabs[INDEX_PROFILE], false);
             tabs[INDEX_PROFILE].setCounter(null, false, false);
         }
 
         final boolean showSingleCircle = !allHidden && shouldCollapse && !isCircleExpanded;
+        final boolean showInlinePluginCircle = !allHidden && !showSingleCircle && !isCircleExpanded && inlinePluginCircle;
         if (accountSwitchHint != null && (allHidden || showSingleCircle || slot3Mode != MirrlyInterfaceConfig.SLOT_MODE_DEFAULT)) {
             accountSwitchHint.hide();
         }
@@ -1483,32 +1660,43 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         tabsView.setHorizontalAlignment(MirrlyInterfaceConfig.getBottomBarAlignment(), animated);
 
         if (allHidden) {
+            collapsedCircleAction = COLLAPSE_ACTION_NONE;
             for (GlassTabView tab : tabs) {
-                tabsView.setViewVisible(tab, false, animated);
+                tabsView.setViewVisibleInternal(tab, false, animated);
             }
             if (collapsedCircleTab != null) {
-                tabsView.setViewVisible(collapsedCircleTab, false, animated);
+                tabsView.setViewVisibleInternal(collapsedCircleTab, false, animated);
             }
+            syncExternalViewsVisibility(tabsView, false, false, animated);
         } else if (showSingleCircle) {
+            collapsedCircleAction = COLLAPSE_ACTION_EXPAND;
             for (GlassTabView tab : tabs) {
-                tabsView.setViewVisible(tab, false, animated);
+                tabsView.setViewVisibleInternal(tab, false, animated);
             }
-            updateCollapsedCircleContent(showCalls, animated);
+            syncExternalViewsVisibility(tabsView, false, false, animated);
+            updateCollapsedCircleContent(showCalls, false, animated);
             if (collapsedCircleTab != null) {
-                tabsView.setViewVisible(collapsedCircleTab, true, animated);
+                tabsView.setViewVisibleInternal(collapsedCircleTab, true, animated);
             }
         } else {
-            if (collapsedCircleTab != null) {
-                tabsView.setViewVisible(collapsedCircleTab, false, animated);
-            }
-            tabsView.setViewVisible(tabs[INDEX_CHATS], slot0Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN, animated);
+            collapsedCircleAction = showInlinePluginCircle ? COLLAPSE_ACTION_PLUGIN_POPUP : COLLAPSE_ACTION_NONE;
+            tabsView.setViewVisibleInternal(tabs[INDEX_CHATS], slot0Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN, animated);
             final boolean slot1Visible = slot1Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN;
-            tabsView.setViewVisible(tabs[INDEX_NEWS], slot1Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT && newsTabShown, animated);
-            tabsView.setViewVisible(tabs[INDEX_CONTACTS], slot1Visible && (slot1Mode != MirrlyInterfaceConfig.SLOT_MODE_DEFAULT || !newsTabShown), animated);
+            tabsView.setViewVisibleInternal(tabs[INDEX_NEWS], slot1Mode == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT && newsTabShown, animated);
+            tabsView.setViewVisibleInternal(tabs[INDEX_CONTACTS], slot1Visible && (slot1Mode != MirrlyInterfaceConfig.SLOT_MODE_DEFAULT || !newsTabShown), animated);
             final boolean slot2Visible = slot2Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN;
-            tabsView.setViewVisible(tabs[INDEX_SETTINGS], slot2Visible && !showCalls, animated);
-            tabsView.setViewVisible(tabs[INDEX_CALLS], slot2Visible && showCalls, animated);
-            tabsView.setViewVisible(tabs[INDEX_PROFILE], slot3Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN, animated);
+            tabsView.setViewVisibleInternal(tabs[INDEX_SETTINGS], slot2Visible && !showCalls, animated);
+            tabsView.setViewVisibleInternal(tabs[INDEX_CALLS], slot2Visible && showCalls, animated);
+            tabsView.setViewVisibleInternal(tabs[INDEX_PROFILE], slot3Mode != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN, animated);
+            syncExternalViewsVisibility(tabsView, true, isCircleExpanded, animated);
+            if (collapsedCircleTab != null) {
+                if (showInlinePluginCircle) {
+                    updateCollapsedCircleContent(showCalls, true, animated);
+                    tabsView.setViewVisibleInternal(collapsedCircleTab, true, animated);
+                } else {
+                    tabsView.setViewVisibleInternal(collapsedCircleTab, false, animated);
+                }
+            }
         }
 
         checkUnreadCount(animated);
@@ -1533,6 +1721,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             androidx.core.view.ViewCompat.requestApplyInsets(fragmentView);
         }
         tabsView.requestLayout();
+        } finally {
+            isSyncingBottomBarConfig = false;
+        }
     }
 
     private View.OnClickListener createNativeTabClickListener(int position) {
@@ -1579,6 +1770,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         });
         tab.setOnLongClickListener(this::openQuickCustomizeShortcut);
         tabsView.addTabToIgnoreClick(tab);
+        tabsView.setTabCustomAction(tab, true);
     }
 
     private boolean openQuickCustomizeShortcut(View anchor) {
@@ -1616,10 +1808,69 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
     }
 
+    private void openCircleOnlyPluginsMenu(View anchor) {
+        if (getContext() == null || getParentActivity() == null || anchor == null) {
+            return;
+        }
+        ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> tabsList = MirrlyBottomBarPluginRegistry.getCircleOnlyActiveTabs();
+        if (tabsList.isEmpty()) {
+            return;
+        }
+        if (tabsList.size() == 1) {
+            MirrlyBottomBarPluginRegistry.performClick(tabsList.get(0).key);
+            return;
+        }
+        final ItemOptions o = ItemOptions.makeOptions(this, anchor);
+        for (int i = 0; i < tabsList.size(); i++) {
+            final MirrlyBottomBarPluginRegistry.DetectedPluginTab tab = tabsList.get(i);
+            Drawable iconDrawable = MirrlyBottomBarPluginRegistry.buildPreviewDrawable(getContext(), tab);
+            if (iconDrawable != null) {
+                o.add(iconDrawable, tab.label, () -> MirrlyBottomBarPluginRegistry.performClick(tab.key));
+            } else {
+                o.add(R.drawable.msg_plugins, tab.label, () -> MirrlyBottomBarPluginRegistry.performClick(tab.key));
+            }
+        }
+        o.setBlur(true);
+        o.translate(0, -dp(4));
+        applyTabScrimBackground(o, anchor);
+        o.show();
+    }
+
+    private void bindPluginTabToCircle(@NonNull GlassTabView circleTab, @NonNull MirrlyBottomBarPluginRegistry.DetectedPluginTab pluginTab) {
+        if (pluginTab.tabAnimation != null) {
+            circleTab.restoreMainTab(pluginTab.tabAnimation, "");
+        } else if (pluginTab.iconRes != 0) {
+            circleTab.setCustomStaticIcon(pluginTab.iconRes, "");
+        } else if (pluginTab.iconDrawableState != null && getContext() != null) {
+            Drawable d = pluginTab.iconDrawableState.newDrawable(getContext().getResources());
+            circleTab.setCustomStaticDrawable(d != null ? d.mutate() : null, "");
+        } else {
+            circleTab.setCustomStaticIcon(R.drawable.msg_plugins, "");
+        }
+    }
+
     private void updateCollapsedCircleContent(boolean showCalls, boolean animated) {
+        updateCollapsedCircleContent(showCalls, collapsedCircleAction == COLLAPSE_ACTION_PLUGIN_POPUP, animated);
+    }
+
+    private void updateCollapsedCircleContent(boolean showCalls, boolean inlinePluginPopupMode, boolean animated) {
         if (collapsedCircleTab == null) {
             return;
         }
+        if (inlinePluginPopupMode) {
+            ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> circlePlugins = MirrlyBottomBarPluginRegistry.getCircleOnlyActiveTabs();
+            if (circlePlugins.size() == 1) {
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab single = circlePlugins.get(0);
+                bindPluginTabToCircle(collapsedCircleTab, single);
+                collapsedCircleTab.setContentDescription(single.label);
+            } else {
+                collapsedCircleTab.setCustomStaticIcon(R.drawable.msg_plugins, "");
+                collapsedCircleTab.setContentDescription(getString(R.string.MirrlyInterfacePluginCircleLabel));
+            }
+            updateCollapsedCircleBadge(animated);
+            return;
+        }
+
         int representativeSlot = -1;
         final int currentPos = viewPager != null ? viewPager.getCurrentPosition() : POSITION_CHATS;
         if (currentPos >= 0 && currentPos < MirrlyInterfaceConfig.SLOT_COUNT
@@ -1642,6 +1893,13 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
         }
         if (representativeSlot == -1) {
+            MirrlyBottomBarPluginRegistry.DetectedPluginTab primaryPlugin = MirrlyBottomBarPluginRegistry.findPrimaryCirclePluginTab();
+            if (primaryPlugin != null) {
+                bindPluginTabToCircle(collapsedCircleTab, primaryPlugin);
+                collapsedCircleTab.setContentDescription(primaryPlugin.label);
+                updateCollapsedCircleBadge(animated);
+                return;
+            }
             representativeSlot = MirrlyInterfaceConfig.SLOT_CHATS;
         }
 
@@ -1679,6 +1937,15 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (collapsedCircleTab == null) {
             return;
         }
+        if (collapsedCircleAction == COLLAPSE_ACTION_PLUGIN_POPUP) {
+            int count = MirrlyBottomBarPluginRegistry.getCircleOnlyActiveTabs().size();
+            collapsedCircleTab.setCounter(count > 1 ? String.valueOf(count) : null, false, animated);
+            return;
+        }
+        if (MirrlyInterfaceConfig.getVisibleNativeSlotsCount() <= 0) {
+            collapsedCircleTab.setCounter(null, false, animated);
+            return;
+        }
         final int unreadCount = MessagesStorage.getInstance(currentAccount).getMainUnreadCount();
         if (unreadCount > 0) {
             collapsedCircleTab.setCounter(LocaleController.formatNumber(unreadCount, ','), false, animated);
@@ -1701,18 +1968,21 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final boolean showCalls = callsTabShown;
         boolean changed = false;
         for (int slot = 0; slot < MirrlyInterfaceConfig.SLOT_COUNT; slot++) {
-            if (MirrlyInterfaceConfig.getSlotMode(slot) == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM
-                    && MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT.equals(MirrlyInterfaceConfig.getSlotCustomAction(slot))) {
-                final GlassTabView tab = getSlotView(slot, showCalls);
-                if (tab != null) {
-                    MirrlyQuickActionRouter.bindTabView(
-                            tab,
-                            currentAccount,
-                            MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT,
-                            MirrlyInterfaceConfig.getSlotCustomChatId(slot),
-                            MirrlyInterfaceConfig.getSlotCustomChatTitle(slot)
-                    );
-                    changed = true;
+            if (MirrlyInterfaceConfig.getSlotMode(slot) == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
+                final String actionKey = MirrlyInterfaceConfig.getSlotCustomAction(slot);
+                if (MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT.equals(actionKey)
+                        || MirrlyInterfaceConfig.QUICK_PROFILE.equals(actionKey)) {
+                    final GlassTabView tab = getSlotView(slot, showCalls);
+                    if (tab != null) {
+                        MirrlyQuickActionRouter.bindTabView(
+                                tab,
+                                currentAccount,
+                                actionKey,
+                                MirrlyInterfaceConfig.getSlotCustomChatId(slot),
+                                MirrlyInterfaceConfig.getSlotCustomChatTitle(slot)
+                        );
+                        changed = true;
+                    }
                 }
             }
         }
@@ -2127,11 +2397,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (tabsView == null || tabs == null || contentView == null) {
             return;
         }
+        final boolean blurActive = BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourceProvider);
+        final boolean zoneEnabled = org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_BOTTOM_TABS)
+                && (blurActive || org.telegram.messenger.mirrly.GlassContrastConfig.isWorkWithoutBlur());
         if (MirrlyInterfaceConfig.isBottomBarCompletelyHidden()
                 || tabsView.getVisibility() != View.VISIBLE
                 || (tabsViewWrapper != null && tabsViewWrapper.getVisibility() != View.VISIBLE)
-                || !BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourceProvider)) {
-            if (mainTabsAdaptiveFactor > 0.001f) {
+                || !zoneEnabled) {
+            if (mainTabsAdaptiveFactor > 0.001f || forceSample) {
                 mainTabsAdaptiveTarget = mainTabsAdaptiveFactor = 0f;
                 for (GlassTabView tabView : tabs) {
                     if (tabView != null) {
@@ -2141,12 +2414,18 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 if (collapsedCircleTab != null) {
                     collapsedCircleTab.applyAdaptiveGlassContrast(0f);
                 }
+                for (int i = 0, N = tabsView.getChildCount(); i < N; i++) {
+                    View child = tabsView.getChildAt(i);
+                    if (!tabsView.isNativeTabView(child) && child instanceof GlassTabView) {
+                        ((GlassTabView) child).applyAdaptiveGlassContrast(0f);
+                    }
+                }
             }
             return;
         }
 
         final long now = android.os.SystemClock.uptimeMillis();
-        if (forceSample || now - lastMainTabsSampleMs >= 115L) {
+        if (forceSample || now - lastMainTabsSampleMs >= 95L) {
             lastMainTabsSampleMs = now;
             if (mainTabsAdaptiveColorProvider == null) {
                 mainTabsAdaptiveColorProvider = BlurredBackgroundProviderImpl.mainTabs(resourceProvider);
@@ -2161,7 +2440,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             lastMainTabsAdaptiveScrollSig = scrollSig;
             final int estBg = getEstBackgroundColor();
             final float backdropLuma = GlassContrastHelper.computeLuminance(estBg);
-            final int glassBg = mainTabsAdaptiveColorProvider.getBackgroundColor();
+            final int glassBg = blurActive ? mainTabsAdaptiveColorProvider.getBackgroundColor() : Theme.multAlpha(estBg, 0.92f);
             final int vw = contentView.getWidth();
             final int vh = contentView.getHeight();
             for (GlassTabView tabView : tabs) {
@@ -2172,12 +2451,19 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (collapsedCircleTab != null) {
                 collapsedCircleTab.updateSmartAdaptiveGlassContrast(sampleTarget, glassBg, vw, vh, backdropLuma, false);
             }
+            for (int i = 0, N = tabsView.getChildCount(); i < N; i++) {
+                View child = tabsView.getChildAt(i);
+                if (!tabsView.isNativeTabView(child) && child instanceof GlassTabView) {
+                    ((GlassTabView) child).updateSmartAdaptiveGlassContrast(sampleTarget, glassBg, vw, vh, backdropLuma, false);
+                }
+            }
         }
     }
 
     private void blur3_updateColors() {
         mainTabsAdaptiveColorProvider = null;
         lastMainTabsSampleMs = 0L;
+        lastMainTabsAdaptiveScrollSig = Integer.MIN_VALUE;
         hasLastFadeEstBackgroundColor = false;
         blur3_updateFadeColors();
         if (tabsViewBackground != null) {
@@ -2200,6 +2486,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         }
         if (collapsedCircleTab != null) {
             collapsedCircleTab.updateColorsLottie();
+        }
+        if (tabsView != null) {
+            for (int i = 0, N = tabsView.getChildCount(); i < N; i++) {
+                View child = tabsView.getChildAt(i);
+                if (!tabsView.isNativeTabView(child) && child instanceof GlassTabView) {
+                    ((GlassTabView) child).updateColorsLottie();
+                }
+            }
         }
         if (accountSwitchHint != null) {
             accountSwitchHint.invalidate();

@@ -47,7 +47,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(2_500);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
-const GENERATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const GENERATION_POLL_INTERVAL: Duration = Duration::from_millis(2000);
 
 trait DnsIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> DnsIo for T {}

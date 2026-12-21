@@ -27,7 +27,7 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HttpsIo for
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HttpsPurpose {
     General,
-    #[cfg(feature = "wireguard")]
+    #[cfg(any(feature = "wireguard", feature = "warp-wg"))]
     WarpRegistration,
 }
 
@@ -97,7 +97,7 @@ pub(crate) enum InternalHttpError {
     HttpStatus(u16),
 }
 impl InternalHttpError {
-    #[cfg(feature = "wireguard")]
+    #[cfg(any(feature = "wireguard", feature = "warp-wg"))]
     pub(crate) fn code(self) -> String {
         match self {
             Self::Cancelled => "cancelled".into(),
@@ -699,7 +699,7 @@ impl InternalNetwork {
         self.request_https_for(options, cancel, HttpsPurpose::General)
             .await
     }
-    #[cfg(feature = "wireguard")]
+    #[cfg(any(feature = "wireguard", feature = "warp-wg"))]
     pub(crate) async fn request_warp_registration(
         &self,
         options: InternalRequest<'_>,
@@ -746,9 +746,9 @@ impl InternalNetwork {
         }
         let host = uri.host().ok_or(InternalHttpError::Protocol)?.to_owned();
         let port = uri.port_u16().unwrap_or(443);
-        #[cfg(feature = "wireguard")]
+        #[cfg(any(feature = "wireguard", feature = "warp-wg"))]
         if purpose == HttpsPurpose::WarpRegistration
-            && (host != crate::warp_wireguard::registration_tls::HOST || port != 443)
+            && (host != crate::warp_registration_tls::HOST || port != 443)
         {
             return Err(InternalHttpError::Protocol);
         }
@@ -769,9 +769,9 @@ impl InternalNetwork {
                     elapsed_us = stage_started.elapsed().as_micros(),
                     "Internal HTTPS timing"
                 );
-                #[cfg(feature = "wireguard")]
+                #[cfg(any(feature = "wireguard", feature = "warp-wg"))]
                 if purpose == HttpsPurpose::WarpRegistration {
-                    let stream = crate::warp_wireguard::registration_tls::connect(stream).await?;
+                    let stream = crate::warp_registration_tls::connect(stream).await?;
                     return Ok::<Box<dyn HttpsIo>, InternalHttpError>(Box::new(stream));
                 }
                 let roots = rustls::RootCertStore::from_iter(

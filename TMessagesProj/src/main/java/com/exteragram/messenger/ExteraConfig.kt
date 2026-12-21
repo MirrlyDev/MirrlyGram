@@ -56,6 +56,10 @@ var pluginsStaticAnalysis: Boolean
     get() = preferences.getBoolean("pluginsStaticAnalysis", true)
     set(value) { preferences.edit().putBoolean("pluginsStaticAnalysis", value).apply() }
 
+var pluginsSortOrder: Int
+    get() = preferences.getInt("pluginsSortOrder", 0)
+    set(value) { preferences.edit().putInt("pluginsSortOrder", value).apply() }
+
 var pinnedPlugins: Set<String>
     get() = preferences.getStringSet("pinnedPlugins", null)?.toSet() ?: emptySet()
     set(value) { preferences.edit().putStringSet("pinnedPlugins", HashSet(value)).apply() }
@@ -125,6 +129,11 @@ object ExteraConfig {
     var pinnedPlugins: Set<String>
         get() = com.exteragram.messenger.pinnedPlugins
         set(value) { com.exteragram.messenger.pinnedPlugins = value }
+
+    @JvmStatic
+    var pluginsSortOrder: Int
+        get() = com.exteragram.messenger.pluginsSortOrder
+        set(value) { com.exteragram.messenger.pluginsSortOrder = value }
 
     @JvmStatic
     fun getEnableAdBlock(): Boolean = MirrlyConfig.isAdBlockEnabled()

@@ -9,6 +9,7 @@
 package org.telegram.messenger;
 
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
@@ -23,6 +24,7 @@ import androidx.core.app.NotificationCompat;
 
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyEngineController;
+import org.telegram.messenger.mirrly.MirrlyPowerPolicy;
 import org.telegram.messenger.mirrly.MirrlyPushKeepAliveController;
 import org.telegram.ui.LaunchActivity;
 
@@ -57,6 +59,12 @@ public class NotificationsService extends Service {
                 MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, false);
             } else {
                 MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, true);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !runningInForeground
+                    && intent != null
+                    && intent.getBooleanExtra("mirrly_fgs", false)) {
+                ensureForegroundOnce();
             }
             stopForegroundSafe();
             stopSelf();
@@ -118,7 +126,7 @@ public class NotificationsService extends Service {
         }
     }
 
-    private String safeString(int resId, String fallback) {
+    private static String safeString(Context ctx, int resId, String fallback) {
         try {
             String value = LocaleController.getString(resId);
             if (!TextUtils.isEmpty(value)) {
@@ -127,7 +135,7 @@ public class NotificationsService extends Service {
         } catch (Throwable ignore) {
         }
         try {
-            String value = getString(resId);
+            String value = ctx.getString(resId);
             if (!TextUtils.isEmpty(value)) {
                 return value;
             }
@@ -136,37 +144,108 @@ public class NotificationsService extends Service {
         return fallback;
     }
 
+    /**
+     * Re-posts the active foreground notification when the user changes banner style or route intervals.
+     */
+    public static void refreshForegroundNotification(@androidx.annotation.Nullable Context context) {
+        if (context == null || !runningInForeground || MirrlyConfig.getPushServiceMode() != MirrlyConfig.PUSH_MODE_FOREGROUND) {
+            return;
+        }
+        try {
+            Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            NotificationManager manager = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) {
+                return;
+            }
+            MirrlyPushKeepAliveController.ensureServiceNotificationChannel(appCtx);
+            manager.notify(MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID, buildForegroundNotification(appCtx));
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static Notification buildForegroundNotification(Context ctx) {
+        Intent launchIntent = new Intent(ctx, LaunchActivity.class);
+        launchIntent.setAction(Intent.ACTION_MAIN);
+        launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+                ctx,
+                MirrlyPushKeepAliveController.FOREGROUND_LAUNCH_REQUEST_CODE,
+                launchIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+        );
+
+        String title;
+        String text;
+        int style = MirrlyConfig.getPushBannerStyle();
+        if (style == MirrlyConfig.PUSH_BANNER_STYLE_DISGUISED) {
+            String custom = MirrlyConfig.getPushBannerCustomText();
+            String defaultDisguise = safeString(ctx, R.string.MirrlyNotifBannerDisguiseDefault, "Background data sync");
+            if (!TextUtils.isEmpty(custom)) {
+                title = custom;
+                text = defaultDisguise;
+            } else {
+                title = defaultDisguise;
+                text = safeString(ctx, R.string.MirrlyNotifPermAllowed, "Allowed");
+            }
+        } else if (style == MirrlyConfig.PUSH_BANNER_STYLE_COMPACT) {
+            boolean onWifi = MirrlyPowerPolicy.isCurrentlyOnWifi();
+            int effMin = MirrlyPowerPolicy.getEffectivePushKeepAliveMinutes();
+            String net = onWifi ? "Wi-Fi" : "LTE";
+            String base;
+            try {
+                base = LocaleController.formatString(R.string.MirrlyNotifBannerCompactText, net, effMin);
+                if (TextUtils.isEmpty(base)) {
+                    base = net + " • " + effMin + " min";
+                }
+            } catch (Throwable ignore) {
+                base = net + " • " + effMin + " min";
+            }
+            if (MirrlyEngineController.isLocalProxyActive()) {
+                base += MirrlyEngineController.isMtprotoSelected() ? " • MTProto" : " • SOCKS5";
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                title = base;
+                text = safeString(ctx, R.string.MirrlyNotifBannerTapToHide, "Tap to hide this notification");
+                Intent channelIntent = MirrlyPushKeepAliveController.buildServiceChannelSettingsIntent(ctx);
+                contentIntent = PendingIntent.getActivity(
+                        ctx,
+                        MirrlyPushKeepAliveController.FOREGROUND_CHANNEL_SETTINGS_REQUEST_CODE,
+                        channelIntent,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
+                );
+            } else {
+                title = safeString(ctx, R.string.AppName, "Mirrlygram");
+                text = base;
+            }
+        } else {
+            title = safeString(ctx, R.string.AppName, "Mirrlygram");
+            text = safeString(ctx, R.string.MirrlyPushServiceStatus, "Background connection for notifications is active");
+        }
+
+        return new NotificationCompat.Builder(ctx, MirrlyPushKeepAliveController.SERVICE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.notification)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(contentIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setSilent(true)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build();
+    }
+
     private void ensureForegroundOnce() {
         if (runningInForeground) {
             return;
         }
         try {
             MirrlyPushKeepAliveController.ensureServiceNotificationChannel(this);
-
-            Intent launchIntent = new Intent(this, LaunchActivity.class);
-            launchIntent.setAction(Intent.ACTION_MAIN);
-            launchIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-            PendingIntent contentIntent = PendingIntent.getActivity(
-                    this,
-                    0,
-                    launchIntent,
-                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT
-            );
-
-            Notification notification = new NotificationCompat.Builder(this, MirrlyPushKeepAliveController.SERVICE_CHANNEL_ID)
-                    .setSmallIcon(R.drawable.notification)
-                    .setContentTitle(safeString(R.string.AppName, "Mirrlygram"))
-                    .setContentText(safeString(R.string.MirrlyPushServiceStatus, "Background connection for notifications is active"))
-                    .setContentIntent(contentIntent)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setShowWhen(false)
-                    .setSilent(true)
-                    .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-                    .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
-                    .setPriority(NotificationCompat.PRIORITY_MIN)
-                    .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                    .build();
+            Notification notification = buildForegroundNotification(this);
 
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);

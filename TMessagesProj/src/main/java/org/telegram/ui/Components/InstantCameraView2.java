@@ -16,29 +16,40 @@ import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffColorFilter;
 import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
+import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.BotWebViewVibrationEffect;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.utils.settings.SharedSettings;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
@@ -67,6 +78,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
 
     private final Delegate delegate;
     private final Theme.ResourcesProvider resourcesProvider;
+    private final boolean isNewDesign;
     private final int currentAccount = UserConfig.selectedAccount;
     private final int recordingGuid;
     private final boolean secretChat;
@@ -75,8 +87,13 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     private final RoundVideoProgressView progressView;
     private final FrameLayout previewContainer;
     private final TextureView textureView;
+    private final FocusIndicatorView focusIndicatorView;
+    private final LinearLayout focusLockBadge;
+    private final TextView focusLockBadgeText;
     private final BackupImageView textureOverlayView;
     private final LinearLayout buttonsLayout;
+    private final RoundZoomBarView zoomBarView;
+    private final RoundZoomTutorialOverlay zoomTutorialOverlay;
     private final FlashViews.ImageViewInvertable switchCameraButton;
     private final FlashViews.ImageViewInvertable flashButton;
     private final ImageView muteImageView;
@@ -88,6 +105,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
             Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG
     );
     private final int buttonIconSize;
+    private final int tapTouchSlopSq;
 
     private RoundVideoSession session;
     private RoundVideoSession.OutputResolution activeOutputResolution;
@@ -125,17 +143,55 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     private float panTranslationY;
     private float animationTranslationY;
     private float pinchStartDistance;
-    private float zoomProgress;
+    private float pinchStartRatio = 1f;
+    private float currentZoomRatio = 1f;
+    private float builtMinZoomRatio = -1f;
+    private float builtNativeMaxZoomRatio = -1f;
+    private float builtMaxZoomRatio = -1f;
+    private boolean builtFrontCamera;
+    private boolean builtMacroSupported;
     private int zoomPointerId1 = -1;
     private int zoomPointerId2 = -1;
 
+    private boolean tapCandidate;
+    private boolean focusLongPressTriggered;
+    private boolean focusAeAfLocked;
+    private float tapDownX;
+    private float tapDownY;
+    private float currentExposureNormalized;
+    private float currentExposureEv;
+    private boolean exposureDragActive;
+    private boolean dragZoomActive;
+    private float dragZoomStartY;
+    private float dragZoomStartRatio = 1f;
+    private boolean canAdjustExposureHere;
+    private float exposureDragStartY;
+    private float exposureDragStartNorm;
+    private float lastHapticExposureNorm;
+    private boolean parentPinchIntercepted;
+    private final float exposureTouchSlop;
+    private final int[] hitLocationTmp = new int[2];
     private boolean pinchZoomActive;
+    private boolean tutorialTriggeredThisSession;
+    private long tutorialWaitStartMs;
     private boolean heavyOperationsStopped;
     private float previousWindowBrightness = Float.NaN;
     private int textureViewSize;
     private long lastPreviewUiFrameRealtimeNs;
     private boolean recordingUiFallbackRegistered;
     private boolean handlingPreviewTextureInvalidate;
+
+    private final Runnable focusLongPressRunnable = this::triggerPendingFocusLock;
+
+    private void triggerPendingFocusLock() {
+        if (!tapCandidate || pinchZoomActive || !opened || cameraFlipInProgress
+                || stateInfo == null || !stateInfo.canControlCamera() || session == null) {
+            return;
+        }
+        tapCandidate = false;
+        focusLongPressTriggered = true;
+        handleFocusLock(textureView, tapDownX, tapDownY, textureView.getWidth(), textureView.getHeight());
+    }
 
     private final Runnable recordingUiFallback = () -> {
         if (!isRecordingState()) return;
@@ -146,6 +202,31 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         }
     };
 
+    private final Runnable showZoomTutorialRunnable = this::showZoomTutorialIfReady;
+
+    private void showZoomTutorialIfReady() {
+        if (!opened || !isRecordingState() || !shouldShowZoomPill()) {
+            return;
+        }
+        if (capabilities == null || capabilities.getActiveFacing() == null) {
+            // Wait briefly for real Camera2 lens discovery so ultra-wide/macro steps match hardware.
+            if (SystemClock.elapsedRealtime() - tutorialWaitStartMs < 1400L) {
+                AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+                AndroidUtilities.runOnUIThread(showZoomTutorialRunnable, 140L);
+                return;
+            }
+        }
+        if (MirrlyConfig.shouldShowRoundVideoZoomTutorial()) {
+            boolean front = isFrontFacingActiveOrConfigured();
+            float minZoom = getMinimumZoomRatio();
+            boolean hasUw = minZoom < 0.98f;
+            boolean macroSupported = !front && capabilities != null && capabilities.isMacroSupported();
+            boolean macroDedicated = macroSupported && capabilities.isMacroDedicated();
+            zoomTutorialOverlay.configureCapabilities(hasUw, minZoom, front, macroSupported, macroDedicated);
+            zoomTutorialOverlay.show();
+        }
+    }
+
     public InstantCameraView2(
             Context context,
             Delegate delegate,
@@ -155,9 +236,13 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         super(context);
         this.delegate = delegate;
         this.resourcesProvider = resourcesProvider;
+        this.isNewDesign = isNewDesign;
         recordingGuid = delegate.getClassGuid();
         secretChat = delegate.isSecretChat();
         parentView = delegate.getFragmentView();
+        int touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        tapTouchSlopSq = touchSlop * touchSlop;
+        exposureTouchSlop = Math.max(dp(5), touchSlop * 0.65f);
         setWillNotDraw(false);
 
         flashViews = new FlashViews(context, null, this, null);
@@ -169,13 +254,68 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         ));
 
         cameraContainer = new CameraContainer(context);
+        cameraContainer.setMotionEventSplittingEnabled(false);
         progressView = new RoundVideoProgressView(context);
+        progressView.setMotionEventSplittingEnabled(false);
         previewContainer = new FrameLayout(context);
+        previewContainer.setMotionEventSplittingEnabled(false);
         textureView = createTextureView(context);
         previewContainer.addView(textureView, LayoutHelper.createFrame(
                 LayoutHelper.MATCH_PARENT,
                 LayoutHelper.MATCH_PARENT,
                 Gravity.FILL
+        ));
+        focusIndicatorView = new FocusIndicatorView(context);
+        previewContainer.addView(focusIndicatorView, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT,
+                LayoutHelper.MATCH_PARENT,
+                Gravity.FILL
+        ));
+        focusLockBadge = new LinearLayout(context);
+        focusLockBadge.setOrientation(LinearLayout.HORIZONTAL);
+        focusLockBadge.setGravity(Gravity.CENTER_VERTICAL);
+        focusLockBadge.setPadding(dp(9), dp(4), dp(10), dp(4));
+        focusLockBadge.setVisibility(GONE);
+        focusLockBadge.setAlpha(0f);
+        GradientDrawable lockBadgeBg = new GradientDrawable();
+        lockBadgeBg.setShape(GradientDrawable.RECTANGLE);
+        lockBadgeBg.setCornerRadius(dp(14));
+        lockBadgeBg.setColor(0xB8111318);
+        lockBadgeBg.setStroke(dp(1), 0xB8FFCA28);
+        focusLockBadge.setBackground(lockBadgeBg);
+        ImageView lockBadgeIcon = new ImageView(context);
+        lockBadgeIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        lockBadgeIcon.setImageResource(R.drawable.outline_header_lock_24);
+        lockBadgeIcon.setColorFilter(new PorterDuffColorFilter(0xFFFFCA28, PorterDuff.Mode.SRC_IN));
+        focusLockBadgeText = new TextView(context);
+        focusLockBadgeText.setTypeface(AndroidUtilities.bold());
+        focusLockBadgeText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
+        focusLockBadgeText.setSingleLine(true);
+        focusLockBadgeText.setEllipsize(TextUtils.TruncateAt.END);
+        focusLockBadgeText.setTextColor(0xFFFFE082);
+        focusLockBadgeText.setText(LocaleController.getString(R.string.MirrlyRoundFocusLocked));
+        if (LocaleController.isRTL) {
+            focusLockBadge.addView(focusLockBadgeText, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, 0, 0, 5, 0));
+            focusLockBadge.addView(lockBadgeIcon, LayoutHelper.createLinear(13, 13));
+        } else {
+            focusLockBadge.addView(lockBadgeIcon, LayoutHelper.createLinear(13, 13, 0, 0, 5, 0));
+            focusLockBadge.addView(focusLockBadgeText, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        }
+        ScaleStateListAnimator.apply(focusLockBadge, 0.04f, 1.4f);
+        focusLockBadge.setOnClickListener(v -> {
+            AndroidUtilities.vibrateCursor(v);
+            if (session != null && focusAeAfLocked) {
+                session.unlockFocus();
+            }
+        });
+        previewContainer.addView(focusLockBadge, LayoutHelper.createFrame(
+                LayoutHelper.WRAP_CONTENT,
+                LayoutHelper.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL,
+                16,
+                14,
+                16,
+                0
         ));
         Paint placeholderDimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         placeholderDimPaint.setColor(Color.argb(40, 0, 0, 0));
@@ -283,6 +423,79 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         muteImageView.setAlpha(0f);
         addView(muteImageView, LayoutHelper.createFrame(48, 48, Gravity.CENTER));
 
+        zoomTutorialOverlay = new RoundZoomTutorialOverlay(
+                context,
+                resourcesProvider,
+                new RoundZoomTutorialOverlay.Listener() {
+                    @Override
+                    public void onDimProgressChanged(float dimProgress) {
+                        delegate.onZoomTutorialDimChanged(dimProgress);
+                    }
+
+                    @Override
+                    public void onTutorialShownSettled() {
+                        MirrlyConfig.consumeRoundVideoZoomTutorial();
+                    }
+
+                    @Override
+                    public void onTutorialDismissed(boolean neverShowAgain) {
+                        if (neverShowAgain) {
+                            MirrlyConfig.dismissRoundVideoZoomTutorialForever();
+                        } else {
+                            MirrlyConfig.consumeRoundVideoZoomTutorial();
+                        }
+                    }
+                }
+        );
+        addView(zoomTutorialOverlay, LayoutHelper.createFrame(
+                LayoutHelper.MATCH_PARENT,
+                LayoutHelper.MATCH_PARENT,
+                Gravity.FILL
+        ));
+
+        zoomBarView = new RoundZoomBarView(context, new RoundZoomBarView.Delegate() {
+            @Override
+            public void onZoomRatioSelected(float targetRatio, boolean animated) {
+                if (session == null || !canAcceptZoomControl()) {
+                    return;
+                }
+                if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+                currentZoomRatio = clamp(targetRatio, Math.min(1f, getMinimumZoomRatio()), getMaximumZoomRatio());
+                session.setZoomRatio(currentZoomRatio);
+            }
+
+            @Override
+            public void onZoomInteractionChanged(boolean dragging) {
+                if (zoomTutorialOverlay.isShowing()) {
+                    zoomTutorialOverlay.invalidate();
+                }
+            }
+
+            @Override
+            public void onMacroToggled(boolean enabled) {
+                if (session == null || !canAcceptZoomControl()) {
+                    return;
+                }
+                if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+                if (enabled) {
+                    currentZoomRatio = 1f;
+                    zoomBarView.setZoomRatio(1f, false);
+                }
+                boolean accepted = session.setMacroEnabled(enabled);
+                boolean effectiveMacro = accepted ? enabled : (capabilities != null && capabilities.isMacroActive());
+                zoomBarView.setMacroActive(effectiveMacro);
+            }
+        });
+        zoomBarView.setVisibility(GONE);
+        zoomBarView.setAlpha(0f);
+        zoomBarView.setDarkTheme(!isNewDesign || (resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark()));
+        zoomTutorialOverlay.setAnchorZoomView(zoomBarView);
+        addView(zoomBarView, LayoutHelper.createFrame(
+                LayoutHelper.WRAP_CONTENT,
+                LayoutHelper.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM
+        ));
+
         textureView.setOnTouchListener(this::handleZoomTouch);
         super.setVisibility(INVISIBLE);
     }
@@ -293,20 +506,26 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
             BlurredBackgroundColorProvider colorProvider
     ) {
         BlurredBackgroundDrawable drawable = factory.create(buttonsLayout, colorProvider);
+        drawable.setLiquidGlassEffectAllowed(true);
         drawable.setPadding(dp(6));
         drawable.setRadius(dp(21));
         buttonsLayout.setBackground(drawable);
+
+        zoomBarView.setBlurredBackground(factory, colorProvider);
+        zoomTutorialOverlay.setBlurredBackground(factory, colorProvider);
     }
 
     @Override
     public void setInternalPadding(int padding) {
         setPadding(0, 0, 0, padding);
+        zoomTutorialOverlay.setBottomPassThroughInset(padding);
     }
 
     @Override
     public void setVisibility(int visibility) {
         super.setVisibility(visibility);
         buttonsLayout.setAlpha(0f);
+        zoomBarView.setAlpha(0f);
         cameraContainer.setAlpha(0f);
         cameraContainer.setScaleX(setVisibilityFromPause ? 1f : 0.1f);
         cameraContainer.setScaleY(setVisibilityFromPause ? 1f : 0.1f);
@@ -329,6 +548,12 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
 
     @Override
     public void destroy(boolean async) {
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+        zoomTutorialOverlay.resetImmediate();
+        zoomBarView.collapseImmediate();
+        focusIndicatorView.hideImmediate();
+        setFocusLockBadgeVisible(false, false);
         setRecordingUiFrameClockActive(false);
         cancelCameraFlipAnimation();
         if (zoomResetAnimator != null) zoomResetAnimator.cancel();
@@ -386,13 +611,41 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         startedNotificationSent = false;
         stopNotificationSent = false;
         lastVisibleDurationMs = 0L;
+        tutorialTriggeredThisSession = false;
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+        zoomTutorialOverlay.resetImmediate();
+        if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+        currentZoomRatio = 1f;
+        builtMinZoomRatio = -1f;
+        builtNativeMaxZoomRatio = -1f;
+        builtMaxZoomRatio = -1f;
+        builtFrontCamera = false;
+        capabilities = null;
+        focusAeAfLocked = false;
+        focusLongPressTriggered = false;
+        exposureDragActive = false;
+        currentExposureNormalized = 0f;
+        currentExposureEv = 0f;
+        setFocusLockBadgeVisible(false, false);
+        updateFocusLockBadgeUi();
+        focusIndicatorView.hideImmediate();
+        zoomBarView.collapseImmediate();
+        zoomBarView.setZoomRatio(1f, false);
+        updateZoomPill(false);
         progressView.setProgress(0f);
         showInitialPlaceholder();
         upload = new TelegramRoundVideoUpload(currentAccount, secretChat);
         activeOutputResolution = SharedSettings.roundVideoOutputResolution.get();
-        RoundVideoSession.CameraFacing initialFacing = org.telegram.messenger.mirrly.MirrlyConfig.isRoundVideoBackCamera()
-                ? RoundVideoSession.CameraFacing.BACK
-                : SharedSettings.roundVideoLastCamera.get();
+        int cameraPolicy = org.telegram.messenger.mirrly.MirrlyConfig.getRoundVideoCameraPolicy();
+        RoundVideoSession.CameraFacing initialFacing;
+        if (cameraPolicy == org.telegram.messenger.mirrly.MirrlyConfig.ROUND_CAMERA_BACK) {
+            initialFacing = RoundVideoSession.CameraFacing.BACK;
+        } else if (cameraPolicy == org.telegram.messenger.mirrly.MirrlyConfig.ROUND_CAMERA_LAST) {
+            initialFacing = SharedSettings.roundVideoLastCamera.get();
+        } else {
+            initialFacing = RoundVideoSession.CameraFacing.FRONT;
+        }
         session = new RoundVideoSession.Builder(getContext(), textureView)
                 .setOutputDirectory(new File(ApplicationLoader.getFilesDirFixed(), "cache"))
                 .setInitialFacing(initialFacing)
@@ -401,6 +654,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                 .setCameraResolution(SharedSettings.roundVideoCameraResolution.get())
                 .setFrameRate(SharedSettings.roundVideoFrameRate.get())
                 .setCompositionEnabled(SharedSettings.roundVideoComposition.get())
+                .setZoomMode(SharedSettings.roundVideoZoomMode.get())
                 .setListener(sessionListener)
                 .setOutputListener(upload)
                 .setScreenFlashController(this::setScreenFlashEnabled)
@@ -424,6 +678,14 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
             updateTranslationY();
         }
         opened = open;
+        if (!open) {
+            AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            zoomTutorialOverlay.dismiss(false, false);
+            zoomBarView.collapseImmediate();
+        } else {
+            maybeScheduleZoomTutorial();
+        }
         if (parentView != null) parentView.invalidate();
         float targetTranslationX = !open
                 && Math.max(getCurrentDurationMs(), lastVisibleDurationMs) > 300L
@@ -442,6 +704,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         visibilityAnimator = new AnimatorSet();
         visibilityAnimator.playTogether(
                 ObjectAnimator.ofFloat(buttonsLayout, View.ALPHA, open ? 1f : 0f),
+                ObjectAnimator.ofFloat(zoomBarView, View.ALPHA, open && shouldShowZoomPill() ? 1f : 0f),
                 ObjectAnimator.ofFloat(cameraContainer, View.ALPHA, open ? 1f : 0f),
                 ObjectAnimator.ofFloat(cameraContainer, View.SCALE_X, open ? 1f : 0.1f),
                 ObjectAnimator.ofFloat(cameraContainer, View.SCALE_Y, open ? 1f : 0.1f),
@@ -577,6 +840,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     }
 
     @Override
+    public View getZoomButtonsLayout() {
+        return zoomBarView;
+    }
+
+    @Override
     public View getMuteImageView() {
         return muteImageView;
     }
@@ -588,6 +856,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
 
     @Override
     public void hideCamera(boolean async) {
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        zoomTutorialOverlay.resetImmediate();
         destroy(async);
         cameraContainer.setTranslationX(0f);
         animationTranslationY = 0f;
@@ -623,9 +893,13 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getAction() == MotionEvent.ACTION_DOWN
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN
                 && event.getY() > getMeasuredHeight() - getPaddingBottom()) {
             return false;
+        }
+        if (handleRootPinchTouch(event)) {
+            return true;
         }
         return true;
     }
@@ -633,12 +907,43 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        if (zoomTutorialOverlay.isShowing()) {
+            return super.onInterceptTouchEvent(event);
+        }
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2 && canAcceptZoomControl()) {
+            int actionIdx = event.getActionIndex();
+            int existingIdx = zoomPointerId1 >= 0 ? event.findPointerIndex(zoomPointerId1) : -1;
+            int otherIdx = (existingIdx >= 0 && existingIdx != actionIdx)
+                    ? existingIdx
+                    : (actionIdx == 0 ? 1 : 0);
+            if (!isEventInsideInteractiveControls(event, otherIdx)
+                    && !isEventInsideInteractiveControls(event, actionIdx)) {
+                AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                tapCandidate = false;
+                dragZoomActive = false;
+                finishExposureDragIfNeeded();
+                startPinchFromEvent(event, otherIdx, actionIdx);
+                parentPinchIntercepted = pinchZoomActive;
+                if (pinchZoomActive) {
+                    return true;
+                }
+            }
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            parentPinchIntercepted = false;
+        }
         return super.onInterceptTouchEvent(event);
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+        zoomTutorialOverlay.resetImmediate();
+        focusIndicatorView.hideImmediate();
+        setFocusLockBadgeVisible(false, false);
         setScreenFlashEnabled(false);
     }
 
@@ -678,6 +983,31 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         int height = MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY);
         flashViews.backgroundView.measure(width, height);
         flashViews.foregroundView.measure(width, height);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        positionZoomBar();
+    }
+
+    private void positionZoomBar() {
+        int w = getMeasuredWidth();
+        int h = getMeasuredHeight();
+        int barW = zoomBarView.getMeasuredWidth();
+        int barH = zoomBarView.getMeasuredHeight();
+        if (w <= 0 || h <= 0 || barW <= 0 || barH <= 0) {
+            return;
+        }
+        int barLeft = (w - barW) / 2;
+        int circleBottom = cameraContainer.getBottom() - dp(14);
+        int maxViewBottom = h - getPaddingBottom() - dp(62) + dp(7);
+        int desiredViewBottom = circleBottom + dp(14) + dp(44) + dp(7);
+        int viewBottom = Math.min(desiredViewBottom, maxViewBottom);
+        int viewTop = Math.max(dp(12), viewBottom - barH);
+        zoomBarView.layout(barLeft, viewTop, barLeft + barW, viewTop + barH);
+        zoomTutorialOverlay.setBottomPassThroughInset(getPaddingBottom());
+        zoomTutorialOverlay.syncCardPosition();
     }
 
     private boolean isRecordingState() {
@@ -729,6 +1059,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                 hideInitialPlaceholder();
                 setRecordingUiFrameClockActive(true);
                 updateRecordingUiFrame();
+                maybeScheduleZoomTutorial();
                 if (!startedNotificationSent) {
                     startedNotificationSent = true;
                     NotificationCenter.getInstance(currentAccount).postNotificationName(
@@ -743,6 +1074,24 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                     );
                 }
             } else {
+                AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                exposureDragActive = false;
+                dragZoomActive = false;
+                parentPinchIntercepted = false;
+                pinchZoomActive = false;
+                if (info.getState() != RoundVideoSession.State.STARTING
+                        && info.getState() != RoundVideoSession.State.RESUMING) {
+                    currentExposureNormalized = 0f;
+                    currentExposureEv = 0f;
+                    focusIndicatorView.hideImmediate();
+                    setFocusLockBadgeVisible(false, false);
+                    if (Math.abs(currentZoomRatio - 1f) > 0.001f) {
+                        if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+                        currentZoomRatio = 1f;
+                        zoomBarView.collapseImmediate();
+                        zoomBarView.setZoomRatio(1f, false);
+                    }
+                }
                 setRecordingUiFrameClockActive(false);
                 progressView.setProgress(
                         info.getRecordedDurationMs() / (float) info.getMaximumDurationMs()
@@ -773,14 +1122,31 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         ) {
             capabilities = cameraCapabilities;
             if (cameraCapabilities.getActiveFacing() != null
-                    && !org.telegram.messenger.mirrly.MirrlyConfig.isRoundVideoBackCamera()) {
+                    && org.telegram.messenger.mirrly.MirrlyConfig.getRoundVideoCameraPolicy() == org.telegram.messenger.mirrly.MirrlyConfig.ROUND_CAMERA_LAST) {
                 SharedSettings.roundVideoLastCamera.set(cameraCapabilities.getActiveFacing());
             }
+            builtMinZoomRatio = -1f;
+            builtNativeMaxZoomRatio = -1f;
+            builtMaxZoomRatio = -1f;
             updateButtons();
+            maybeScheduleZoomTutorial();
         }
 
         @Override
         public void onCameraSwitchStarted(@NonNull RoundVideoSession.CameraFacing facing) {
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            exposureDragActive = false;
+            dragZoomActive = false;
+            parentPinchIntercepted = false;
+            pinchZoomActive = false;
+            currentExposureNormalized = 0f;
+            currentExposureEv = 0f;
+            focusIndicatorView.hideImmediate();
+            setFocusLockBadgeVisible(false, false);
+            if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+            currentZoomRatio = 1f;
+            zoomBarView.collapseImmediate();
+            zoomBarView.setZoomRatio(1f, false);
             startCameraFlipAnimation(facing);
         }
 
@@ -799,6 +1165,34 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                     + getCameraFlipElapsedMs());
             hideCameraSwitchPlaceholder(true);
             maybeFinishCameraFlip();
+        }
+
+        @Override
+        public void onFocusChanged(float nx, float ny, boolean locked) {
+            focusIndicatorView.onFocusLocked(locked);
+        }
+
+        @Override
+        public void onFocusLockStateChanged(boolean aeAfLocked, float nx, float ny) {
+            focusAeAfLocked = aeAfLocked;
+            updateFocusLockBadgeUi();
+            setFocusLockBadgeVisible(aeAfLocked, true);
+        }
+
+        @Override
+        public void onZoomRatioChanged(float zoomRatio) {
+            if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+            float minAllowed = Math.min(1f, getMinimumZoomRatio());
+            currentZoomRatio = clamp(zoomRatio, minAllowed, getMaximumZoomRatio());
+            zoomBarView.setZoomRatio(currentZoomRatio, false);
+        }
+
+        @Override
+        public void onExposureChanged(float normalized, float ev) {
+            currentExposureNormalized = normalized;
+            currentExposureEv = ev;
+            focusIndicatorView.setExposure(normalized, ev);
+            updateFocusLockBadgeUi();
         }
 
         @Override
@@ -883,6 +1277,8 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                 || stateInfo.getState() != RoundVideoSession.State.RECORDING) {
             return;
         }
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        zoomTutorialOverlay.dismiss(false, true);
         postRecordStopped(2);
         session.pauseRecording();
     }
@@ -1046,6 +1442,192 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                 && capabilities != null
                 && capabilities.getFlashType() != RoundVideoSession.FlashType.NONE);
         updateFlashIcon();
+        updateZoomPill(opened);
+    }
+
+    private boolean canAcceptZoomControl() {
+        if (session == null || cameraFlipInProgress) {
+            return false;
+        }
+        if (stateInfo == null) {
+            return true;
+        }
+        RoundVideoSession.State s = stateInfo.getState();
+        return (s == RoundVideoSession.State.RECORDING
+                || s == RoundVideoSession.State.STARTING
+                || s == RoundVideoSession.State.RESUMING)
+                && !stateInfo.isCameraSwitching();
+    }
+
+    private boolean isFrontFacingActiveOrConfigured() {
+        if (capabilities != null) {
+            RoundVideoSession.CameraFacing effectiveFacing = capabilities.getActiveFacing() != null
+                    ? capabilities.getActiveFacing()
+                    : capabilities.getRequestedFacing();
+            return effectiveFacing == RoundVideoSession.CameraFacing.FRONT;
+        }
+        int policy = org.telegram.messenger.mirrly.MirrlyConfig.getRoundVideoCameraPolicy();
+        if (policy == org.telegram.messenger.mirrly.MirrlyConfig.ROUND_CAMERA_BACK) {
+            return false;
+        }
+        if (policy == org.telegram.messenger.mirrly.MirrlyConfig.ROUND_CAMERA_LAST) {
+            return SharedSettings.roundVideoLastCamera.get() == RoundVideoSession.CameraFacing.FRONT;
+        }
+        return true;
+    }
+
+    private float getMaximumZoomRatio() {
+        if (capabilities != null) {
+            return Math.max(1.2f, capabilities.getMaximumZoomRatio());
+        }
+        return isFrontFacingActiveOrConfigured() ? 4f : RoundZoomBarView.EXTENDED_MAX_RATIO;
+    }
+
+    private boolean shouldShowZoomPill() {
+        if (!MirrlyConfig.isRoundVideoZoomPillEnabled()) {
+            return false;
+        }
+        return stateInfo == null
+                || stateInfo.getState() == RoundVideoSession.State.STARTING
+                || stateInfo.getState() == RoundVideoSession.State.RESUMING
+                || stateInfo.canControlCamera();
+    }
+
+    private void maybeScheduleZoomTutorial() {
+        if (tutorialTriggeredThisSession
+                || !opened
+                || !isRecordingState()
+                || !shouldShowZoomPill()
+                || !MirrlyConfig.shouldShowRoundVideoZoomTutorial()) {
+            return;
+        }
+        tutorialTriggeredThisSession = true;
+        tutorialWaitStartMs = SystemClock.elapsedRealtime();
+        AndroidUtilities.cancelRunOnUIThread(showZoomTutorialRunnable);
+        AndroidUtilities.runOnUIThread(showZoomTutorialRunnable, 320L);
+    }
+
+    private float getMinimumZoomRatio() {
+        return capabilities == null ? 1f : capabilities.getMinimumZoomRatio();
+    }
+
+    private float getCurrentZoomRatio() {
+        float minRatio = getMinimumZoomRatio();
+        float maxRatio = getMaximumZoomRatio();
+        return clamp(currentZoomRatio, Math.min(1f, minRatio), Math.max(1f, maxRatio));
+    }
+
+    private void applyUserZoomRatio(float targetRatio) {
+        float minRatio = Math.min(1f, getMinimumZoomRatio());
+        float maxRatio = getMaximumZoomRatio();
+        currentZoomRatio = clamp(targetRatio, minRatio, maxRatio);
+        if (session != null) {
+            session.setZoomRatio(currentZoomRatio);
+        }
+        zoomBarView.setZoomRatio(currentZoomRatio, false);
+    }
+
+    private void updateZoomPill(boolean animated) {
+        boolean darkPill = !isNewDesign || (resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark());
+        zoomBarView.setDarkTheme(darkPill);
+        zoomTutorialOverlay.setDarkTheme(darkPill);
+
+        if (!shouldShowZoomPill()) {
+            zoomBarView.setInteractiveEnabled(false);
+            if (zoomBarView.getVisibility() == VISIBLE) {
+                zoomBarView.animate().cancel();
+                if (animated) {
+                    zoomBarView.animate()
+                            .alpha(0f)
+                            .setDuration(150L)
+                            .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                            .withEndAction(() -> {
+                                if (!shouldShowZoomPill()) {
+                                    zoomBarView.setVisibility(GONE);
+                                }
+                            })
+                            .start();
+                } else {
+                    zoomBarView.setAlpha(0f);
+                    zoomBarView.setVisibility(GONE);
+                }
+            }
+            return;
+        }
+
+        float minZoom = getMinimumZoomRatio();
+        float nativeMaxRatio = capabilities != null ? capabilities.getNativeMaximumZoomRatio() : 1f;
+        float maxRatio = getMaximumZoomRatio();
+        boolean frontCamera = isFrontFacingActiveOrConfigured();
+        boolean macroSupported = !frontCamera && capabilities != null && capabilities.isMacroSupported();
+        boolean macroActive = macroSupported && capabilities.isMacroActive();
+        currentZoomRatio = clamp(currentZoomRatio, Math.min(1f, minZoom), maxRatio);
+        if (Math.abs(minZoom - builtMinZoomRatio) >= 0.01f
+                || Math.abs(nativeMaxRatio - builtNativeMaxZoomRatio) >= 0.01f
+                || Math.abs(maxRatio - builtMaxZoomRatio) >= 0.01f
+                || frontCamera != builtFrontCamera
+                || macroSupported != builtMacroSupported) {
+            builtMinZoomRatio = minZoom;
+            builtNativeMaxZoomRatio = nativeMaxRatio;
+            builtMaxZoomRatio = maxRatio;
+            builtFrontCamera = frontCamera;
+            builtMacroSupported = macroSupported;
+            zoomBarView.setCapabilities(minZoom, nativeMaxRatio, maxRatio, frontCamera, macroSupported);
+            zoomTutorialOverlay.setAnchorZoomView(zoomBarView);
+        }
+        boolean macroDedicated = macroSupported && capabilities != null && capabilities.isMacroDedicated();
+        zoomTutorialOverlay.configureCapabilities(minZoom < 0.98f, minZoom, frontCamera, macroSupported, macroDedicated);
+        boolean interactive = canAcceptZoomControl();
+        zoomBarView.setInteractiveEnabled(interactive);
+        zoomBarView.setMacroActive(macroActive);
+        zoomBarView.setZoomRatio(getCurrentZoomRatio(), false);
+
+        if (zoomBarView.getVisibility() != VISIBLE) {
+            zoomBarView.setVisibility(VISIBLE);
+            zoomBarView.animate().cancel();
+            if (animated) {
+                zoomBarView.setAlpha(0f);
+                zoomBarView.animate()
+                        .alpha(1f)
+                        .setDuration(180L)
+                        .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                        .start();
+            } else {
+                zoomBarView.setAlpha(1f);
+            }
+            positionZoomBar();
+        } else if (zoomBarView.getAlpha() < 1f && animated) {
+            zoomBarView.animate().cancel();
+            zoomBarView.animate()
+                    .alpha(1f)
+                    .setDuration(150L)
+                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                    .start();
+        }
+    }
+
+    private void animateZoomTo(float targetRatio) {
+        if (session == null) return;
+        if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+        float minRatio = getMinimumZoomRatio();
+        float maxRatio = capabilities == null ? RoundZoomBarView.EXTENDED_MAX_RATIO : capabilities.getMaximumZoomRatio();
+        float clampedTarget = clamp(targetRatio, Math.min(1f, minRatio), Math.max(1f, maxRatio));
+        float start = currentZoomRatio;
+        if (Math.abs(clampedTarget - start) < 0.005f) {
+            currentZoomRatio = clampedTarget;
+            session.setZoomRatio(currentZoomRatio);
+            zoomBarView.setZoomRatio(currentZoomRatio, false);
+            return;
+        }
+        zoomResetAnimator = ValueAnimator.ofFloat(start, clampedTarget);
+        zoomResetAnimator.setDuration(230L);
+        zoomResetAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+        zoomResetAnimator.addUpdateListener(animation -> {
+            currentZoomRatio = (float) animation.getAnimatedValue();
+            if (session != null) session.setZoomRatio(currentZoomRatio);
+            zoomBarView.setZoomRatio(currentZoomRatio, false);
+        });
+        zoomResetAnimator.start();
     }
 
     private void togglePreviewMuted() {
@@ -1060,66 +1642,390 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         muteImageView.animate().alpha(muted ? 1f : 0f).setDuration(180L).start();
     }
 
+    private boolean isEventInsideInteractiveControls(MotionEvent event, int pointerIndex) {
+        if (pointerIndex < 0 || pointerIndex >= event.getPointerCount()) {
+            return false;
+        }
+        float rawX = event.getX(pointerIndex);
+        float rawY = event.getY(pointerIndex);
+        return isPointInView(zoomBarView, rawX, rawY, true)
+                || isPointInView(buttonsLayout, rawX, rawY, false)
+                || isPointInView(focusLockBadge, rawX, rawY, false);
+    }
+
+    private boolean isPointInView(View child, float xInParent, float yInParent, boolean useZoomPillBounds) {
+        if (child == null || child.getVisibility() != VISIBLE || child.getAlpha() < 0.05f) {
+            return false;
+        }
+        child.getLocationOnScreen(hitLocationTmp);
+        int cx = hitLocationTmp[0];
+        int cy = hitLocationTmp[1];
+        getLocationOnScreen(hitLocationTmp);
+        float localX = xInParent - (cx - hitLocationTmp[0]);
+        float localY = yInParent - (cy - hitLocationTmp[1]);
+        if (useZoomPillBounds && child == zoomBarView) {
+            RectF pillRect = new RectF();
+            zoomBarView.getVisualPillRect(pillRect);
+            return localX >= pillRect.left - dp(6) && localX <= pillRect.right + dp(6)
+                    && localY >= pillRect.top - dp(10) && localY <= pillRect.bottom + dp(10);
+        }
+        return localX >= 0 && localX <= child.getWidth() && localY >= 0 && localY <= child.getHeight();
+    }
+
+    private void startPinchFromEvent(MotionEvent event, int index1, int index2) {
+        if (index1 < 0 || index2 < 0 || index1 >= event.getPointerCount() || index2 >= event.getPointerCount()) {
+            return;
+        }
+        float dist = pointerDistance(event, index1, index2);
+        if (dist <= dp(6)) {
+            return;
+        }
+        zoomPointerId1 = event.getPointerId(index1);
+        zoomPointerId2 = event.getPointerId(index2);
+        pinchStartDistance = dist;
+        pinchStartRatio = getCurrentZoomRatio();
+        pinchZoomActive = true;
+    }
+
+    private boolean updatePinchFromEvent(MotionEvent event) {
+        int index1 = event.findPointerIndex(zoomPointerId1);
+        int index2 = event.findPointerIndex(zoomPointerId2);
+        if (index1 < 0 || index2 < 0) {
+            finishZoomGesture();
+            return true;
+        }
+        float scale = pointerDistance(event, index1, index2) / pinchStartDistance;
+        float minRatio = Math.min(1f, getMinimumZoomRatio());
+        float maxRatio = getMaximumZoomRatio();
+        float requestedZoomRatio = scale >= 1f
+                ? pinchStartRatio + (scale - 1f) * Math.max(1f, pinchStartRatio) / ZOOM_GESTURE_EFFORT
+                : Math.max(minRatio, pinchStartRatio * scale);
+        applyUserZoomRatio(requestedZoomRatio);
+        return true;
+    }
+
+    private boolean handleRootPinchTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (!pinchZoomActive && event.getPointerCount() >= 2 && canAcceptZoomControl()) {
+                int actionIdx = event.getActionIndex();
+                int existingIdx = zoomPointerId1 >= 0 ? event.findPointerIndex(zoomPointerId1) : -1;
+                int otherIdx = (existingIdx >= 0 && existingIdx != actionIdx)
+                        ? existingIdx
+                        : (actionIdx == 0 ? 1 : 0);
+                AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                tapCandidate = false;
+                dragZoomActive = false;
+                finishExposureDragIfNeeded();
+                startPinchFromEvent(event, otherIdx, actionIdx);
+            }
+            return pinchZoomActive;
+        }
+        if (action == MotionEvent.ACTION_MOVE && pinchZoomActive) {
+            return updatePinchFromEvent(event);
+        }
+        if (action == MotionEvent.ACTION_POINTER_UP && pinchZoomActive) {
+            int pointerId = event.getPointerId(event.getActionIndex());
+            if (pointerId == zoomPointerId1 || pointerId == zoomPointerId2) {
+                finishZoomGesture();
+                parentPinchIntercepted = false;
+            }
+            return true;
+        }
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && (pinchZoomActive || parentPinchIntercepted)) {
+            finishZoomGesture();
+            parentPinchIntercepted = false;
+            return true;
+        }
+        return false;
+    }
+
+    private void updateExposureDrag(float targetNormalized) {
+        if (session == null) return;
+        float clamped = clamp(targetNormalized, -1f, 1f);
+        if ((lastHapticExposureNorm < -0.04f && clamped >= -0.04f)
+                || (lastHapticExposureNorm > 0.04f && clamped <= 0.04f)
+                || (Math.abs(clamped) >= 0.98f && Math.abs(lastHapticExposureNorm) < 0.98f)) {
+            AndroidUtilities.vibrateCursor(textureView);
+        }
+        lastHapticExposureNorm = clamped;
+        currentExposureNormalized = clamped;
+        session.setExposureNormalized(clamped, true);
+    }
+
+    private void finishExposureDragIfNeeded() {
+        if (!exposureDragActive) {
+            return;
+        }
+        exposureDragActive = false;
+        focusIndicatorView.setExposureDragging(false);
+        if (session != null) {
+            session.setExposureNormalized(currentExposureNormalized, false);
+        }
+    }
+
     private boolean handleZoomTouch(View view, MotionEvent event) {
         if (session == null || stateInfo == null) {
             return false;
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
             if (zoomResetAnimator != null) zoomResetAnimator.cancel();
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
             pinchZoomActive = false;
+            exposureDragActive = false;
+            dragZoomActive = false;
+            focusLongPressTriggered = false;
             zoomPointerId1 = event.getPointerId(0);
             zoomPointerId2 = -1;
             if (stateInfo.getState() == RoundVideoSession.State.PREVIEWING) {
+                tapCandidate = false;
+                canAdjustExposureHere = false;
                 togglePreviewMuted();
+            } else {
+                tapCandidate = stateInfo.canControlCamera() && !cameraFlipInProgress;
+                tapDownX = event.getX();
+                tapDownY = event.getY();
+                exposureDragStartY = tapDownY;
+                exposureDragStartNorm = currentExposureNormalized;
+                canAdjustExposureHere = tapCandidate
+                        && capabilities != null
+                        && capabilities.isExposureSupported()
+                        && (focusIndicatorView.isShowing() || focusAeAfLocked);
+                if (tapCandidate && capabilities != null && capabilities.isTapToFocusSupported()) {
+                    long longPressMs = Math.min(400L, Math.max(320L, ViewConfiguration.getLongPressTimeout()));
+                    AndroidUtilities.runOnUIThread(focusLongPressRunnable, longPressMs);
+                }
             }
             return true;
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN
-                && event.getPointerCount() == 2
-                && stateInfo.canControlCamera()) {
-            zoomPointerId1 = event.getPointerId(0);
-            zoomPointerId2 = event.getPointerId(1);
-            pinchStartDistance = pointerDistance(event, 0, 1);
-            pinchZoomActive = pinchStartDistance > 0f;
-            zoomProgress = 0f;
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            tapCandidate = false;
+            canAdjustExposureHere = false;
+            dragZoomActive = false;
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            finishExposureDragIfNeeded();
+            if (event.getPointerCount() >= 2 && canAcceptZoomControl()) {
+                int actionIdx = event.getActionIndex();
+                int existingIdx = zoomPointerId1 >= 0 ? event.findPointerIndex(zoomPointerId1) : -1;
+                int otherIdx = (existingIdx >= 0 && existingIdx != actionIdx)
+                        ? existingIdx
+                        : (actionIdx == 0 ? 1 : 0);
+                startPinchFromEvent(event, otherIdx, actionIdx);
+            }
             return true;
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE && pinchZoomActive) {
-            int index1 = event.findPointerIndex(zoomPointerId1);
-            int index2 = event.findPointerIndex(zoomPointerId2);
-            if (index1 < 0 || index2 < 0) {
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (pinchZoomActive) {
+                updatePinchFromEvent(event);
+            } else if (exposureDragActive) {
+                int index = event.findPointerIndex(zoomPointerId1);
+                if (index >= 0) {
+                    float dy = event.getY(index) - exposureDragStartY;
+                    float span = Math.max(dp(110), view.getHeight() * 0.45f);
+                    float nextNorm = clamp(exposureDragStartNorm - dy / span, -1f, 1f);
+                    updateExposureDrag(nextNorm);
+                }
+            } else if (dragZoomActive) {
+                int index = event.findPointerIndex(zoomPointerId1);
+                if (index >= 0) {
+                    float dy = event.getY(index) - dragZoomStartY;
+                    float span = Math.max(dp(135), view.getHeight() * 0.7f);
+                    float nextRatio = (float) (dragZoomStartRatio * Math.exp(-dy / span));
+                    applyUserZoomRatio(nextRatio);
+                }
+            } else {
+                int index = event.findPointerIndex(zoomPointerId1);
+                if (index < 0 || event.getPointerCount() > 1) {
+                    tapCandidate = false;
+                    canAdjustExposureHere = false;
+                    AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                } else {
+                    float dx = event.getX(index) - tapDownX;
+                    float dy = event.getY(index) - tapDownY;
+                    if (canAdjustExposureHere
+                            && Math.abs(dy) > Math.abs(dx) * 1.15f
+                            && Math.abs(dy) > exposureTouchSlop) {
+                        tapCandidate = false;
+                        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                        exposureDragActive = true;
+                        exposureDragStartY = event.getY(index);
+                        exposureDragStartNorm = currentExposureNormalized;
+                        lastHapticExposureNorm = currentExposureNormalized;
+                        if (!focusIndicatorView.isShowing() && focusAeAfLocked) {
+                            focusIndicatorView.revealForLockedExposure(currentExposureNormalized, currentExposureEv);
+                        }
+                        focusIndicatorView.setExposureDragging(true);
+                    } else if (!canAdjustExposureHere
+                            && canAcceptZoomControl()
+                            && Math.abs(dy) > Math.abs(dx) * 1.15f
+                            && dx * dx + dy * dy > tapTouchSlopSq) {
+                        tapCandidate = false;
+                        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                        dragZoomActive = true;
+                        dragZoomStartY = event.getY(index);
+                        dragZoomStartRatio = getCurrentZoomRatio();
+                    } else if (tapCandidate && dx * dx + dy * dy > tapTouchSlopSq) {
+                        tapCandidate = false;
+                        AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+                    }
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            tapCandidate = false;
+            canAdjustExposureHere = false;
+            dragZoomActive = false;
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            if (pinchZoomActive) {
+                int pointerId = event.getPointerId(event.getActionIndex());
+                if (pointerId == zoomPointerId1 || pointerId == zoomPointerId2) {
+                    finishZoomGesture();
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            tapCandidate = false;
+            canAdjustExposureHere = false;
+            dragZoomActive = false;
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            finishExposureDragIfNeeded();
+            if (pinchZoomActive && !parentPinchIntercepted) {
+                finishZoomGesture();
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            AndroidUtilities.cancelRunOnUIThread(focusLongPressRunnable);
+            canAdjustExposureHere = false;
+            if (pinchZoomActive) {
+                tapCandidate = false;
+                dragZoomActive = false;
                 finishZoomGesture();
                 return true;
             }
-            float scale = pointerDistance(event, index1, index2) / pinchStartDistance;
-            float maximumZoomRatio = capabilities == null
-                    ? 1f
-                    : capabilities.getMaximumZoomRatio();
-            float requestedZoomRatio = 1f
-                    + Math.max(0f, scale - 1f) / ZOOM_GESTURE_EFFORT;
-            zoomProgress = maximumZoomRatio <= 1f
-                    ? 0f
-                    : clamp(
-                            (requestedZoomRatio - 1f) / (maximumZoomRatio - 1f),
-                            0f,
-                            1f
-                    );
-            session.setZoom(zoomProgress);
-            return true;
-        }
-        if (event.getActionMasked() == MotionEvent.ACTION_POINTER_UP && pinchZoomActive) {
-            int pointerId = event.getPointerId(event.getActionIndex());
-            if (pointerId == zoomPointerId1 || pointerId == zoomPointerId2) {
-                finishZoomGesture();
+            if (dragZoomActive) {
+                tapCandidate = false;
+                dragZoomActive = false;
+                if (!MirrlyConfig.isRoundVideoZoomPillEnabled()) {
+                    animateZoomReset();
+                } else {
+                    zoomBarView.setZoomRatio(getCurrentZoomRatio(), false);
+                }
+                return true;
+            }
+            if (exposureDragActive) {
+                tapCandidate = false;
+                finishExposureDragIfNeeded();
+                return true;
+            }
+            boolean shouldTapFocus = tapCandidate && !focusLongPressTriggered;
+            tapCandidate = false;
+            focusLongPressTriggered = false;
+            if (shouldTapFocus && stateInfo.canControlCamera() && !cameraFlipInProgress) {
+                handleFocusTap(view, event.getX(), event.getY(), view.getWidth(), view.getHeight());
             }
             return true;
         }
-        if ((event.getActionMasked() == MotionEvent.ACTION_UP
-                || event.getActionMasked() == MotionEvent.ACTION_CANCEL) && pinchZoomActive) {
-            finishZoomGesture();
-            return true;
-        }
         return true;
+    }
+
+    private void handleFocusTap(View view, float x, float y, int width, int height) {
+        if (session == null || width <= 0 || height <= 0) {
+            return;
+        }
+        float nx = x / (float) width;
+        float ny = y / (float) height;
+        if (Math.hypot(nx - 0.5f, ny - 0.5f) > 0.5f) {
+            return;
+        }
+        if (session.focusAtNormalizedPoint(nx, ny)) {
+            AndroidUtilities.vibrate(view);
+            boolean expSupported = capabilities != null && capabilities.isExposureSupported();
+            currentExposureNormalized = 0f;
+            currentExposureEv = 0f;
+            focusIndicatorView.showFocus(x, y, expSupported);
+        }
+    }
+
+    private void handleFocusLock(View view, float x, float y, int width, int height) {
+        if (session == null || width <= 0 || height <= 0) {
+            return;
+        }
+        float nx = x / (float) width;
+        float ny = y / (float) height;
+        if (Math.hypot(nx - 0.5f, ny - 0.5f) > 0.5f) {
+            return;
+        }
+        if (session.focusAndLockAtNormalizedPoint(nx, ny)) {
+            BotWebViewVibrationEffect.NOTIFICATION_SUCCESS.vibrate();
+            boolean expSupported = capabilities != null && capabilities.isExposureSupported();
+            currentExposureNormalized = 0f;
+            currentExposureEv = 0f;
+            focusIndicatorView.showFocusLock(x, y, expSupported);
+        }
+    }
+
+    private void updateFocusLockBadgeUi() {
+        if (!focusAeAfLocked) {
+            focusLockBadgeText.setText(LocaleController.getString(R.string.MirrlyRoundFocusLocked));
+            return;
+        }
+        if (Math.abs(currentExposureEv) >= 0.05f) {
+            String evLabel = formatEvStop(currentExposureEv);
+            focusLockBadgeText.setText(LocaleController.formatString(R.string.MirrlyRoundFocusLockedEv, evLabel));
+        } else {
+            focusLockBadgeText.setText(LocaleController.getString(R.string.MirrlyRoundFocusLocked));
+        }
+    }
+
+    private static String formatEvStop(float ev) {
+        if (Math.abs(ev) < 0.05f) {
+            return "0 EV";
+        }
+        return String.format(java.util.Locale.US, "%+.1f EV", ev);
+    }
+
+    private void setFocusLockBadgeVisible(boolean visible, boolean animated) {
+        focusAeAfLocked = visible;
+        focusLockBadge.animate().cancel();
+        if (!animated || !SharedConfig.animationsEnabled()) {
+            focusLockBadge.setAlpha(visible ? 1f : 0f);
+            focusLockBadge.setScaleX(1f);
+            focusLockBadge.setScaleY(1f);
+            focusLockBadge.setVisibility(visible ? VISIBLE : GONE);
+            return;
+        }
+        if (visible) {
+            if (focusLockBadge.getVisibility() != VISIBLE) {
+                focusLockBadge.setAlpha(0f);
+                focusLockBadge.setScaleX(0.84f);
+                focusLockBadge.setScaleY(0.84f);
+                focusLockBadge.setVisibility(VISIBLE);
+            }
+            focusLockBadge.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(210L)
+                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                    .start();
+        } else if (focusLockBadge.getVisibility() == VISIBLE) {
+            focusLockBadge.animate()
+                    .alpha(0f)
+                    .scaleX(0.88f)
+                    .scaleY(0.88f)
+                    .setDuration(170L)
+                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                    .withEndAction(() -> {
+                        if (!focusAeAfLocked) {
+                            focusLockBadge.setVisibility(GONE);
+                        }
+                    })
+                    .start();
+        }
     }
 
     private static float pointerDistance(MotionEvent event, int index1, int index2) {
@@ -1134,19 +2040,15 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         pinchZoomActive = false;
         zoomPointerId1 = -1;
         zoomPointerId2 = -1;
-        animateZoomReset();
+        if (!MirrlyConfig.isRoundVideoZoomPillEnabled()) {
+            animateZoomReset();
+        } else {
+            zoomBarView.setZoomRatio(getCurrentZoomRatio(), false);
+        }
     }
 
     private void animateZoomReset() {
-        if (session == null) return;
-        if (zoomResetAnimator != null) zoomResetAnimator.cancel();
-        zoomResetAnimator = ValueAnimator.ofFloat(zoomProgress, 0f);
-        zoomResetAnimator.setDuration(350L);
-        zoomResetAnimator.addUpdateListener(animation -> {
-            zoomProgress = (float) animation.getAnimatedValue();
-            if (session != null) session.setZoom(zoomProgress);
-        });
-        zoomResetAnimator.start();
+        animateZoomTo(1f);
     }
 
     private void setScreenFlashEnabled(boolean enabled) {
@@ -1474,6 +2376,359 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
             this.ttl = ttl;
             this.effectId = effectId;
             this.stars = stars;
+        }
+    }
+
+    private static final class FocusIndicatorView extends View {
+        private static final long INTRO_DURATION_MS = 220L;
+        private static final long LOCK_HOLD_DELAY_MS = 320L;
+        private static final long EXPOSURE_HOLD_DELAY_MS = 1900L;
+        private static final long PERMANENT_LOCK_HOLD_DELAY_MS = 1900L;
+        private static final long UNLOCK_HOLD_DELAY_MS = 180L;
+        private static final long FADE_OUT_DURATION_MS = 240L;
+        private static final long SAFETY_TIMEOUT_MS = 2600L;
+
+        private final Paint outerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint lockRingPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint innerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sunTrackBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sunTrackFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sunKnobPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sunRayPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint evBadgeBgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint evBadgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF evBadgeRectTmp = new RectF();
+        private final int baseRadius = dp(18);
+        private final float startExpandRadius = dp(10);
+
+        private ValueAnimator introAnimator;
+        private ValueAnimator fadeAnimator;
+        private float cx;
+        private float cy;
+        private float focusProgress = 1f;
+        private float innerAlpha;
+        private float outerAlpha;
+        private boolean permanentLockMode;
+        private boolean exposureSupported;
+        private boolean exposureDragging;
+        private float exposureNormalized;
+        private float exposureEv;
+        private boolean visible;
+        private int generation;
+
+        private final Runnable holdFadeRunnable = this::startFadeOut;
+        private final Runnable safetyTimeoutRunnable = this::startFadeOut;
+
+        FocusIndicatorView(Context context) {
+            super(context);
+            setClickable(false);
+            setFocusable(false);
+            setVisibility(GONE);
+            outerPaint.setColor(0xffffffff);
+            outerPaint.setStyle(Paint.Style.STROKE);
+            outerPaint.setStrokeWidth(AndroidUtilities.dpf2(1.6f));
+            lockRingPaint.setColor(0xffffca28);
+            lockRingPaint.setStyle(Paint.Style.STROKE);
+            lockRingPaint.setStrokeWidth(AndroidUtilities.dpf2(1.5f));
+            innerPaint.setColor(0x7fffffff);
+            innerPaint.setStyle(Paint.Style.FILL);
+            sunTrackBgPaint.setStyle(Paint.Style.STROKE);
+            sunTrackBgPaint.setStrokeCap(Paint.Cap.ROUND);
+            sunTrackBgPaint.setStrokeWidth(AndroidUtilities.dpf2(2.4f));
+            sunTrackFillPaint.setStyle(Paint.Style.STROKE);
+            sunTrackFillPaint.setStrokeCap(Paint.Cap.ROUND);
+            sunTrackFillPaint.setStrokeWidth(AndroidUtilities.dpf2(2.8f));
+            sunKnobPaint.setStyle(Paint.Style.FILL);
+            sunRayPaint.setStyle(Paint.Style.STROKE);
+            sunRayPaint.setStrokeCap(Paint.Cap.ROUND);
+            sunRayPaint.setStrokeWidth(AndroidUtilities.dpf2(1.5f));
+            evBadgeBgPaint.setStyle(Paint.Style.FILL);
+            evBadgeTextPaint.setColor(0xFFFFFFFF);
+            evBadgeTextPaint.setTextSize(dp(10.5f));
+            evBadgeTextPaint.setTypeface(AndroidUtilities.bold());
+            evBadgeTextPaint.setTextAlign(Paint.Align.CENTER);
+            setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View target, Outline outline) {
+                    outline.setOval(0, 0, target.getWidth(), target.getHeight());
+                }
+            });
+            setClipToOutline(true);
+        }
+
+        boolean isShowing() {
+            return visible && outerAlpha > 0.05f;
+        }
+
+        void showFocus(float x, float y, boolean expSupported) {
+            showFocusInternal(x, y, false, expSupported, 0f, 0f);
+        }
+
+        void showFocusLock(float x, float y, boolean expSupported) {
+            showFocusInternal(x, y, true, expSupported, 0f, 0f);
+        }
+
+        void revealForLockedExposure(float norm, float ev) {
+            float tx = cx > 0f ? cx : getWidth() * 0.5f;
+            float ty = cy > 0f ? cy : getHeight() * 0.5f;
+            showFocusInternal(tx, ty, true, true, norm, ev);
+        }
+
+        void setExposure(float norm, float ev) {
+            exposureNormalized = norm;
+            exposureEv = ev;
+            if (visible) {
+                invalidate();
+            }
+        }
+
+        void setExposureDragging(boolean dragging) {
+            exposureDragging = dragging;
+            if (dragging) {
+                removeCallbacks(safetyTimeoutRunnable);
+                removeCallbacks(holdFadeRunnable);
+                if (fadeAnimator != null) {
+                    fadeAnimator.cancel();
+                    fadeAnimator = null;
+                }
+                outerAlpha = 1f;
+                innerAlpha = 0.65f;
+                focusProgress = 1f;
+                setVisibility(VISIBLE);
+                invalidate();
+            } else if (visible) {
+                long delay = Math.abs(exposureNormalized) > 0.02f || permanentLockMode
+                        ? EXPOSURE_HOLD_DELAY_MS
+                        : LOCK_HOLD_DELAY_MS;
+                postDelayed(holdFadeRunnable, delay);
+                invalidate();
+            }
+        }
+
+        private void showFocusInternal(float x, float y, boolean permanentLock, boolean expSupported, float initNorm, float initEv) {
+            cancelTimersAndAnimators();
+            generation++;
+            cx = x;
+            cy = y;
+            permanentLockMode = permanentLock;
+            exposureSupported = expSupported;
+            exposureNormalized = initNorm;
+            exposureEv = initEv;
+            exposureDragging = false;
+            int ringColor = permanentLock ? 0xffffca28 : 0xffffffff;
+            outerPaint.setColor(ringColor);
+            innerPaint.setColor(permanentLock ? 0x66ffca28 : 0x7fffffff);
+            visible = true;
+            setVisibility(VISIBLE);
+            if (!SharedConfig.animationsEnabled()) {
+                focusProgress = 1f;
+                innerAlpha = 0.55f;
+                outerAlpha = 1f;
+                invalidate();
+                postDelayed(safetyTimeoutRunnable, (expSupported || permanentLock) ? PERMANENT_LOCK_HOLD_DELAY_MS : SAFETY_TIMEOUT_MS);
+                return;
+            }
+            focusProgress = 0f;
+            innerAlpha = 1f;
+            outerAlpha = 1f;
+            introAnimator = ValueAnimator.ofFloat(0f, 1f);
+            introAnimator.setDuration(INTRO_DURATION_MS);
+            introAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+            introAnimator.addUpdateListener(animation -> {
+                focusProgress = (float) animation.getAnimatedValue();
+                invalidate();
+            });
+            introAnimator.start();
+            postDelayed(safetyTimeoutRunnable, expSupported ? Math.max(SAFETY_TIMEOUT_MS, EXPOSURE_HOLD_DELAY_MS + 700L) : SAFETY_TIMEOUT_MS);
+            invalidate();
+        }
+
+        void onFocusLocked(boolean locked) {
+            if (!visible) {
+                return;
+            }
+            if (locked && !permanentLockMode) {
+                BotWebViewVibrationEffect.SELECTION_CHANGE.vibrate();
+            }
+            if (exposureDragging) {
+                return;
+            }
+            removeCallbacks(safetyTimeoutRunnable);
+            removeCallbacks(holdFadeRunnable);
+            long delay = permanentLockMode
+                    ? PERMANENT_LOCK_HOLD_DELAY_MS
+                    : (exposureSupported ? EXPOSURE_HOLD_DELAY_MS : (locked ? LOCK_HOLD_DELAY_MS : UNLOCK_HOLD_DELAY_MS));
+            postDelayed(holdFadeRunnable, delay);
+        }
+
+        void hideImmediate() {
+            cancelTimersAndAnimators();
+            generation++;
+            visible = false;
+            permanentLockMode = false;
+            exposureDragging = false;
+            exposureNormalized = 0f;
+            exposureEv = 0f;
+            focusProgress = 1f;
+            innerAlpha = 0f;
+            outerAlpha = 0f;
+            if (getVisibility() != GONE) {
+                setVisibility(GONE);
+            }
+            invalidate();
+        }
+
+        private void startFadeOut() {
+            if (!visible || exposureDragging) {
+                return;
+            }
+            removeCallbacks(safetyTimeoutRunnable);
+            removeCallbacks(holdFadeRunnable);
+            if (!SharedConfig.animationsEnabled()) {
+                hideImmediate();
+                return;
+            }
+            if (fadeAnimator != null) {
+                fadeAnimator.cancel();
+                fadeAnimator = null;
+            }
+            final int currentGen = generation;
+            final float startOuter = outerAlpha;
+            final float startInner = innerAlpha;
+            fadeAnimator = ValueAnimator.ofFloat(1f, 0f);
+            fadeAnimator.setDuration(FADE_OUT_DURATION_MS);
+            fadeAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
+            fadeAnimator.addUpdateListener(animation -> {
+                float factor = (float) animation.getAnimatedValue();
+                outerAlpha = startOuter * factor;
+                innerAlpha = startInner * factor * factor;
+                invalidate();
+            });
+            fadeAnimator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(Animator animation) {
+                    if (generation == currentGen && !exposureDragging) {
+                        hideImmediate();
+                    }
+                }
+            });
+            fadeAnimator.start();
+        }
+
+        private void cancelTimersAndAnimators() {
+            removeCallbacks(holdFadeRunnable);
+            removeCallbacks(safetyTimeoutRunnable);
+            if (introAnimator != null) {
+                introAnimator.cancel();
+                introAnimator = null;
+            }
+            if (fadeAnimator != null) {
+                fadeAnimator.cancel();
+                fadeAnimator = null;
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            cancelTimersAndAnimators();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (!visible || (outerAlpha <= 0f && innerAlpha <= 0f)) {
+                return;
+            }
+            float clampedOuter = clamp(outerAlpha, 0f, 1f);
+            outerPaint.setAlpha(Math.round(clampedOuter * 255f));
+            innerPaint.setAlpha(Math.round(clamp(innerAlpha, 0f, 1f) * 127f));
+            float outerR = baseRadius + startExpandRadius * (1f - focusProgress);
+            canvas.drawCircle(cx, cy, outerR, outerPaint);
+            if (permanentLockMode) {
+                lockRingPaint.setAlpha(Math.round(clampedOuter * 225f));
+                canvas.drawCircle(cx, cy, Math.max(dp(6), outerR - dp(5)), lockRingPaint);
+            }
+            canvas.drawCircle(cx, cy, baseRadius * focusProgress, innerPaint);
+
+            if (exposureSupported && focusProgress > 0.1f) {
+                drawExposureSlider(canvas, clampedOuter * Math.min(1f, (focusProgress - 0.1f) / 0.9f));
+            }
+        }
+
+        private void drawExposureSlider(@NonNull Canvas canvas, float alphaFactor) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0 || alphaFactor <= 0.01f) {
+                return;
+            }
+            float centerX = w * 0.5f;
+            float centerY = h * 0.5f;
+            float circleR = Math.min(w, h) * 0.5f - dp(12);
+            float halfTrack = dp(42);
+            float sideOffset = dp(34);
+            boolean placeLeft = LocaleController.isRTL;
+            float candX = placeLeft ? cx - sideOffset : cx + sideOffset;
+            float trackTopLimit = cy - halfTrack;
+            float trackBottomLimit = cy + halfTrack;
+            if (Math.hypot(candX - centerX, Math.max(Math.abs(trackTopLimit - centerY), Math.abs(trackBottomLimit - centerY))) > circleR) {
+                candX = placeLeft ? cx + sideOffset : cx - sideOffset;
+            }
+            float dxFromCenter = Math.abs(candX - centerX);
+            float maxVerticalSpan = (float) Math.sqrt(Math.max(dp(20) * dp(20), circleR * circleR - dxFromCenter * dxFromCenter));
+            float trackCenterY = clamp(cy, centerY - Math.max(0f, maxVerticalSpan - halfTrack), centerY + Math.max(0f, maxVerticalSpan - halfTrack));
+            float trackTop = trackCenterY - halfTrack;
+            float trackBottom = trackCenterY + halfTrack;
+            float knobY = trackCenterY - clamp(exposureNormalized, -1f, 1f) * halfTrack;
+
+            int accentColor = (permanentLockMode || exposureDragging || Math.abs(exposureNormalized) > 0.02f)
+                    ? 0xFFFFCA28
+                    : 0xFFFFFFFF;
+
+            // Subtle track backing & neutral 0-EV tick
+            sunTrackBgPaint.setColor(ColorUtils.setAlphaComponent(0xFFFFFFFF, Math.round(72f * alphaFactor)));
+            canvas.drawLine(candX, trackTop, candX, trackBottom, sunTrackBgPaint);
+
+            if (Math.abs(knobY - trackCenterY) > dp(2)) {
+                sunTrackFillPaint.setColor(ColorUtils.setAlphaComponent(accentColor, Math.round(230f * alphaFactor)));
+                canvas.drawLine(candX, trackCenterY, candX, knobY, sunTrackFillPaint);
+            }
+
+            // Center tick notch at 0 EV
+            sunTrackBgPaint.setColor(ColorUtils.setAlphaComponent(0xFFFFFFFF, Math.round(145f * alphaFactor)));
+            canvas.drawLine(candX - dp(3), trackCenterY, candX + dp(3), trackCenterY, sunTrackBgPaint);
+
+            // Animated Sun icon at knobY
+            float sunAlpha = Math.round(255f * alphaFactor);
+            float rayLenBoost = 1f + 0.35f * clamp(exposureNormalized, -0.5f, 1f);
+            float sunCoreR = dp(3.4f);
+            float rayInnerR = dp(5.2f);
+            float rayOuterR = dp(7.6f) * rayLenBoost;
+            double rotOffset = exposureNormalized * 0.45;
+            sunKnobPaint.setColor(ColorUtils.setAlphaComponent(accentColor, (int) sunAlpha));
+            sunRayPaint.setColor(ColorUtils.setAlphaComponent(accentColor, (int) sunAlpha));
+            canvas.drawCircle(candX, knobY, sunCoreR, sunKnobPaint);
+            for (int i = 0; i < 8; i++) {
+                double a = rotOffset + i * (Math.PI / 4.0);
+                float cos = (float) Math.cos(a);
+                float sin = (float) Math.sin(a);
+                canvas.drawLine(candX + cos * rayInnerR, knobY + sin * rayInnerR, candX + cos * rayOuterR, knobY + sin * rayOuterR, sunRayPaint);
+            }
+
+            // Compact EV value badge shown while dragging exposure
+            if (exposureDragging) {
+                String evText = formatEvStop(exposureEv);
+                float textW = evBadgeTextPaint.measureText(evText);
+                float badgeW = textW + dp(12);
+                float badgeH = dp(20);
+                boolean badgeOnLeft = candX > centerX;
+                float badgeCx = badgeOnLeft ? candX - dp(12) - badgeW * 0.5f : candX + dp(12) + badgeW * 0.5f;
+                evBadgeRectTmp.set(badgeCx - badgeW * 0.5f, knobY - badgeH * 0.5f, badgeCx + badgeW * 0.5f, knobY + badgeH * 0.5f);
+                evBadgeBgPaint.setColor(ColorUtils.setAlphaComponent(0xCC111318, (int) sunAlpha));
+                canvas.drawRoundRect(evBadgeRectTmp, dp(10), dp(10), evBadgeBgPaint);
+                evBadgeTextPaint.setColor(ColorUtils.setAlphaComponent(accentColor, (int) sunAlpha));
+                Paint.FontMetrics fm = evBadgeTextPaint.getFontMetrics();
+                canvas.drawText(evText, badgeCx, knobY - (fm.ascent + fm.descent) * 0.5f, evBadgeTextPaint);
+            }
         }
     }
 }

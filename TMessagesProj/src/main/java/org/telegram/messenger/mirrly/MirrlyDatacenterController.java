@@ -2,9 +2,13 @@ package org.telegram.messenger.mirrly;
 
 import android.os.SystemClock;
 
+import androidx.annotation.Nullable;
+
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.NotificationCenter;
+import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
+import org.telegram.tgnet.TLRPC;
 
 import java.util.Locale;
 import org.json.JSONArray;
@@ -154,6 +158,70 @@ public final class MirrlyDatacenterController {
             default:
                 return "Unknown";
         }
+    }
+
+    public static String getDCCountryCode(int dcId) {
+        switch (dcId) {
+            case 1:
+            case 3:
+                return "US";
+            case 2:
+            case 4:
+                return "NL";
+            case 5:
+                return "SG";
+            default:
+                return "";
+        }
+    }
+
+    public static String formatDCDetailedLabel(int dcId) {
+        if (dcId < 1 || dcId > DC_COUNT) {
+            return "";
+        }
+        String location = getDCLocation(dcId);
+        String country = getDCCountryCode(dcId);
+        if (!country.isEmpty()) {
+            return String.format(Locale.US, "DC%d, %s, %s", dcId, location, country);
+        }
+        return String.format(Locale.US, "DC%d, %s", dcId, location);
+    }
+
+    public static int resolvePeerDatacenterId(
+            int account,
+            @Nullable TLRPC.User user,
+            @Nullable TLRPC.UserFull userInfo,
+            @Nullable TLRPC.Chat chat,
+            @Nullable TLRPC.ChatFull chatInfo
+    ) {
+        int dc = 0;
+        if (user != null || userInfo != null) {
+            TLRPC.User effectiveUser = (userInfo != null && userInfo.user != null) ? userInfo.user : user;
+            if (effectiveUser != null) {
+                if (UserObject.isUserSelf(effectiveUser)) {
+                    dc = ConnectionsManager.getInstance(account).getCurrentDatacenterId();
+                } else if (effectiveUser.photo != null && effectiveUser.photo.dc_id > 0) {
+                    dc = effectiveUser.photo.dc_id;
+                }
+            }
+            if (dc <= 0 && userInfo != null) {
+                if (userInfo.profile_photo != null && userInfo.profile_photo.dc_id > 0) {
+                    dc = userInfo.profile_photo.dc_id;
+                } else if (userInfo.personal_photo != null && userInfo.personal_photo.dc_id > 0) {
+                    dc = userInfo.personal_photo.dc_id;
+                } else if (userInfo.fallback_photo != null && userInfo.fallback_photo.dc_id > 0) {
+                    dc = userInfo.fallback_photo.dc_id;
+                }
+            }
+        } else if (chat != null || chatInfo != null) {
+            if (chat != null && chat.photo != null && chat.photo.dc_id > 0) {
+                dc = chat.photo.dc_id;
+            }
+            if (dc <= 0 && chatInfo != null && chatInfo.chat_photo != null && chatInfo.chat_photo.dc_id > 0) {
+                dc = chatInfo.chat_photo.dc_id;
+            }
+        }
+        return dc >= 1 && dc <= DC_COUNT ? dc : 0;
     }
 
     public static String formatDCTitle(int dcId) {

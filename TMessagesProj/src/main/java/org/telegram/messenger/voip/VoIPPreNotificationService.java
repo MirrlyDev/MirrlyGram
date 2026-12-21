@@ -356,7 +356,7 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
                 } else {
                     vibrate = prefs.getInt("vibrate_calls", 0);
                 }
-                if (!MirrlyConfig.isDisableAllVibrations() && ((vibrate != 2 && vibrate != 4 && (am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL)) || (vibrate == 4 && am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE))) {
+                if (!org.telegram.messenger.mirrly.MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_CALLS) && ((vibrate != 2 && vibrate != 4 && (am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL)) || (vibrate == 4 && am.getRingerMode() == AudioManager.RINGER_MODE_VIBRATE))) {
                     vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
                     long duration = 700;
                     if (vibrate == 1) {
@@ -596,6 +596,7 @@ public class VoIPPreNotificationService { // } extends Service implements AudioM
         }
         if (!answered) {
             clearPendingCallIntentIfMatches(dismissedCall);
+            org.telegram.messenger.mirrly.masque.MasqueProxyController.cancelCallPreparation();
         }
         final NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         nm.cancel(VoIPService.ID_INCOMING_CALL_PRENOTIFICATION);

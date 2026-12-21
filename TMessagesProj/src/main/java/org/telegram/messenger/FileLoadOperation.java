@@ -251,8 +251,13 @@ public class FileLoadOperation {
     private byte[] cdnToken;
     private int cdnDatacenterId;
     private boolean reuploadingCdn;
+    private static final int MAX_CONSECUTIVE_REFERENCE_REFRESHES = 4;
+    private static final int MAX_TOTAL_REFERENCE_REFRESHES = 8;
+
     protected boolean requestingReference;
     private boolean requestedReference;
+    private int consecutiveReferenceRefreshAttempts;
+    private int totalReferenceRefreshAttempts;
     private RandomAccessFile fileReadStream;
     private byte[] cdnCheckBytes;
     private boolean requestingCdnOffsets;
@@ -312,6 +317,11 @@ public class FileLoadOperation {
             // On slow connections the first part of a visible story arrives sooner when parts are small.
             downloadChunkSizeBig = 1024 * 128;
             maxDownloadRequestsBig = 8;
+        }
+        int adaptiveCap = org.telegram.messenger.mirrly.MirrlyConfig.getAdaptiveMediaConcurrencyLimit();
+        if (adaptiveCap > 0) {
+            maxDownloadRequests = Math.min(maxDownloadRequests, adaptiveCap);
+            maxDownloadRequestsBig = Math.min(maxDownloadRequestsBig, adaptiveCap);
         }
         maxCdnParts = (int) (FileLoader.DEFAULT_MAX_FILE_SIZE / downloadChunkSizeBig);
     }
@@ -1458,8 +1468,8 @@ public class FileLoadOperation {
 
     private void cancelRequests(Runnable fullyCancelled) {
         FileLog.d("cancelRequests" + (fullyCancelled != null ? " with callback" : ""));
+        int[] waitingForCancelledCount = new int[1];
         if (requestInfos != null) {
-            int[] waitingForCancelledCount = new int[1];
             int[] waitingDownloadSize = new int[ConnectionsManager.DownloadConnectionsCount];
             for (int a = 0; a < requestInfos.size(); a++) {
                 RequestInfo requestInfo = requestInfos.get(a);
@@ -1497,6 +1507,9 @@ public class FileLoadOperation {
                     ConnectionsManager.getInstance(currentAccount).discardConnection(datacenterId, connectionType);
                 }
             }
+        }
+        if (fullyCancelled != null && waitingForCancelledCount[0] == 0) {
+            fullyCancelled.run();
         }
     }
 
@@ -1906,6 +1919,8 @@ public class FileLoadOperation {
                     Utilities.aesCtrDecryption(bytes.buffer, cdnKey, cdnIv, 0, bytes.limit());
                 }
 
+                consecutiveReferenceRefreshAttempts = 0;
+
                 boolean finishedDownloading;
                 boolean finishPreload = false;
                 if (isPreloadVideoOperation) {
@@ -2166,6 +2181,7 @@ public class FileLoadOperation {
 
     protected void onFail(boolean thread, final int reason) {
         cleanup();
+        requestingReference = false;
         state = reason == 1 ? stateCanceled : stateFailed;
         if (delegate != null) {
             if (BuildVars.LOGS_ENABLED) {
@@ -2273,6 +2289,17 @@ public class FileLoadOperation {
             return;
         }
         clearOperation(null, false, false);
+        consecutiveReferenceRefreshAttempts++;
+        totalReferenceRefreshAttempts++;
+        if (consecutiveReferenceRefreshAttempts > MAX_CONSECUTIVE_REFERENCE_REFRESHES
+                || totalReferenceRefreshAttempts > MAX_TOTAL_REFERENCE_REFRESHES) {
+            if (BuildVars.LOGS_ENABLED) {
+                FileLog.e("debug_loading: " + cacheFileFinal.getName() + " exceeded file reference refresh limit ("
+                        + consecutiveReferenceRefreshAttempts + "/" + totalReferenceRefreshAttempts + ")");
+            }
+            onFail(false, 0);
+            return;
+        }
         requestingReference = true;
         requestedReference = true;
         if (parentObject instanceof MessageObject) {

@@ -199,6 +199,7 @@ import org.telegram.messenger.Utilities;
 import org.telegram.messenger.VideoEditedInfo;
 import org.telegram.messenger.browser.Browser;
 import org.telegram.messenger.mirrly.MirrlyConfig;
+import org.telegram.messenger.mirrly.MirrlyFoldersConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyVaultStorage;
 import org.telegram.messenger.camera.CameraView;
@@ -457,6 +458,7 @@ public class ChatActivity extends BaseFragment implements
     private FrameLayout bottomOverlay;
     public ChatInputViewsContainer chatInputViewsContainer;
     private View roundVideoRecordBackground;
+    private float roundVideoZoomTutorialDim;
 
     private FrameLayout chatInputBubbleContainer;
     private FrameLayout chatInputInAppContainer;
@@ -1312,6 +1314,7 @@ public class ChatActivity extends BaseFragment implements
     public final static int OPTION_MIRRLY_SAVE_NOTE = MirrlyInterfaceConfig.CHAT_OPTION_MIRRLY_SAVE_NOTE;
     public final static int OPTION_MIRRLY_SELECT = MirrlyInterfaceConfig.CHAT_OPTION_SELECT;
     public final static int OPTION_MIRRLY_READ_UNTIL = MirrlyInterfaceConfig.CHAT_OPTION_MIRRLY_READ_UNTIL;
+    public final static int OPTION_MIRRLY_EDIT_BOT_POST = 9996;
 
     private final static int[] allowedNotificationsDuringChatListAnimations = new int[]{
             NotificationCenter.messagesRead,
@@ -1750,6 +1753,7 @@ public class ChatActivity extends BaseFragment implements
     private final static int chat_menu_ghost_read_on_server = 79;
     private final static int chat_menu_ghost_settings = 80;
     private final static int chat_menu_jump_to_beginning = 81;
+    private final static int chat_menu_add_to_folder = 82;
 
     private final static int id_chat_compose_panel = 1000;
 
@@ -2379,6 +2383,11 @@ public class ChatActivity extends BaseFragment implements
         }
 
         @Override
+        public void didPressMirrlyBotPostButton(View anchor) {
+            openMirrlyBotPostComposer(anchor);
+        }
+
+        @Override
         public void toggleVideoRecordingPause() {
             if (instantCameraView != null) {
                 instantCameraView.togglePause();
@@ -2474,6 +2483,16 @@ public class ChatActivity extends BaseFragment implements
         public boolean hasScheduledMessages() {
             if (getMessagesController().isForum(getDialogId()) && !isTopic || chatMode == MODE_WELCOME_MESSAGES) {
                 return false;
+            }
+            if (currentChat != null && ChatObject.isChannelAndNotMegaGroup(currentChat) && chatMode == 0) {
+                boolean hasLocal = !org.telegram.messenger.mirrly.MirrlyBotPostStore
+                        .getScheduledPostsForChannelAcrossBots(currentChat.id).isEmpty();
+                if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                    return hasLocal;
+                }
+                if (hasLocal) {
+                    return true;
+                }
             }
             return scheduledMessagesCount > 0 && (chatMode == 0 || chatMode == MODE_SAVED && getSavedDialogId() == getUserConfig().getClientUserId());
         }
@@ -2808,6 +2827,16 @@ public class ChatActivity extends BaseFragment implements
                 } else {
                     getMessagesController().startShortPoll(currentChat, classGuid, false);
                 }
+                if (ChatObject.isChannelAndNotMegaGroup(currentChat) && ChatObject.canPost(currentChat)) {
+                    if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                        org.telegram.messenger.mirrly.MirrlyBotPostStore.getInstance(currentAccount)
+                                .upsertLinkedChannel(new org.telegram.messenger.mirrly.MirrlyBotPostModels.LinkedChannelRef(
+                                        currentChat.id, currentChat.title, currentChat.username, currentChat.access_hash, System.currentTimeMillis(), false
+                                ));
+                    } else if (chatActivityEnterView != null) {
+                        chatActivityEnterView.updateScheduleButton(false);
+                    }
+                }
             }
         } else if (userId != 0) {
             currentUser = getMessagesController().getUser(userId);
@@ -3049,7 +3078,10 @@ public class ChatActivity extends BaseFragment implements
             .addGlobal(NotificationCenter.mirrlyDeletedAppearanceChanged)
             .addGlobal(NotificationCenter.mirrlyChatTagSettingsChanged)
             .addGlobal(NotificationCenter.mirrlyTranslatorSettingsChanged)
-            .addGlobal(NotificationCenter.mirrlyBlockedUsersUpdated);
+            .addGlobal(NotificationCenter.mirrlyGhostModeChanged)
+            .addGlobal(NotificationCenter.mirrlyBlockedUsersUpdated)
+            .addGlobal(NotificationCenter.mirrlyBotPostStoreDidUpdate)
+            .addGlobal(NotificationCenter.mirrlyFoldersSettingsChanged);
 
         if (chatMode == MODE_EDIT_BUSINESS_LINK) {
             observersGroup.add(NotificationCenter.businessLinksUpdated);
@@ -3206,6 +3238,7 @@ public class ChatActivity extends BaseFragment implements
         if (themeDelegate.isThemeChangeAvailable(false)) {
             observersGroup.addGlobal(NotificationCenter.needSetDayNightTheme);
         }
+        observersGroup.addGlobal(NotificationCenter.mirrlyGlassSettingsDidChange);
         maybeLoadOwnChatRank();
 
         if (chatInvite != null) {
@@ -3573,7 +3606,7 @@ public class ChatActivity extends BaseFragment implements
             }
             final boolean noforwards = (
                 chatActivity != null && chatActivity.isPeerNoForwards() ||
-                selectedView != null && selectedView.getMessageObject() != null && selectedView.getMessageObject().messageOwner != null && selectedView.getMessageObject().messageOwner.noforwards
+                selectedView != null && chatActivity != null && chatActivity.isMessageNoForwardsForClient(selectedView.getMessageObject())
             );
             return !isFactCheck && (
                 chatActivity != null && chatActivity.getCurrentEncryptedChat() == null &&
@@ -3596,7 +3629,7 @@ public class ChatActivity extends BaseFragment implements
             }
             return chatActivity == null || !(
                 !DialogObject.isEncryptedDialog(chatActivity.getDialogId()) && chatActivity.isPeerNoForwards() ||
-                selectedView != null && selectedView.getMessageObject() != null && (selectedView.getMessageObject().messageOwner != null && selectedView.getMessageObject().messageOwner.noforwards)
+                selectedView != null && chatActivity.isMessageNoForwardsForClient(selectedView.getMessageObject())
             );
         }
 
@@ -3883,6 +3916,8 @@ public class ChatActivity extends BaseFragment implements
                     BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.done, LocaleController.getString(R.string.MirrlyGhostReadOnServerDone)).show();
                 } else if (id == chat_menu_ghost_settings) {
                     MirrlyGhostChatBottomSheet.show(ChatActivity.this, getResourceProvider(), currentAccount, getDialogId(), null);
+                } else if (id == chat_menu_add_to_folder) {
+                    MirrlyFolderSheets.showQuickAddToFolderSheet(ChatActivity.this, getResourceProvider(), currentAccount, getDialogId(), currentChat, currentUser);
                 } else if (id == export_image) {
                     com.exteragram.messenger.messageexport.MessageExport.open(ChatActivity.this, selectedMessagesIds);
                 } else if (id == copy) {
@@ -4562,6 +4597,8 @@ public class ChatActivity extends BaseFragment implements
                 headerItem.lazilyAddSubItem(add_shortcut, R.drawable.msg_home, LocaleController.getString(R.string.AddShortcut));
             }
             if (getDialogId() != 0 && getDialogId() != UserObject.VERIFY) {
+                headerItem.lazilyAddSubItem(chat_menu_add_to_folder, R.drawable.msg_addfolder, LocaleController.getString(R.string.FilterAddTo));
+                headerItem.setSubItemShown(chat_menu_add_to_folder, shouldShowAddToFolderMenuItem());
                 headerItem.lazilyAddSubItem(chat_menu_jump_to_beginning, R.drawable.msg_go_up, LocaleController.getString(R.string.MirrlyJumpToBeginning));
                 headerItem.lazilyAddSubItem(chat_menu_deleted_messages, R.drawable.msg_delete, LocaleController.getString(R.string.MirrlyChatMenuDeletedMessages));
                 headerItem.lazilyAddSubItem(chat_menu_chat_dossier, R.drawable.msg_edit, LocaleController.getString(R.string.MirrlyNotesChatNoteTitle));
@@ -5248,7 +5285,7 @@ public class ChatActivity extends BaseFragment implements
                         if (Math.abs(dx) >= AndroidUtilities.dp(50)) {
                             if (!wasTrackingVibrate) {
                                 try {
-                                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(this, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                                 } catch (Exception ignore) {}
                                 wasTrackingVibrate = true;
                             }
@@ -7355,18 +7392,22 @@ public class ChatActivity extends BaseFragment implements
                         final float textEndX = Math.min(getWidth(), textStartX + Math.max(separator.text.getWidth(), AndroidUtilities.dp(32)));
                         final int vw = contentView != null ? contentView.getWidth() : 0;
                         final int vh = contentView != null ? contentView.getHeight() : 0;
-                        GlassContrastHelper.computeHorizontalAdaptiveBand(
-                                this, chatListView,
-                                textStartX, 0f, textEndX, getHeight(),
-                                glassColorProvider.getBackgroundColor(), baseColor,
-                                navbarContentSourceWallpaper, null, vw, vh,
-                                getTopBackdropLuminance(), themeDelegate,
-                                false, false, true, topicBand
-                        );
-                        separator.setOverrideAdaptiveStyle(
-                                topicBand.avgInvertFactor > 0.005f || topicBand.solidColor != baseColor ? topicBand.solidColor : 0,
-                                topicBand
-                        );
+                        if (org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_TOP_BARS)) {
+                            GlassContrastHelper.computeHorizontalAdaptiveBand(
+                                    this, chatListView,
+                                    textStartX, 0f, textEndX, getHeight(),
+                                    glassColorProvider.getBackgroundColor(), baseColor,
+                                    navbarContentSourceWallpaper, null, vw, vh,
+                                    getTopBackdropLuminance(), themeDelegate,
+                                    false, false, org.telegram.messenger.mirrly.MirrlyConfig.isGlassLiquidEnabled(), topicBand
+                            );
+                            separator.setOverrideAdaptiveStyle(
+                                    topicBand.avgInvertFactor > 0.005f || topicBand.solidColor != baseColor ? topicBand.solidColor : 0,
+                                    topicBand
+                            );
+                        } else {
+                            separator.setOverrideAdaptiveStyle(0, null);
+                        }
                     }
                 }
                 glassBackground.draw(canvas);
@@ -7501,17 +7542,21 @@ public class ChatActivity extends BaseFragment implements
                         final float bandRight = Math.min(Math.max(bandLeft + 1f, getWidth()), right - sideMenuWidth / 2f + p);
                         final int vw = contentView != null ? contentView.getWidth() : 0;
                         final int vh = contentView != null ? contentView.getHeight() : 0;
-                        GlassContrastHelper.computeHorizontalAdaptiveBand(
-                                this, chatListView,
-                                bandLeft, 0f, bandRight, getHeight(),
-                                glassColorProvider.getBackgroundColor(), textColor,
-                                navbarContentSourceWallpaper, null, vw, vh,
-                                getTopBackdropLuminance(), themeDelegate,
-                                false, false, true, dateBand
-                        );
-                        final boolean needHalo = dateBand.haloStrength >= 0.45f;
-                        final int adaptedDateText = (dateBand.avgInvertFactor > 0.005f || dateBand.solidColor != textColor) ? dateBand.solidColor : 0;
-                        setCustomDateAdaptiveStyle(adaptedDateText, needHalo, dateBand);
+                        if (org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_TOP_BARS)) {
+                            GlassContrastHelper.computeHorizontalAdaptiveBand(
+                                    this, chatListView,
+                                    bandLeft, 0f, bandRight, getHeight(),
+                                    glassColorProvider.getBackgroundColor(), textColor,
+                                    navbarContentSourceWallpaper, null, vw, vh,
+                                    getTopBackdropLuminance(), themeDelegate,
+                                    false, false, org.telegram.messenger.mirrly.MirrlyConfig.isGlassLiquidEnabled(), dateBand
+                            );
+                            final boolean needHalo = dateBand.haloStrength >= 0.05f;
+                            final int adaptedDateText = (dateBand.avgInvertFactor > 0.005f || dateBand.solidColor != textColor) ? dateBand.solidColor : 0;
+                            setCustomDateAdaptiveStyle(adaptedDateText, needHalo, dateBand);
+                        } else {
+                            setCustomDateAdaptiveStyle(0, false, null);
+                        }
                     }
                 }
                 canvas.save();
@@ -9173,8 +9218,10 @@ public class ChatActivity extends BaseFragment implements
         chatScrollHelper.setAnimationCallback(chatScrollHelperCallback);
 
         flagSecure = new FlagSecureReason(getParentActivity().getWindow(), () ->
-            currentEncryptedChat != null ||
-            isPeerNoForwards()
+            !org.telegram.messenger.mirrly.MirrlyGhostConfig.isDisableScreenshotProtection(currentAccount) && (
+                currentEncryptedChat != null ||
+                isRawPeerNoForwards()
+            )
         );
 
         if (oldMessage != null) {
@@ -10384,7 +10431,7 @@ public class ChatActivity extends BaseFragment implements
         translateButton = new TranslateButton(getContext(), this, themeDelegate) {
             @Override
             protected void onButtonClick() {
-                if (getUserConfig().isPremium() || currentChat != null && currentChat.autotranslation) {
+                if (getUserConfig().isPremium() || currentChat != null && currentChat.autotranslation || org.telegram.messenger.mirrly.MirrlyConfig.isChatTranslateEnabled()) {
                     getMessagesController().getTranslateController().toggleTranslatingDialog(getDialogId());
                 } else {
                     MessagesController.getNotificationsSettings(currentAccount).edit().putInt("dialog_show_translate_count" + getDialogId(), 14).commit();
@@ -13178,7 +13225,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private boolean canSaveSelectedMessage(MessageObject messageObject) {
-        return !isPeerNoForwards() && !(messageObject.messageOwner != null && messageObject.messageOwner.noforwards) && !messageObject.isRoundOnce() && !messageObject.isVoiceOnce();
+        return !isPeerNoForwards() && !isMessageNoForwardsForClient(messageObject) && !messageObject.isRoundOnce() && !messageObject.isVoiceOnce();
     }
 
     private boolean hasSelectedNoforwardsMessage() {
@@ -13186,7 +13233,7 @@ public class ChatActivity extends BaseFragment implements
             for (int i = 0; i < selectedMessagesIds.length; ++i) {
                 for (int j = 0; j < selectedMessagesIds[i].size(); ++j) {
                     MessageObject msg = selectedMessagesIds[i].valueAt(j);
-                    if (msg != null && msg.messageOwner != null && msg.messageOwner.noforwards) {
+                    if (isMessageNoForwardsForClient(msg)) {
                         return true;
                     }
                 }
@@ -14016,6 +14063,37 @@ public class ChatActivity extends BaseFragment implements
         if (parentLayout == null || parentLayout.getLastFragment() != this) {
             return;
         }
+        if (fromMessageId == 0 && !showConvertToast && currentChat != null
+                && ChatObject.isChannelAndNotMegaGroup(currentChat) && chatMode == 0) {
+            boolean hasLocal = !org.telegram.messenger.mirrly.MirrlyBotPostStore
+                    .getScheduledPostsForChannelAcrossBots(currentChat.id).isEmpty();
+            if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                if (hasLocal) {
+                    MirrlyBotScheduleQueueSheet.show(this, currentAccount, currentChat.id, null);
+                }
+                return;
+            }
+            if (hasLocal && scheduledMessagesCount <= 0) {
+                MirrlyBotScheduleQueueSheet.show(this, currentAccount, currentChat.id, null);
+                return;
+            }
+            if (hasLocal && chatActivityEnterView != null) {
+                ItemOptions.makeOptions(this, chatActivityEnterView)
+                        .add(R.drawable.input_schedule, LocaleController.getString(R.string.MirrlyBotPostScheduleQueueDesc), () ->
+                                MirrlyBotScheduleQueueSheet.show(ChatActivity.this, currentAccount, currentChat.id, null))
+                        .add(R.drawable.msg_calendar2, LocaleController.getString(R.string.ScheduledMessages), () ->
+                                openServerScheduledMessages(fromMessageId, showConvertToast))
+                        .show();
+                return;
+            }
+        }
+        openServerScheduledMessages(fromMessageId, showConvertToast);
+    }
+
+    private void openServerScheduledMessages(int fromMessageId, boolean showConvertToast) {
+        if (parentLayout == null || parentLayout.getLastFragment() != this) {
+            return;
+        }
         Bundle bundle = new Bundle();
         if (currentEncryptedChat != null) {
             bundle.putInt("enc_id", currentEncryptedChat.id);
@@ -14054,7 +14132,12 @@ public class ChatActivity extends BaseFragment implements
             if (currentUser.bot) {
                 builder.setMessage(LocaleController.getString(R.string.AreYouSureShareMyContactInfoBot));
             } else {
-                builder.setMessage(AndroidUtilities.replaceTags(LocaleController.formatString("AreYouSureShareMyContactInfoUser", R.string.AreYouSureShareMyContactInfoUser, PhoneFormat.getInstance().format("+" + getUserConfig().getCurrentUser().phone), ContactsController.formatName(currentUser.first_name, currentUser.last_name))));
+                String selfPhone = getUserConfig().getClientPhone();
+                if (TextUtils.isEmpty(selfPhone)) {
+                    builder.setMessage(LocaleController.getString(R.string.AreYouSureShareMyContactInfo));
+                } else {
+                    builder.setMessage(AndroidUtilities.replaceTags(LocaleController.formatString("AreYouSureShareMyContactInfoUser", R.string.AreYouSureShareMyContactInfoUser, PhoneFormat.getInstance().format("+" + selfPhone), ContactsController.formatName(currentUser.first_name, currentUser.last_name))));
+                }
             }
         } else {
             builder.setMessage(LocaleController.getString(R.string.AreYouSureShareMyContactInfo));
@@ -14247,7 +14330,7 @@ public class ChatActivity extends BaseFragment implements
         }
 
         try {
-            fragmentView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(fragmentView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -14507,7 +14590,7 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void showTextSelectionHint(MessageObject messageObject) {
-        if (getParentActivity() == null || getMessagesController().isPeerNoForwards(messageObject.getDialogId()) || (messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) {
+        if (getParentActivity() == null || getMessagesController().isPeerNoForwards(messageObject.getDialogId()) || isMessageNoForwardsForClient(messageObject)) {
             return;
         }
         CharSequence text;
@@ -14912,7 +14995,8 @@ public class ChatActivity extends BaseFragment implements
             return;
         }
         final boolean blurEnabled = BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, themeDelegate);
-        if (!blurEnabled) {
+        if (!org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()
+                || (!blurEnabled && !org.telegram.messenger.mirrly.GlassContrastConfig.isWorkWithoutBlur())) {
             resetAdaptiveGlassContrastState();
             return;
         }
@@ -14924,7 +15008,7 @@ public class ChatActivity extends BaseFragment implements
                 : chatListView;
 
         final long now = SystemClock.uptimeMillis();
-        if (!forceSample && (now - lastAdaptiveSampleTimeMs < 115L)) {
+        if (!forceSample && (now - lastAdaptiveSampleTimeMs < 95L)) {
             return;
         }
         final int scrollSig = GlassContrastHelper.computeContainerScrollSignature(sampleTarget);
@@ -14942,25 +15026,35 @@ public class ChatActivity extends BaseFragment implements
         if (topPanelGlassColorProvider == null) {
             topPanelGlassColorProvider = BlurredBackgroundProviderImpl.topPanelChatActivity(themeDelegate);
         }
-        final int topPillBg = topPanelGlassColorProvider.getBackgroundColor();
-        final int inputPillBg = blurredBackgroundColorProvider != null ? blurredBackgroundColorProvider.getBackgroundColor() : topPillBg;
+        final int topPillBg = blurEnabled
+                ? topPanelGlassColorProvider.getBackgroundColor()
+                : Theme.multAlpha(getThemedColor(Theme.key_windowBackgroundWhite), 0.90f);
+        final int inputPillBg = (blurEnabled && blurredBackgroundColorProvider != null)
+                ? blurredBackgroundColorProvider.getBackgroundColor()
+                : topPillBg;
         final boolean liquidActive = org.telegram.messenger.mirrly.MirrlyConfig.isGlassLiquidEnabled();
+        final boolean topBarZone = org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_TOP_BARS);
+        final boolean inputZone = org.telegram.messenger.mirrly.GlassContrastConfig.isZoneEnabled(org.telegram.messenger.mirrly.GlassContrastConfig.ZONE_CHAT_INPUT);
 
         if (actionBar != null && actionBar.getVisibility() == View.VISIBLE && actionBar.getWidth() > 0) {
             actionBar.updateSmartAdaptiveGlassContrast(
                     sampleTarget, topPillBg, navbarContentSourceWallpaper, null,
-                    vw, vh, topBackdropLuma, liquidActive, false
+                    vw, vh, topBackdropLuma, liquidActive, !topBarZone
             );
         }
 
         if (pinnedMessageView != null && pinnedMessageView.getVisibility() == View.VISIBLE && pinnedMessageView.getWidth() > 0) {
-            updateSmartAdaptivePinnedContrast(sampleTarget, topPillBg, vw, vh, topBackdropLuma, liquidActive);
+            if (topBarZone) {
+                updateSmartAdaptivePinnedContrast(sampleTarget, topPillBg, vw, vh, topBackdropLuma, liquidActive);
+            } else {
+                applyAdaptivePinnedContrast(0f, 0f);
+            }
         }
 
         if (chatInputViewsContainer != null && chatActivityEnterView != null && chatInputViewsContainer.getVisibility() == View.VISIBLE && chatInputViewsContainer.getWidth() > 0) {
             chatActivityEnterView.updateSmartAdaptiveGlassContrast(
                     sampleTarget, inputPillBg, navbarContentSourceWallpaper, null,
-                    vw, vh, bottomBackdropLuma, liquidActive, false
+                    vw, vh, bottomBackdropLuma, liquidActive, !inputZone
             );
         }
 
@@ -15043,22 +15137,15 @@ public class ChatActivity extends BaseFragment implements
                     pinnedListButton, sampleTarget, glassBgColor, baseClose,
                     navbarContentSourceWallpaper, null, viewportW, viewportH, fallbackBgLuma,
                     getResourceProvider(), false, liquidShaderActive);
-            if (adaptivePinnedIconFilter == null || lastPinnedIconColor != col) {
-                lastPinnedIconColor = col;
-                adaptivePinnedIconFilter = new PorterDuffColorFilter(col, PorterDuff.Mode.SRC_IN);
-            }
-            pinnedListButton.setColorFilter(adaptivePinnedIconFilter);
+            lastPinnedIconColor = col;
+            pinnedListButton.setColorFilter(GlassContrastHelper.getCachedSrcInFilter(col));
         }
         if (closePinned != null && closePinned.getVisibility() == View.VISIBLE && closePinned.getWidth() > 0) {
             final int col = GlassContrastHelper.estimateIconAdaptiveColor(
                     closePinned, sampleTarget, glassBgColor, baseClose,
                     navbarContentSourceWallpaper, null, viewportW, viewportH, fallbackBgLuma,
                     getResourceProvider(), false, liquidShaderActive);
-            if (adaptivePinnedIconFilter != null && lastPinnedIconColor == col) {
-                closePinned.setColorFilter(adaptivePinnedIconFilter);
-            } else {
-                closePinned.setColorFilter(new PorterDuffColorFilter(col, PorterDuff.Mode.SRC_IN));
-            }
+            closePinned.setColorFilter(GlassContrastHelper.getCachedSrcInFilter(col));
         }
     }
 
@@ -19706,7 +19793,14 @@ public class ChatActivity extends BaseFragment implements
                 if (child == chatInputViewsContainer && instantCameraView != null && instantCameraView.getVisibility() == VISIBLE) {
                     super.drawChild(canvas, instantCameraView, drawingTime);
                 }
-                result = super.drawChild(canvas, child, drawingTime);
+                if (child == chatInputViewsContainer && roundVideoZoomTutorialDim > 0.001f) {
+                    int dimAlpha = Math.round(255f * (1f - 0.74f * roundVideoZoomTutorialDim));
+                    int saveLayer = canvas.saveLayerAlpha(0, 0, getMeasuredWidth(), getMeasuredHeight(), dimAlpha);
+                    result = super.drawChild(canvas, child, drawingTime);
+                    canvas.restoreToCount(saveLayer);
+                } else {
+                    result = super.drawChild(canvas, child, drawingTime);
+                }
                 if (isVideo && child == chatListView && messageObject.type != MessageObject.TYPE_ROUND_VIDEO && videoPlayerContainer != null && videoPlayerContainer.getTag() != null) {
                     canvas.save();
                     float transitionOffset = 0;
@@ -21211,7 +21305,7 @@ public class ChatActivity extends BaseFragment implements
             if (selectedMessagesIds[index].indexOfKey(messageObject.getId()) >= 0) {
                 selectedMessagesIds[index].remove(messageObject.getId());
                 if (!isReport()) {
-                    if ((messageObject.type == MessageObject.TYPE_TEXT || messageObject.isAnimatedEmoji() || messageObject.caption != null) && !(messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) {
+                    if ((messageObject.type == MessageObject.TYPE_TEXT || messageObject.isAnimatedEmoji() || messageObject.caption != null) && !isMessageNoForwardsForClient(messageObject)) {
                         selectedMessagesCanCopyIds[index].remove(messageObject.getId());
                     }
                     if (!messageObject.isAnimatedEmoji() && (messageObject.isSticker() || messageObject.isAnimatedSticker()) && MessageObject.isStickerHasSet(messageObject.getDocument())) {
@@ -21248,7 +21342,7 @@ public class ChatActivity extends BaseFragment implements
                 }
                 selectedMessagesIds[index].put(messageObject.getId(), messageObject);
                 if (!isReport()) {
-                    if ((messageObject.type == MessageObject.TYPE_TEXT || messageObject.isAnimatedEmoji() || messageObject.caption != null) && !(messageObject.messageOwner != null && messageObject.messageOwner.noforwards)) {
+                    if ((messageObject.type == MessageObject.TYPE_TEXT || messageObject.isAnimatedEmoji() || messageObject.caption != null) && !isMessageNoForwardsForClient(messageObject)) {
                         selectedMessagesCanCopyIds[index].put(messageObject.getId(), messageObject);
                     }
                     if (!messageObject.isAnimatedEmoji() && (messageObject.isSticker() || messageObject.isAnimatedSticker()) && MessageObject.isStickerHasSet(messageObject.getDocument())) {
@@ -21437,7 +21531,7 @@ public class ChatActivity extends BaseFragment implements
                                 MessageObject msg = selectedMessagesIds[a].valueAt(i);
                                 if (msg == null) continue;
                                 if (msg.isVoiceOnce() || msg.isRoundOnce()) continue;
-                                if (msg.messageOwner.noforwards) continue;
+                                if (isMessageNoForwardsForClient(msg)) continue;
                                 if (msg.isVoice() || msg.isRoundVideo())
                                     show = true;
                             }
@@ -21662,7 +21756,14 @@ public class ChatActivity extends BaseFragment implements
                 final boolean premium = !spam && getMessagesController().isPremiumUser(currentUser);
                 final TLRPC.EmojiStatus emojiStatus = !spam && !titleEmojiStatusHidden ? currentUser.emoji_status : null;
                 if (!TextUtils.isEmpty(currentUser.phone)) {
-                    avatarContainer.setTitle(PhoneFormat.getInstance().format("+" + currentUser.phone), currentUser.scam, currentUser.fake, spam, currentUser.verified, premium, emojiStatus, animated);
+                    org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.ResolvedPhone resolved =
+                            org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.resolveUserPhone(
+                                    currentAccount, currentUser, null, false, org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.SCOPE_FALLBACK_AND_CARDS
+                            );
+                    String titlePhone = (resolved.hiddenLabel || resolved.spoilered)
+                            ? LocaleController.getString(R.string.MirrlyPhoneHiddenLabel)
+                            : resolved.plainDisplayText;
+                    avatarContainer.setTitle(titlePhone, currentUser.scam, currentUser.fake, spam, currentUser.verified, premium, emojiStatus, animated);
                 } else {
                     avatarContainer.setTitle(AndroidUtilities.removeRTL(AndroidUtilities.removeDiacritics(UserObject.getUserName(currentUser))), currentUser.scam, currentUser.fake, spam, currentUser.verified, premium, emojiStatus, animated);
                 }
@@ -25399,7 +25500,7 @@ public class ChatActivity extends BaseFragment implements
                         }
                         if (hasChosen) {
                             try {
-                                pollView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                                org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(pollView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                             } catch (Exception ignored) {
                             }
                             if (isQuizWin) {
@@ -26372,6 +26473,10 @@ public class ChatActivity extends BaseFragment implements
     }
 
     private void didReceivedNotification7(int id, int account, final Object... args) {
+        if (id == NotificationCenter.mirrlyBotPostStoreDidUpdate) {
+            updateScheduledInterface(true);
+            return;
+        }
         if (id == NotificationCenter.mirrlyNotesDidUpdate) {
             if (chatListView != null) {
                 AndroidUtilities.forEachViews(chatListView, view -> {
@@ -26526,9 +26631,27 @@ public class ChatActivity extends BaseFragment implements
                     // switch the chat theme / wallpaper to the day or night variant of the theme being applied; instantly, like
                     // the app theme itself (the app-wide reveal shows the change; a chat fade here would run under it and be
                     // cut short by the instant app theme apply)
-                    themeDelegate.setCurrentTheme(themeDelegate.chatTheme, themeDelegate.wallpaper, false, theme.isDark());
+                    themeDelegate.inNeedSetDayNightTheme = true;
+                    try {
+                        themeDelegate.setCurrentTheme(themeDelegate.chatTheme, themeDelegate.wallpaper, false, theme.isDark());
+                    } finally {
+                        themeDelegate.inNeedSetDayNightTheme = false;
+                    }
                 }
             }
+        } else if (id == NotificationCenter.mirrlyGlassSettingsDidChange) {
+            lastAdaptiveChatScrollSig = Integer.MIN_VALUE;
+            topPanelGlassColorProvider = null;
+            if (floatingTopicSeparator != null) {
+                floatingTopicSeparator.invalidate();
+            }
+            if (floatingDateView != null) {
+                floatingDateView.invalidate();
+            }
+            if (contentView != null) {
+                contentView.invalidate();
+            }
+            scheduleAdaptiveGlassContrastUpdate(true);
         } else if (id == NotificationCenter.chatAvailableReactionsUpdated) {
             long chatId = (long) args[0];
             long topicId = (long) args[1];
@@ -26840,6 +26963,17 @@ public class ChatActivity extends BaseFragment implements
                         cell.invalidate();
                     }
                 }
+            }
+            updateTopPanel(true);
+        } else if (id == NotificationCenter.mirrlyGhostModeChanged) {
+            if (flagSecure != null) {
+                flagSecure.invalidate();
+            }
+            updateVisibleRows();
+            updatePinnedMessageView(true);
+        } else if (id == NotificationCenter.mirrlyFoldersSettingsChanged) {
+            if (headerItem != null) {
+                headerItem.setSubItemShown(chat_menu_add_to_folder, shouldShowAddToFolderMenuItem());
             }
         } else if (id == NotificationCenter.mirrlyBlockedUsersUpdated) {
             int updatedAccount = args != null && args.length > 0 && args[0] instanceof Integer ? (Integer) args[0] : -1;
@@ -31971,7 +32105,7 @@ public class ChatActivity extends BaseFragment implements
 
         boolean showRestartTopic = !isInPreviewMode() && forumTopic != null && forumTopic.closed && !forumTopic.hidden && ChatObject.canManageTopic(currentAccount, currentChat, forumTopic);
         boolean showTranslate = (
-            getUserConfig().isPremium() || currentChat != null && currentChat.autotranslation ?
+            getUserConfig().isPremium() || currentChat != null && currentChat.autotranslation || org.telegram.messenger.mirrly.MirrlyConfig.isChatTranslateEnabled() ?
                 getMessagesController().getTranslateController().isDialogTranslatable(getDialogId()) && !getMessagesController().getTranslateController().isTranslateDialogHidden(getDialogId()) :
                 !getMessagesController().premiumFeaturesBlocked() && preferences.getInt("dialog_show_translate_count" + did, 5) <= 0
         ) || DEBUG_TOP_PANELS;
@@ -33805,7 +33939,7 @@ public class ChatActivity extends BaseFragment implements
             allowPin = false;
         }
         allowPin = allowPin && message.getId() > 0 && (message.messageOwner.action == null || message.messageOwner.action instanceof TLRPC.TL_messageActionEmpty) && !message.isExpiredStory() && message.type != MessageObject.TYPE_STORY_MENTION;
-        boolean noforwards = isPeerNoForwards() || message.messageOwner.noforwards || getDialogId() == UserObject.VERIFY;
+        boolean noforwards = isPeerNoForwards() || isMessageNoForwardsForClient(message) || getDialogId() == UserObject.VERIFY;
         boolean noforwardsOrPaidMedia = noforwards || message.type == MessageObject.TYPE_PAID_MEDIA;
         boolean allowUnpin = message.getDialogId() != mergeDialogId && allowPin && (pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId())) && !message.isExpiredStory();
         boolean allowEdit = message.canEditMessage(currentChat) && !chatActivityEnterView.hasAudioToSend() && message.getDialogId() != mergeDialogId && message.type != MessageObject.TYPE_STORY && message.type != MessageObject.TYPE_POLL;
@@ -35183,7 +35317,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                 }
 
-                boolean showNoForwards = (isPeerNoForwards() || message.messageOwner.noforwards && currentUser != null && currentUser.bot) && message.messageOwner.action == null && message.isSent() && !message.isEditing() && chatMode != MODE_SCHEDULED && chatMode != MODE_SAVED && getDialogId() != UserObject.VERIFY;
+                boolean showNoForwards = (isPeerNoForwards() || isMessageNoForwardsForClient(message) && currentUser != null && currentUser.bot) && message.messageOwner.action == null && message.isSent() && !message.isEditing() && chatMode != MODE_SCHEDULED && chatMode != MODE_SAVED && getDialogId() != UserObject.VERIFY;
                 scrimPopupContainerLayout.addView(popupLayout, LayoutHelper.createLinearRelatively(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.LEFT, isReactionsAvailable ? 16 : 0, 0, isReactionsAvailable ? 36 : 0, 0));
                 scrimPopupContainerLayout.setPopupWindowLayout(popupLayout);
                 if (showNoForwards) {
@@ -36409,6 +36543,19 @@ public class ChatActivity extends BaseFragment implements
                 }
                 return;
             }
+            case OPTION_MIRRLY_EDIT_BOT_POST: {
+                final MessageObject targetObj = selectedObject;
+                selectedObject = null;
+                selectedObjectGroup = null;
+                selectedObjectToEditCaption = null;
+                closeMenu(true);
+                long[] targetBot = resolveEditableBotTarget(targetObj);
+                if (targetBot != null && currentChat != null && targetObj != null) {
+                    presentFragment(new MirrlyBotPostEditorActivity(
+                            (int) targetBot[0], targetBot[1], currentChat.id, currentChat.title, currentChat.username, targetObj));
+                }
+                return;
+            }
             case OPTION_RETRY: {
                 final MessageObject object = selectedObject;
                 final MessageObject.GroupedMessages group = selectedObjectGroup;
@@ -36708,7 +36855,7 @@ public class ChatActivity extends BaseFragment implements
             }
             case OPTION_REPLY: {
                 if (selectedObject != null && currentChat != null && (ChatObject.isNotInChat(currentChat) && !ChatObject.isMonoForum(currentChat) && !isThreadChat() || ChatObject.isChannel(currentChat) && !ChatObject.canPost(currentChat) && !currentChat.megagroup || !ChatObject.canSendMessages(currentChat))) {
-                    if (selectedObject.messageOwner != null && selectedObject.messageOwner.noforwards) {
+                    if (isMessageNoForwardsForClient(selectedObject)) {
                         return;
                     }
                     MessageObject messageObject = selectedObject;
@@ -37014,7 +37161,7 @@ public class ChatActivity extends BaseFragment implements
                     View view = bulletin.getLayout();
                     view.postDelayed(() -> {
                         try {
-                            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(view, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                         } catch (Exception ignored) {}
                     }, 550);
                 });
@@ -38765,6 +38912,17 @@ public class ChatActivity extends BaseFragment implements
         }
     }
 
+    @Override
+    public void onZoomTutorialDimChanged(float progress) {
+        float clamped = Math.max(0f, Math.min(1f, progress));
+        if (Math.abs(roundVideoZoomTutorialDim - clamped) > 0.002f) {
+            roundVideoZoomTutorialDim = clamped;
+            if (contentView != null) {
+                contentView.invalidate();
+            }
+        }
+    }
+
     public void sendMedia(MediaController.PhotoEntry photoEntry, VideoEditedInfo videoEditedInfo, boolean notify, int scheduleDate, int scheduleRepeatPeriod, boolean forceDocument, long stars) {
         if (photoEntry == null) {
             return;
@@ -38829,6 +38987,7 @@ public class ChatActivity extends BaseFragment implements
                 ObjectAnimator.ofFloat(cameraContainer, View.SCALE_Y, 0.5f),
                 ObjectAnimator.ofFloat(cameraContainer, View.ALPHA, 0.0f),
                 ObjectAnimator.ofFloat(instantCameraView.getButtonsLayout(), View.ALPHA, 0.0f),
+                ObjectAnimator.ofFloat(instantCameraView.getZoomButtonsLayout() != null ? instantCameraView.getZoomButtonsLayout() : instantCameraView.getButtonsLayout(), View.ALPHA, 0.0f),
                 ObjectAnimator.ofInt(instantCameraView.getPaint(), AnimationProperties.PAINT_ALPHA, 0),
                 ObjectAnimator.ofFloat(instantCameraView.getMuteImageView(), View.ALPHA, 0.0f)
         );
@@ -39363,7 +39522,7 @@ public class ChatActivity extends BaseFragment implements
                     builder.setTitleMultipleLines(true);
                 }
                 final int finalTimestamp = timestamp;
-                boolean noforwards = isPeerNoForwards() || (messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.noforwards);
+                boolean noforwards = isPeerNoForwards() || isMessageNoForwardsForClient(messageObject);
                 builder.setItems(noforwards ? new CharSequence[] {LocaleController.getString(R.string.Open)} : new CharSequence[]{LocaleController.getString(R.string.Open), LocaleController.getString(R.string.Copy)}, (dialog, which) -> {
                     if (which == 0) {
                         if (str.startsWith("video?")) {
@@ -39736,7 +39895,7 @@ public class ChatActivity extends BaseFragment implements
         if (url == null || getParentActivity() == null) {
             return;
         }
-        boolean noforwards = isPeerNoForwards() || (messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.noforwards);
+        boolean noforwards = isPeerNoForwards() || isMessageNoForwardsForClient(messageObject);
         if (url instanceof URLSpanMono) {
             if (!noforwards || getDialogId() == UserObject.VERIFY) {
                 ((URLSpanMono) url).copyToClipboard();
@@ -41010,6 +41169,7 @@ public class ChatActivity extends BaseFragment implements
                                             ObjectAnimator.ofFloat(cameraContainer, View.SCALE_Y, scale),
                                             ObjectAnimator.ofFloat(cameraContainer, View.TRANSLATION_Y, position[1] - rect.top),
                                             ObjectAnimator.ofFloat(instantCameraView.getButtonsLayout(), View.ALPHA, 0.0f),
+                                            ObjectAnimator.ofFloat(instantCameraView.getZoomButtonsLayout() != null ? instantCameraView.getZoomButtonsLayout() : instantCameraView.getButtonsLayout(), View.ALPHA, 0.0f),
                                             ObjectAnimator.ofInt(instantCameraView.getPaint(), AnimationProperties.PAINT_ALPHA, 0),
                                             ObjectAnimator.ofFloat(instantCameraView.getMuteImageView(), View.ALPHA, 0.0f)
                                     );
@@ -42814,7 +42974,7 @@ public class ChatActivity extends BaseFragment implements
                 && messageObject.messageOwner != null
                 && chatMode != MODE_SCHEDULED
                 && !isPeerNoForwards()
-                && !messageObject.messageOwner.noforwards
+                && !isMessageNoForwardsForClient(messageObject)
                 && messageObject.type != MessageObject.TYPE_PAID_MEDIA;
         }
 
@@ -42990,37 +43150,54 @@ public class ChatActivity extends BaseFragment implements
             msg.messageOwner.mirrlyTranslating = true;
             NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslating, msg);
 
-            MirrlyTranslatorEngine.detectLanguageAsync(sourceText, detectedLang -> {
-                final String targetLang = !TextUtils.isEmpty(explicitTargetLang)
-                        ? MirrlyTranslatorEngine.normalizeLangCode(explicitTargetLang)
-                        : MirrlyTranslatorEngine.resolveTargetLanguageForChat(getDialogId(), detectedLang);
+            final String configuredSource = MirrlyTranslatorEngine.isSourceAutoDetect()
+                    ? null
+                    : MirrlyTranslatorEngine.getEffectiveDefaultSourceLanguage();
+            if (configuredSource != null) {
+                executeMirrlyTranslateRequest(msg, sourceText, isVoiceTranscript, explicitTargetLang, providerOverride, configuredSource);
+            } else {
+                MirrlyTranslatorEngine.detectLanguageAsync(sourceText, detectedLang ->
+                        executeMirrlyTranslateRequest(msg, sourceText, isVoiceTranscript, explicitTargetLang, providerOverride, detectedLang));
+            }
+        }
 
-                MirrlyTranslatorEngine.translateAsync(sourceText, detectedLang, targetLang, providerOverride, null, res -> {
-                    msg.messageOwner.mirrlyTranslating = false;
-                    if (res.success && !TextUtils.isEmpty(res.translatedText)) {
-                        TLRPC.TL_textWithEntities translatedEntity = new TLRPC.TL_textWithEntities();
-                        translatedEntity.text = res.translatedText;
-                        msg.messageOwner.translatedToLanguage = targetLang;
-                        msg.messageOwner.mirrlyTranslatedOpen = true;
-                        if (isVoiceTranscript) {
-                            msg.messageOwner.translatedVoiceTranscription = translatedEntity;
-                        } else {
-                            msg.messageOwner.translatedText = translatedEntity;
-                        }
-                        getMessagesStorage().updateMessageCustomParams(msg.getDialogId(), msg.messageOwner);
-                        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslated, msg);
-                        if (MirrlyConfig.isTranslatorShowProviderToast()) {
-                            BulletinFactory.of(ChatActivity.this)
-                                    .createSimpleBulletin(R.raw.msg_translate, res.providerLabel + " -> " + MirrlyTranslateSendSheet.formatLanguageDisplay(targetLang, false) + " (" + res.latencyMs + " ms)")
-                                    .show();
-                        }
+        private void executeMirrlyTranslateRequest(
+                @NonNull MessageObject msg,
+                @NonNull String sourceText,
+                boolean isVoiceTranscript,
+                @Nullable String explicitTargetLang,
+                int providerOverride,
+                @Nullable String resolvedSourceLang
+        ) {
+            final String targetLang = !TextUtils.isEmpty(explicitTargetLang)
+                    ? MirrlyTranslatorEngine.normalizeLangCode(explicitTargetLang)
+                    : MirrlyTranslatorEngine.resolveTargetLanguageForChat(getDialogId(), resolvedSourceLang);
+
+            MirrlyTranslatorEngine.translateAsync(sourceText, resolvedSourceLang, targetLang, providerOverride, null, res -> {
+                msg.messageOwner.mirrlyTranslating = false;
+                if (res.success && !TextUtils.isEmpty(res.translatedText)) {
+                    TLRPC.TL_textWithEntities translatedEntity = new TLRPC.TL_textWithEntities();
+                    translatedEntity.text = res.translatedText;
+                    msg.messageOwner.translatedToLanguage = targetLang;
+                    msg.messageOwner.mirrlyTranslatedOpen = true;
+                    if (isVoiceTranscript) {
+                        msg.messageOwner.translatedVoiceTranscription = translatedEntity;
                     } else {
-                        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslating, msg);
+                        msg.messageOwner.translatedText = translatedEntity;
+                    }
+                    getMessagesStorage().updateMessageCustomParams(msg.getDialogId(), msg.messageOwner);
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslated, msg);
+                    if (MirrlyConfig.isTranslatorShowProviderToast()) {
                         BulletinFactory.of(ChatActivity.this)
-                                .createErrorBulletin(LocaleController.getString(res.rateLimited ? R.string.TranslationFailedAlert1 : R.string.TranslationFailedAlert2))
+                                .createSimpleBulletin(R.raw.msg_translate, res.providerLabel + " -> " + MirrlyTranslateSendSheet.formatLanguageDisplay(targetLang, false) + " (" + res.latencyMs + " ms)")
                                 .show();
                     }
-                });
+                } else {
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslating, msg);
+                    BulletinFactory.of(ChatActivity.this)
+                            .createErrorBulletin(LocaleController.getString(res.rateLimited ? R.string.TranslationFailedAlert1 : R.string.TranslationFailedAlert2))
+                            .show();
+                }
             });
         }
 
@@ -43034,10 +43211,14 @@ public class ChatActivity extends BaseFragment implements
             cell.getMirrlyTranslateButtonBounds(btnBounds);
             if (!btnBounds.isEmpty()) {
                 btnBounds.offset(0, cell.getPaddingTopAnimated());
+                btnBounds.inset(-dp(3), -dp(3));
                 cell.setScrimBlockBounds(btnBounds);
             }
 
-            final String curLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(getDialogId(), msg.messageOwner.originalLanguage);
+            final String menuSourceHint = MirrlyTranslatorEngine.isSourceAutoDetect()
+                    ? msg.messageOwner.originalLanguage
+                    : MirrlyTranslatorEngine.getEffectiveDefaultSourceLanguage();
+            final String curLang = MirrlyTranslatorEngine.resolveTargetLanguageForChat(getDialogId(), menuSourceHint);
             final ItemOptions opts = ItemOptions.makeOptions(ChatActivity.this, cell)
                     .setOnDismiss(() -> AndroidUtilities.runOnUIThread(() -> {
                         if (cell.getScrimBlockBounds() == btnBounds) {
@@ -43090,16 +43271,38 @@ public class ChatActivity extends BaseFragment implements
                                 MirrlyConfig.TRANSLATOR_PROVIDER_YANDEX,
                                 MirrlyConfig.TRANSLATOR_PROVIDER_GEMINI
                         };
-                        AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity(), themeDelegate);
-                        builder.setTitle(LocaleController.getString(R.string.MirrlyTranslatorEngineHeader));
-                        CharSequence[] names = new CharSequence[providers.length];
-                        for (int i = 0; i < providers.length; i++) {
-                            names[i] = MirrlyTranslatorEngine.getProviderDisplayName(providers[i]);
-                        }
-                        builder.setItems(names, (dialogInterface, idx) ->
-                                handleMirrlyTranslateMessageTap(cell, null, providers[idx], true));
-                        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
-                        showDialog(builder.create());
+                        cell.post(() -> {
+                            final int activeProvider = MirrlyConfig.getTranslatorProvider();
+                            final ItemOptions providerOpts = ItemOptions.makeOptions(ChatActivity.this, cell);
+                            for (int providerId : providers) {
+                                final boolean configured = MirrlyConfig.isTranslatorProviderConfigured(providerId);
+                                String label = MirrlyTranslatorEngine.getProviderDisplayName(providerId);
+                                if (!configured) {
+                                    final int badgeRes = providerId == MirrlyConfig.TRANSLATOR_PROVIDER_LIBRE
+                                            ? R.string.MirrlyTranslatorNeedsUrl
+                                            : R.string.MirrlyTranslatorNeedsKey;
+                                    label = label + " · " + LocaleController.getString(badgeRes);
+                                }
+                                final int chosenProvider = providerId;
+                                providerOpts.addChecked(chosenProvider == activeProvider, label, () -> {
+                                    if (!MirrlyConfig.isTranslatorProviderConfigured(chosenProvider)) {
+                                        BulletinFactory.of(ChatActivity.this)
+                                                .createSimpleBulletin(
+                                                        R.raw.info,
+                                                        LocaleController.formatString(
+                                                                R.string.MirrlyTranslatorNeedsSetupToast,
+                                                                MirrlyTranslatorEngine.getProviderShortName(chosenProvider)
+                                                        )
+                                                )
+                                                .show();
+                                        presentFragment(new MirrlyTranslatorSettingsActivity());
+                                        return;
+                                    }
+                                    handleMirrlyTranslateMessageTap(cell, null, chosenProvider, true);
+                                });
+                            }
+                            providerOpts.show();
+                        });
                     });
 
             opts.add(R.drawable.msg_openin, LocaleController.getString(R.string.MirrlyMsgTranslateOpenDialog), () -> {
@@ -43682,7 +43885,7 @@ public class ChatActivity extends BaseFragment implements
                     getMessagesController().pressTranscribeButton();
                 });
                 try {
-                    topUndoView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(topUndoView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                 } catch (Exception ignored) {}
             } else if (type == 1) {
                 String until = LocaleController.formatDateTime(getMessagesController().transcribeAudioTrialCooldownUntil, true);
@@ -43691,7 +43894,7 @@ public class ChatActivity extends BaseFragment implements
                     AndroidUtilities.replaceTags(LocaleController.formatPluralString("TranscriptionTrialLeft", TranscribeButton.getTranscribeTrialCount(currentAccount)));
                 BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.transcribe, text, 6).show(true);
                 try {
-                    fragmentView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(fragmentView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                 } catch (Exception ignored) {}
             } else if (type == 2 || type == 3) {
                 String until = LocaleController.formatDateTime(getMessagesController().transcribeAudioTrialCooldownUntil, true);
@@ -44472,8 +44675,11 @@ public class ChatActivity extends BaseFragment implements
             }
             MessageObject messageObject = cell.getMessageObject();
             if (messageObject == null) return;
-            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.shouldMaskReply(currentAccount, messageObject)) {
-                BulletinFactory.of(ChatActivity.this).createSimpleBulletin(R.raw.info, LocaleController.getString(R.string.MirrlyBlockedMessageHiddenToast)).show();
+            if (org.telegram.messenger.mirrly.MirrlyBlockedUsersController.revealMaskedReplyOnce(currentAccount, messageObject)) {
+                messageObject.forceUpdate = true;
+                messageObject.resetLayout();
+                cell.setMessageObject(messageObject, cell.getCurrentMessagesGroup(), cell.isPinnedBottom(), cell.isPinnedTop(), false);
+                cell.invalidate();
                 return;
             }
             if (messageObject.isReplyToStory() && messageObject.messageOwner.replyStory != null) {
@@ -46626,6 +46832,7 @@ public class ChatActivity extends BaseFragment implements
         private boolean useSourceShader;
         private int currentColor;
         private boolean isDark;
+        private boolean inNeedSetDayNightTheme;
         private AnimatorSet patternAlphaAnimator;
 
         /**
@@ -46942,23 +47149,25 @@ public class ChatActivity extends BaseFragment implements
                 }
                 backgroundDrawable = null;//wallpaperDrawable;
 
-                Theme.ThemeInfo activeTheme;
-                if (Theme.getActiveTheme().isDark() == isDark) {
-                    activeTheme = Theme.getActiveTheme();
-                } else {
-                    SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
-                    String dayThemeName = preferences.getString("lastDayTheme", "Blue");
-                    if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
-                        dayThemeName = "Blue";
+                if (!inNeedSetDayNightTheme && !Theme.isApplyingThemeInBackground()) {
+                    Theme.ThemeInfo activeTheme;
+                    if (Theme.getActiveTheme().isDark() == isDark) {
+                        activeTheme = Theme.getActiveTheme();
+                    } else {
+                        SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", Activity.MODE_PRIVATE);
+                        String dayThemeName = preferences.getString("lastDayTheme", "Blue");
+                        if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
+                            dayThemeName = "Blue";
+                        }
+                        String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
+                        if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
+                            nightThemeName = "Dark Blue";
+                        }
+                        activeTheme = isDark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
                     }
-                    String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
-                    if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
-                        nightThemeName = "Dark Blue";
-                    }
-                    activeTheme = isDark ? Theme.getTheme(nightThemeName) : Theme.getTheme(dayThemeName);
-                }
 
-                Theme.applyTheme(activeTheme, false, isDark);
+                    Theme.applyTheme(activeTheme, false, isDark);
+                }
                 initServiceMessageColors(backgroundDrawable);
                 ownCompactResources = false;
                 updateCompactResources();
@@ -47016,7 +47225,7 @@ public class ChatActivity extends BaseFragment implements
                     patternAlphaAnimator.start();
                 }
 
-                if (chatTheme == null && dialog_id >= 0) {
+                if (chatTheme == null && dialog_id >= 0 && !inNeedSetDayNightTheme && !Theme.isApplyingThemeInBackground()) {
                     Theme.ThemeInfo activeTheme;
                     if (Theme.getActiveTheme().isDark() == isDark) {
                         activeTheme = Theme.getActiveTheme();
@@ -47590,6 +47799,15 @@ public class ChatActivity extends BaseFragment implements
                 }
             }
         }
+    }
+
+    private boolean shouldShowAddToFolderMenuItem() {
+        return getDialogId() != 0
+                && getDialogId() != UserObject.VERIFY
+                && chatMode == MODE_DEFAULT
+                && !isTopic
+                && !isThreadChat()
+                && MirrlyFoldersConfig.isChatMenuAddToFolderEnabled();
     }
 
     private void checkLeaveChannelButton() {
@@ -49066,7 +49284,7 @@ public class ChatActivity extends BaseFragment implements
             allowPin = false;
         }
         allowPin = allowPin && message.getId() > 0 && (message.messageOwner.action == null || message.messageOwner.action instanceof TLRPC.TL_messageActionEmpty) && !message.isExpiredStory() && message.type != MessageObject.TYPE_STORY_MENTION;
-        boolean noforwards = isPeerNoForwards() || message.messageOwner.noforwards || getDialogId() == UserObject.VERIFY;
+        boolean noforwards = isPeerNoForwards() || isMessageNoForwardsForClient(message) || getDialogId() == UserObject.VERIFY;
         boolean noforwardsOrPaidMedia = noforwards || message.type == MessageObject.TYPE_PAID_MEDIA;
         boolean allowUnpin = !isEphemeral && message.getDialogId() != mergeDialogId && allowPin && (pinnedMessageObjects.containsKey(message.getId()) || groupedMessages != null && !groupedMessages.messages.isEmpty() && pinnedMessageObjects.containsKey(groupedMessages.messages.get(0).getId())) && !message.isExpiredStory();
         boolean allowEdit = !isEphemeral && message.canEditMessage(currentChat) && !chatActivityEnterView.hasAudioToSend() && message.getDialogId() != mergeDialogId && message.type != MessageObject.TYPE_STORY && message.type != MessageObject.TYPE_POLL;
@@ -49792,7 +50010,70 @@ public class ChatActivity extends BaseFragment implements
             items.add(LocaleController.getString(hasLocalNote ? R.string.MirrlyChatMenuOpenNote : R.string.MirrlyChatMenuAddNote));
             options.add(9992);
             icons.add(hasLocalNote ? R.drawable.outline_saved_24 : R.drawable.msg_edit);
+            if (resolveEditableBotTarget(selectedObject) != null) {
+                items.add(LocaleController.getString(R.string.MirrlyBotPostEditButtonsAction));
+                options.add(OPTION_MIRRLY_EDIT_BOT_POST);
+                icons.add(R.drawable.msg_folders_bots);
+            }
         }
+    }
+
+    private void openMirrlyBotPostComposer(View anchor) {
+        if (currentChat == null || !ChatObject.isChannelAndNotMegaGroup(currentChat) || !ChatObject.canPost(currentChat)) {
+            return;
+        }
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            presentFragment(new MirrlyBotPostEditorActivity(
+                    currentAccount, 0L, currentChat.id, currentChat.title, currentChat.username, null));
+            return;
+        }
+        // Personal accounts default to standalone HTTPS Bot API mode (completely detached from client bot MTProto login).
+        long selectedBotId = org.telegram.messenger.mirrly.MirrlyStandaloneBotStore
+                .getInstance()
+                .getSelectedBotIdForChannel(currentChat.id);
+        presentFragment(new MirrlyBotPostEditorActivity(
+                org.telegram.messenger.mirrly.MirrlyBotPostModels.BOT_ACCOUNT_STANDALONE,
+                selectedBotId,
+                currentChat.id,
+                currentChat.title,
+                currentChat.username,
+                null
+        ));
+    }
+
+    @Nullable
+    private long[] resolveEditableBotTarget(MessageObject message) {
+        if (message == null || message.getId() <= 0 || currentChat == null
+                || !ChatObject.isChannelAndNotMegaGroup(currentChat)
+                || !ChatObject.canPost(currentChat)
+                || chatMode != 0
+                || message.isSending()
+                || message.isEditing()) {
+            return null;
+        }
+        org.telegram.messenger.mirrly.MirrlyStandaloneBotStore tokenStore =
+                org.telegram.messenger.mirrly.MirrlyStandaloneBotStore.getInstance();
+        long standalonePublisher = org.telegram.messenger.mirrly.MirrlyBotPostStore
+                .getStandaloneInstance().findPublishedStandaloneBotId(currentChat.id, message.getId());
+        if (standalonePublisher > 0L && tokenStore.hasBot(standalonePublisher)) {
+            return new long[]{org.telegram.messenger.mirrly.MirrlyBotPostModels.BOT_ACCOUNT_STANDALONE, standalonePublisher};
+        }
+        if (message.messageOwner != null && message.messageOwner.from_id instanceof TLRPC.TL_peerUser) {
+            long uid = message.messageOwner.from_id.user_id;
+            if (tokenStore.hasBot(uid)) {
+                return new long[]{org.telegram.messenger.mirrly.MirrlyBotPostModels.BOT_ACCOUNT_STANDALONE, uid};
+            }
+        }
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount) && message.isOut()) {
+            return new long[]{currentAccount, 0L};
+        }
+        if (message.messageOwner != null && message.messageOwner.reply_markup instanceof TLRPC.TL_replyInlineMarkup) {
+            long fallbackStandalone = tokenStore.getSelectedBotIdForChannel(currentChat.id);
+            if (fallbackStandalone > 0L && tokenStore.hasBot(fallbackStandalone)) {
+                return new long[]{org.telegram.messenger.mirrly.MirrlyBotPostModels.BOT_ACCOUNT_STANDALONE, fallbackStandalone};
+            }
+        }
+        return null;
     }
 
     private void applyMirrlyMessageMenuCustomization(
@@ -50562,7 +50843,7 @@ public class ChatActivity extends BaseFragment implements
             };
         } else if (buttonId == ChatActivitySideControlsButtonsLayout.BUTTON_PAGE_DOWN) {
             if (view != null) {
-                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(view, HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
             }
             jumpToBeginningOfChat();
             return true;
@@ -50586,7 +50867,7 @@ public class ChatActivity extends BaseFragment implements
             }
         });
         try {
-            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(view, HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         } catch (Exception ignored) {}
         return true;
     }
@@ -50624,6 +50905,19 @@ public class ChatActivity extends BaseFragment implements
         sponsoredAbout.addView(infoText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, (LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL));
 
         return sponsoredAbout;
+    }
+
+    public boolean isRawPeerNoForwards() {
+        return currentChat != null ?
+            getMessagesController().isRawChatNoForwards(currentChat) :
+            getMessagesController().isRawUserNoForwards(userInfo);
+    }
+
+    private boolean isMessageNoForwardsForClient(MessageObject msg) {
+        if (org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount)) {
+            return false;
+        }
+        return msg != null && msg.messageOwner != null && msg.messageOwner.noforwards;
     }
 
     public boolean isPeerNoForwards() {
@@ -50777,7 +51071,7 @@ public class ChatActivity extends BaseFragment implements
         }
         fireworksOverlay.start();
         try {
-            fireworksOverlay.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(fireworksOverlay, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         } catch (Exception ignored) {};
     }
 

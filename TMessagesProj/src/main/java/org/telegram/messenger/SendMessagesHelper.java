@@ -47,6 +47,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.UiThread;
 import androidx.collection.LongSparseArray;
 import androidx.core.view.inputmethod.InputContentInfoCompat;
@@ -2254,7 +2255,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             initialNotify = false;
         }
         final boolean notify = initialNotify;
-        if (initialScheduleDate == 0 && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(currentAccount, peer)) {
+        if (initialScheduleDate == 0 && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(currentAccount, peer)) {
             initialScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDate(currentAccount, peer, null);
         }
         final int scheduleDate = initialScheduleDate;
@@ -2338,11 +2340,60 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             long lastDialogId = 0;
             final boolean toMyself = peer == myId;
             long lastGroupedId;
+            boolean bypassNoForwards = org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
+            ArrayList<MessageObject> regularForwardMessages = new ArrayList<>(messages.size());
+            final ArrayList<Runnable> pendingForwardSends = new ArrayList<>();
+            final ArrayList<ArrayList<TLRPC.Message>> pendingForwardMsgs = new ArrayList<>();
             for (int a = 0; a < messages.size(); a++) {
                 MessageObject msgObj = messages.get(a);
-                if (msgObj != null && (msgObj.isMirrlyDeleted()
-                        || (msgObj.getId() < 0 && msgObj.messageOwner != null && !TextUtils.isEmpty(msgObj.messageOwner.mirrlySavedAttachPath)))) {
-                    org.telegram.messenger.mirrly.MirrlyDeletedStorage.forwardDeletedMessageObject(
+                if (msgObj == null) {
+                    continue;
+                }
+                if (msgObj.isMirrlyDeleted()
+                        || (msgObj.getId() < 0 && msgObj.messageOwner != null && !TextUtils.isEmpty(msgObj.messageOwner.mirrlySavedAttachPath))
+                        || (bypassNoForwards && getMessagesController().isMessageNoForwardsEffective(currentAccount, msgObj.messageOwner))) {
+                    boolean mediaIsSticker = (msgObj.isSticker() || msgObj.isAnimatedSticker() || msgObj.isGif() || msgObj.isGame());
+                    if (!canSendStickers && mediaIsSticker) {
+                        if (sendResult == 0) {
+                            sendResult = ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_STICKERS) ? 4 : 1;
+                        }
+                        continue;
+                    } else if (!canSendPhoto && msgObj.messageOwner != null && msgObj.messageOwner.media instanceof TLRPC.TL_messageMediaPhoto && !msgObj.isVideo() && !mediaIsSticker) {
+                        if (sendResult == 0) {
+                            sendResult = ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_PHOTO) ? 10 : 12;
+                        }
+                        continue;
+                    } else if (!canSendMusic && msgObj.isMusic()) {
+                        if (sendResult == 0) {
+                            sendResult = ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_MUSIC) ? 19 : 20;
+                        }
+                        continue;
+                    } else if (!canSendVideo && msgObj.isVideo() && !mediaIsSticker) {
+                        if (sendResult == 0) {
+                            sendResult = ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_VIDEO) ? 9 : 11;
+                        }
+                        continue;
+                    } else if (!canSendVoiceMessages && MessageObject.isVoiceMessage(msgObj.messageOwner)) {
+                        if (sendResult == 0) {
+                            sendResult = chat != null
+                                    ? (ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_VOICE) ? 13 : 14)
+                                    : 7;
+                        }
+                        continue;
+                    } else if (!canSendVoiceRound && MessageObject.isRoundVideoMessage(msgObj.messageOwner)) {
+                        if (sendResult == 0) {
+                            sendResult = chat != null
+                                    ? (ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_ROUND) ? 15 : 16)
+                                    : 8;
+                        }
+                        continue;
+                    } else if (!canSendDocument && msgObj.messageOwner != null && msgObj.messageOwner.media instanceof TLRPC.TL_messageMediaDocument && !mediaIsSticker) {
+                        if (sendResult == 0) {
+                            sendResult = ChatObject.isActionBannedByDefault(chat, ChatObject.ACTION_SEND_DOCUMENTS) ? 17 : 18;
+                        }
+                        continue;
+                    }
+                    org.telegram.messenger.mirrly.MirrlyDeletedStorage.forwardProtectedMessageObject(
                             currentAccount,
                             msgObj,
                             peer,
@@ -2351,8 +2402,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             notify,
                             scheduleDate
                     );
-                    continue;
+                } else {
+                    regularForwardMessages.add(msgObj);
                 }
+            }
+            for (int a = 0; a < regularForwardMessages.size(); a++) {
+                MessageObject msgObj = regularForwardMessages.get(a);
                 if (msgObj.getId() <= 0 || msgObj.needDrawBluredPreview()) {
                     if (msgObj.type == MessageObject.TYPE_TEXT && !TextUtils.isEmpty(msgObj.messageText)) {
                         TLRPC.WebPage webPage = msgObj.messageOwner.media != null ? msgObj.messageOwner.media.webpage : null;
@@ -2739,7 +2794,10 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     }
                 }
 
-                if (arr.size() == 100 || a == messages.size() - 1 || a != messages.size() - 1 && messages.get(a + 1).getDialogId() != msgObj.getDialogId()) {
+                final boolean isLastInForward = a == regularForwardMessages.size() - 1;
+                final boolean nextSameDialog = !isLastInForward && regularForwardMessages.get(a + 1).getDialogId() == msgObj.getDialogId();
+                final boolean nextSameGroup = nextSameDialog && msgObj.messageOwner.grouped_id != 0 && regularForwardMessages.get(a + 1).messageOwner.grouped_id == msgObj.messageOwner.grouped_id;
+                if (arr.size() >= 100 || !nextSameDialog || (arr.size() >= 25 && !nextSameGroup)) {
                     getMessagesStorage().putMessages(new ArrayList<>(arr), false, true, false, 0, scheduleDate != 0 ? 1 : 0, 0);
                     getMessagesController().updateInterfaceWithMessages(peer, objArr, scheduleDate != 0 ? 1 : 0);
                     getNotificationCenter().postNotificationName(NotificationCenter.dialogsNeedReload);
@@ -2774,7 +2832,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     req.id = ids;
                     req.drop_author = forwardFromMyName;
                     req.drop_media_captions = hideCaption;
-                    req.with_my_score = messages.size() == 1 && messages.get(0).messageOwner.with_my_score;
+                    req.with_my_score = regularForwardMessages.size() == 1 && regularForwardMessages.get(0).messageOwner.with_my_score;
                     req.from_ephemeral = fwdEphemeral;
                     if (video_timestamp >= 0) {
                         req.flags |= 1048576;
@@ -2797,6 +2855,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     final ArrayList<MessageObject> newMsgArr = new ArrayList<>(objArr);
                     final LongSparseArray<TLRPC.Message> messagesByRandomIdsFinal = messagesByRandomIds;
                     final boolean scheduledOnline = scheduleDate == 0x7FFFFFFE;
+                    final int chunkIndex = pendingForwardSends.size();
                     final Runnable send = () -> {
                         getConnectionsManager().sendRequest(req, (response, error) -> {
                             if (error == null) {
@@ -2948,8 +3007,24 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     getMessagesController().processUpdates(updates, false);
                                 }
                                 getStatsController().incrementSentItemsCount(ApplicationLoader.getCurrentNetworkType(), StatsController.TYPE_MESSAGES, sentCount);
+                                if (chunkIndex + 1 < pendingForwardSends.size()) {
+                                    AndroidUtilities.runOnUIThread(pendingForwardSends.get(chunkIndex + 1));
+                                }
                             } else {
                                 AndroidUtilities.runOnUIThread(() -> AlertsCreator.processError(currentAccount, error, null, req));
+                                for (int j = chunkIndex + 1; j < pendingForwardMsgs.size(); j++) {
+                                    final ArrayList<TLRPC.Message> laterMsgs = pendingForwardMsgs.get(j);
+                                    for (int k = 0; k < laterMsgs.size(); k++) {
+                                        final TLRPC.Message laterMsg = laterMsgs.get(k);
+                                        getMessagesStorage().markMessageAsSendError(laterMsg, scheduleDate != 0 ? 1 : 0);
+                                        AndroidUtilities.runOnUIThread(() -> {
+                                            laterMsg.send_state = MessageObject.MESSAGE_SEND_STATE_SEND_ERROR;
+                                            getNotificationCenter().postNotificationName(NotificationCenter.messageSendError, laterMsg.id);
+                                            processSentMessage(laterMsg.id);
+                                            removeFromSendingMessages(laterMsg.id, scheduleDate != 0);
+                                        });
+                                    }
+                                }
                             }
                             for (int a1 = 0; a1 < newMsgObjArr.size(); a1++) {
                                 final TLRPC.Message newMsgObj1 = newMsgObjArr.get(a1);
@@ -2971,7 +3046,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     StarsController.getInstance(currentAccount).showPriceChangedToast(newMsgArr);
                                 });
                             }
-                        }, ConnectionsManager.RequestFlagCanCompress | ConnectionsManager.RequestFlagInvokeAfter);
+                        }, ConnectionsManager.RequestFlagCanCompress | ConnectionsManager.RequestFlagInvokeAfter | ConnectionsManager.RequestFlagFailOnRepeatedFloodWait);
                     };
 
                     final Runnable send2 = () -> {
@@ -2980,11 +3055,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         }
                     };
 
-                    if (StarsController.getInstance(currentAccount).beforeSendingFinalRequest(req, newMsgArr, send2)) {
-                        send2.run();
-                    }
+                    pendingForwardMsgs.add(newMsgObjArr);
+                    pendingForwardSends.add(() -> {
+                        if (StarsController.getInstance(currentAccount).beforeSendingFinalRequest(req, newMsgArr, send2)) {
+                            send2.run();
+                        }
+                    });
 
-                    if (a != messages.size() - 1) {
+                    if (a != regularForwardMessages.size() - 1) {
                         objArr = new ArrayList<>();
                         arr = new ArrayList<>();
                         randomIds = new ArrayList<>();
@@ -2992,6 +3070,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         messagesByRandomIds = new LongSparseArray<>();
                     }
                 }
+            }
+            if (!pendingForwardSends.isEmpty()) {
+                pendingForwardSends.get(0).run();
             }
         } else {
             boolean canSendVoiceMessages = true;
@@ -3020,8 +3101,24 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
             }
             if (sendResult == 0) {
+                boolean bypassNoForwards = org.telegram.messenger.mirrly.MirrlyGhostConfig.isBypassNoForwards(currentAccount);
                 for (int a = 0; a < messages.size(); a++) {
-                    processForwardFromMyName(messages.get(a), peer, payStars, monoForumPeerId, suggestionParams);
+                    MessageObject msgObj = messages.get(a);
+                    if (msgObj != null && (msgObj.isMirrlyDeleted()
+                            || (msgObj.getId() < 0 && msgObj.messageOwner != null && !TextUtils.isEmpty(msgObj.messageOwner.mirrlySavedAttachPath))
+                            || (bypassNoForwards && getMessagesController().isMessageNoForwardsEffective(currentAccount, msgObj.messageOwner)))) {
+                        org.telegram.messenger.mirrly.MirrlyDeletedStorage.forwardProtectedMessageObject(
+                                currentAccount,
+                                msgObj,
+                                peer,
+                                replyToTopMsg,
+                                hideCaption,
+                                notify,
+                                scheduleDate
+                        );
+                    } else {
+                        processForwardFromMyName(msgObj, peer, payStars, monoForumPeerId, suggestionParams);
+                    }
                 }
             }
         }
@@ -3666,6 +3763,48 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         });
     }
 
+    public int editBotMessageWithMarkup(
+            long dialogId,
+            int messageId,
+            @Nullable String message,
+            @Nullable ArrayList<TLRPC.MessageEntity> entities,
+            boolean searchLinks,
+            @Nullable TLRPC.ReplyMarkup replyMarkup,
+            @Nullable Utilities.Callback<TLRPC.TL_error> onComplete
+    ) {
+        if (dialogId == 0 || messageId <= 0 || !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            if (onComplete != null) {
+                TLRPC.TL_error err = new TLRPC.TL_error();
+                err.code = 400;
+                err.text = "BOT_SESSION_REQUIRED";
+                AndroidUtilities.runOnUIThread(() -> onComplete.run(err));
+            }
+            return 0;
+        }
+        final TLRPC.TL_messages_editMessage req = new TLRPC.TL_messages_editMessage();
+        req.peer = getMessagesController().getInputPeer(dialogId);
+        req.id = messageId;
+        if (message != null) {
+            req.message = message;
+            req.flags |= 2048;
+            req.no_webpage = !searchLinks;
+        }
+        if (entities != null) {
+            req.entities = entities;
+            req.flags |= 8;
+        }
+        req.reply_markup = replyMarkup != null ? replyMarkup : new TLRPC.TL_replyInlineMarkup();
+        req.flags |= 4;
+        return getConnectionsManager().sendRequest(req, (response, error) -> {
+            if (error == null && response instanceof TLRPC.Updates) {
+                getMessagesController().processUpdates((TLRPC.Updates) response, false);
+            }
+            if (onComplete != null) {
+                AndroidUtilities.runOnUIThread(() -> onComplete.run(error));
+            }
+        });
+    }
+
     public int editRichMessage(MessageObject messageObject, TL_iv.RichMessage rich, ArrayList<TLRPC.InputUser> users, final BaseFragment fragment, boolean onlyCheckbox) {
         if (messageObject == null || rich == null || messageObject.messageOwner == null) {
             return 0;
@@ -4033,14 +4172,43 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null || parentFragment == null) {
             return;
         }
-        org.telegram.messenger.mirrly.MirrlyGhostController.onReactionSent(currentAccount, messageObject.getDialogId());
+        final long dialogId = messageObject.getDialogId();
+        org.telegram.messenger.mirrly.MirrlyGhostController.onReactionSent(currentAccount, dialogId);
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
+        final long targetDialogId;
         if (messageObject.messageOwner.isThreadMessage && messageObject.messageOwner.fwd_from != null) {
-            req.peer = getMessagesController().getInputPeer(messageObject.getFromChatId());
+            targetDialogId = messageObject.getFromChatId();
+            req.peer = getMessagesController().getInputPeer(targetDialogId);
             req.msg_id = messageObject.messageOwner.fwd_from.saved_from_msg_id;
         } else {
-            req.peer = getMessagesController().getInputPeer(messageObject.getDialogId());
+            targetDialogId = dialogId;
+            req.peer = getMessagesController().getInputPeer(targetDialogId);
             req.msg_id = messageObject.getId();
+        }
+        final int targetMsgId = req.msg_id;
+        final boolean ghostReactionShield = (org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockReadHistory(currentAccount, targetDialogId)
+                || org.telegram.messenger.mirrly.MirrlyGhostController.shouldBlockReadHistory(currentAccount, dialogId))
+                && !org.telegram.messenger.mirrly.MirrlyGhostConfig.isReadOnReaction(currentAccount);
+        final int tapServerTime;
+        if (ghostReactionShield) {
+            org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.recordSeenMessageReactions(
+                    currentAccount,
+                    targetDialogId,
+                    targetMsgId,
+                    messageObject.messageOwner.reactions
+            );
+            if (targetDialogId != dialogId || targetMsgId != messageObject.getId()) {
+                org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.recordSeenMessageReactions(
+                        currentAccount,
+                        dialogId,
+                        messageObject.getId(),
+                        messageObject.messageOwner.reactions
+                );
+            }
+            messageObject.markReactionsAsRead();
+            tapServerTime = getConnectionsManager().getCurrentTime();
+        } else {
+            tapServerTime = 0;
         }
         req.add_to_recent = addToRecent;
         if (addToRecent && addedReaction != null) {
@@ -4068,7 +4236,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
         getConnectionsManager().sendRequest(req, (response, error) -> {
             if (response != null) {
-                getMessagesController().processUpdates((TLRPC.Updates) response, false);
+                TLRPC.Updates updates = (TLRPC.Updates) response;
+                if (ghostReactionShield) {
+                    org.telegram.messenger.mirrly.MirrlyGhostReadStateStore.sanitizeSendReactionUpdates(
+                            currentAccount,
+                            targetDialogId,
+                            targetMsgId,
+                            tapServerTime,
+                            updates
+                    );
+                }
+                getMessagesController().processUpdates(updates, false);
                 if (callback != null) {
                     AndroidUtilities.runOnUIThread(callback);
                 }
@@ -4500,7 +4678,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         boolean searchLinks = sendMessageParams.searchLinks;
         MessageObject retryMessageObject = sendMessageParams.retryMessageObject;
         ArrayList<TLRPC.MessageEntity> entities = sendMessageParams.entities;
-        TLRPC.ReplyMarkup replyMarkup = sendMessageParams.replyMarkup;
+        TLRPC.ReplyMarkup replyMarkup = sendMessageParams.replyMarkup != null
+                ? sendMessageParams.replyMarkup
+                : sendMessageChatArguments.replyMarkup;
+        if (sendMessageChatArguments.noForwards) {
+            sendMessageParams.noforwards = true;
+        }
         HashMap<String, String> params = sendMessageParams.params;
         boolean notify = sendMessageParams.notify;
         int scheduleDate = sendMessageParams.scheduleDate;
@@ -4508,7 +4691,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             notify = false;
             sendMessageParams.notify = false;
         }
-        if (scheduleDate == 0 && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(currentAccount, peer)) {
+        if (scheduleDate == 0 && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(currentAccount, peer)) {
             scheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDate(currentAccount, peer, sendMessageParams);
             sendMessageParams.scheduleDate = scheduleDate;
         }
@@ -5087,6 +5271,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 newMsg.flags |= TLRPC.MESSAGE_FLAG_HAS_BOT_ID;
             }
+            if (!TextUtils.isEmpty(sendMessageChatArguments.dispatchId)) {
+                if (params == null) {
+                    params = new HashMap<>();
+                }
+                params.put("mirrly_dispatch_id", sendMessageChatArguments.dispatchId);
+            }
             newMsg.params = params;
             if (retryMessageObject == null || !retryMessageObject.resendAsIs) {
                 if (quick_reply_shortcut != null) {
@@ -5125,6 +5315,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             newMsg.flags |= TLRPC.MESSAGE_FLAG_HAS_MEDIA;
             newMsg.dialog_id = peer;
             newMsg.invert_media = invert_media;
+            newMsg.noforwards = sendMessageParams.noforwards;
             if (replyToStoryItem != null) {
                 newMsg.reply_to = new TLRPC.TL_messageReplyStoryHeader();
                 newMsg.reply_to.story_id = replyToStoryItem.id;
@@ -5467,9 +5658,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         if (updateStickersOrder && SharedConfig.updateStickersOrderOnSend) {
                             reqSend.update_stickersets_order = true;
                         }
-                        if (newMsg.from_id != null) {
+                        if (newMsg.from_id != null && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
                             reqSend.send_as = getMessagesController().getInputPeer(newMsg.from_id);
                         }
+                        if (replyMarkup != null && org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                            reqSend.reply_markup = replyMarkup;
+                            reqSend.flags |= 4;
+                        }
+                        reqSend.noforwards = sendMessageParams.noforwards;
                         if (entities != null && !entities.isEmpty()) {
                             reqSend.entities = entities;
                             reqSend.flags |= 8;
@@ -5531,9 +5727,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         if (updateStickersOrder && SharedConfig.updateStickersOrderOnSend) {
                             reqSend.update_stickersets_order = true;
                         }
-                        if (newMsg.from_id != null) {
+                        if (newMsg.from_id != null && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
                             reqSend.send_as = getMessagesController().getInputPeer(newMsg.from_id);
                         }
+                        if (replyMarkup != null && org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                            reqSend.reply_markup = replyMarkup;
+                            reqSend.flags |= 4;
+                        }
+                        reqSend.noforwards = sendMessageParams.noforwards;
                         if (!searchLinks) {
                             reqSend.no_webpage = true;
                         }
@@ -6156,9 +6357,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             request.allow_paid_stars = payStars;
                         }
                         request.random_id = newMsg.random_id;
-                        if (newMsg.from_id != null) {
+                        if (newMsg.from_id != null && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
                             request.send_as = getMessagesController().getInputPeer(newMsg.from_id);
                         }
+                        if (replyMarkup != null && org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                            request.reply_markup = replyMarkup;
+                            request.flags |= 4;
+                        }
+                        request.noforwards = sendMessageParams.noforwards;
                         request.media = inputMedia;
                         request.message = caption;
                         if (entities != null && !entities.isEmpty()) {
@@ -8526,6 +8732,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     msgObj.messageOwner.flags |= 33554432;
                                 }
                                 msgObj.messageOwner.entities = message.entities;
+                                if (message.reply_markup != null) {
+                                    msgObj.messageOwner.reply_markup = message.reply_markup;
+                                    msgObj.messageOwner.flags |= TLRPC.MESSAGE_FLAG_HAS_MARKUP;
+                                    msgObj.measureInlineBotButtons();
+                                }
                                 msgObj.messageOwner.quick_reply_shortcut_id = message.quick_reply_shortcut_id;
                                 if (msgObj.messageOwner.quick_reply_shortcut_id != 0) {
                                     msgObj.messageOwner.flags |= 1073741824;
@@ -8597,6 +8808,17 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     }
 
                                     AndroidUtilities.runOnUIThread(() -> {
+                                        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)
+                                                && newMsgObj.dialog_id < 0 && newMsgObj.id > 0) {
+                                            org.telegram.messenger.mirrly.MirrlyBotPostStore.getInstance(currentAccount)
+                                                    .recordPublishedMessage(-newMsgObj.dialog_id, newMsgObj.id);
+                                        }
+                                        final String mirrlyDispatchId = newMsgObj.params != null
+                                                ? newMsgObj.params.get("mirrly_dispatch_id")
+                                                : null;
+                                        if (!TextUtils.isEmpty(mirrlyDispatchId)) {
+                                            org.telegram.messenger.mirrly.MirrlyBotPostDispatcher.notifyDispatchResult(mirrlyDispatchId, newMsgObj.id, null);
+                                        }
                                         getMediaDataController().increasePeerRaiting(newMsgObj.dialog_id);
                                         getNotificationCenter().postNotificationName(NotificationCenter.messageReceivedByServer, oldId, newMsgObj.id, newMsgObj, newMsgObj.dialog_id, 0L, existFlags, scheduled);
                                         getNotificationCenter().postNotificationName(NotificationCenter.messageReceivedByServer2, oldId, newMsgObj.id, newMsgObj, newMsgObj.dialog_id, 0L, existFlags, scheduled);
@@ -8607,7 +8829,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             }
                         }
                     } else {
-                        AlertsCreator.processError(currentAccount, error, null, req);
+                        final String mirrlyDispatchId = newMsgObj.params != null
+                                ? newMsgObj.params.get("mirrly_dispatch_id")
+                                : null;
+                        if (TextUtils.isEmpty(mirrlyDispatchId)) {
+                            AlertsCreator.processError(currentAccount, error, null, req);
+                        } else {
+                            org.telegram.messenger.mirrly.MirrlyBotPostDispatcher.notifyDispatchResult(
+                                    mirrlyDispatchId,
+                                    0,
+                                    error != null && !TextUtils.isEmpty(error.text) ? error.text : "SEND_ERROR"
+                            );
+                        }
                         isSentError = true;
                     }
                     if (isSentError) {
@@ -9525,7 +9758,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 extension = null;
             }
         }
-        final File f = new File(path);
+        File f = new File(path);
         if (!f.exists() || f.length() == 0) {
             return ERROR_TYPE_UNSUPPORTED;
         }
@@ -9622,27 +9855,49 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
 
         String docMimeType = myMime.getMimeTypeFromExtension(ext);
-        if (forceDocument && docMimeType != null && docMimeType.startsWith("image/") && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaFingerprintsEnabled()) {
-            String tempCachePath = null;
-            try {
-                File tempFile = MediaController.createFileInCache("cleaned_" + name, ext);
-                tempCachePath = tempFile.getAbsolutePath();
-                boolean metadataRemoved = org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.sanitizeImage(path, tempCachePath);
-                if (metadataRemoved) {
-                    path = tempCachePath;
-                }
-            } catch (Exception e) {
-                if (tempCachePath != null) {
+        boolean mediaSanitized = false;
+        boolean nameScrubbed = false;
+        if (org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaFingerprintsEnabled()) {
+            boolean isImageDoc = docMimeType != null && docMimeType.startsWith("image/");
+            boolean isVideoDoc = (docMimeType != null && (docMimeType.startsWith("video/mp4") || docMimeType.startsWith("video/quicktime")))
+                    || "mp4".equals(extL) || "mov".equals(extL) || "m4v".equals(extL);
+            if (forceDocument && (isImageDoc || isVideoDoc)) {
+                int cleanMask = org.telegram.messenger.mirrly.MirrlyConfig.getCleanMediaMask();
+                boolean shouldStripBytes = (isImageDoc && (cleanMask & (org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_GPS
+                        | org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_DEVICE
+                        | org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_TIMESTAMPS
+                        | org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_XMP_THUMB)) != 0)
+                        || (isVideoDoc && (cleanMask & org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_VIDEO) != 0);
+                if (shouldStripBytes) {
+                    String tempCachePath = null;
                     try {
-                        new File(tempCachePath).delete();
-                    } catch (Exception ex) {
-                        FileLog.e(ex);
+                        File tempFile = MediaController.createFileInCache("cleaned_" + name, ext);
+                        tempCachePath = tempFile.getAbsolutePath();
+                        boolean metadataRemoved = org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.sanitizeFile(path, tempCachePath, cleanMask, docMimeType);
+                        if (metadataRemoved) {
+                            path = tempCachePath;
+                            f = new File(path);
+                            mediaSanitized = true;
+                        }
+                    } catch (Exception e) {
+                        if (tempCachePath != null) {
+                            try {
+                                new File(tempCachePath).delete();
+                            } catch (Exception ex) {
+                                FileLog.e(ex);
+                            }
+                        }
                     }
+                }
+                if ((cleanMask & org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_FILENAME) != 0) {
+                    name = org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.buildSanitizedFileName(isVideoDoc ? "video" : "photo", extL);
+                    nameScrubbed = true;
                 }
             }
         }
 
-        final boolean forceDisableCheckSentMedia = pollSendParams != null;
+        final boolean forceDisableCheckSentMedia = pollSendParams != null
+                || ((mediaSanitized || nameScrubbed) && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaBypassSentCache());
         TLRPC.TL_document document = null;
         String parentObject = null;
         if (!sendNew && !isEncrypted && !forceDisableCheckSentMedia) {
@@ -10063,7 +10318,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     @UiThread
     public static void prepareSendingAudioDocuments(AccountInstance accountInstance, ArrayList<MessageObject> messageObjects, CharSequence caption, long dialogId, MessageObject replyToMsg, MessageObject replyToTopMsg, TL_stories.StoryItem storyItem, boolean notify, int scheduleDate, int scheduledRepeatPeriod, MessageObject editingMessageObject, SendMessageChatArguments sendMessageChatArguments, long effectId, boolean invertMedia, long payStars, PollSendParams pollSendParams, ArrayList<Integer> pollSendIndexes, boolean forcedPollDoNotSendFinal, Runnable afterCommandsDone) {
-        if (scheduleDate == 0 && editingMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+        if (scheduleDate == 0 && editingMessageObject == null
+                && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(accountInstance.getCurrentAccount())
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
             int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForFiles(accountInstance.getCurrentAccount(), dialogId, null, messageObjects);
             if (autoScheduleDate != 0) {
                 prepareSendingAudioDocuments(accountInstance, messageObjects, caption, dialogId, replyToMsg, replyToTopMsg, storyItem, notify, autoScheduleDate, scheduledRepeatPeriod, editingMessageObject, sendMessageChatArguments, effectId, invertMedia, payStars, pollSendParams, pollSendIndexes, forcedPollDoNotSendFinal, afterCommandsDone);
@@ -10222,7 +10479,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (paths == null && originalPaths == null && uris == null || paths != null && originalPaths != null && paths.size() != originalPaths.size()) {
             return;
         }
-        if (scheduleDate == 0 && editingMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+        if (scheduleDate == 0 && editingMessageObject == null
+                && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(accountInstance.getCurrentAccount())
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
             int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForFiles(accountInstance.getCurrentAccount(), dialogId, paths, null);
             if (autoScheduleDate != 0) {
                 prepareSendingDocuments(accountInstance, paths, originalPaths, uris, caption, captionEntities, mime, dialogId, replyToMsg, replyToTopMsg, storyItem, quote, editingMessageObject, notify, autoScheduleDate, scheduleRepeatPeriod, inputContent, sendMessageChatArguments, effectId, invertMedia, payStars, monoForumPeerId, suggestionParams, pollSendParams, pollSendIndexes, pollSendUriIndexes, forcedPollDoNotSendFinal);
@@ -10991,7 +11250,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (media.isEmpty()) {
             return;
         }
-        if (scheduleDate == 0 && editingMessageObject == null && pollToAddOptionMessageObject == null && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
+        if (scheduleDate == 0 && editingMessageObject == null && pollToAddOptionMessageObject == null
+                && !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(accountInstance.getCurrentAccount())
+                && org.telegram.messenger.mirrly.MirrlyGhostConfig.shouldAutoSchedule(accountInstance.getCurrentAccount(), dialogId)) {
             int autoScheduleDate = org.telegram.messenger.mirrly.MirrlyGhostController.calculateAutoScheduleDateForMedia(accountInstance.getCurrentAccount(), dialogId, media);
             if (autoScheduleDate != 0) {
                 prepareSendingMedia(accountInstance, media, dialogId, replyToMsg, replyToTopMsg, storyItem, quote, forceDocument, groupMedia, editingMessageObject, pollToAddOptionMessageObject, notify, autoScheduleDate, scheduleRepeatPeriod, mode, updateStikcersOrder, inputContent, sendMessageChatArguments, effectId, invertMedia, payStars, monoForumPeerId, suggestionParams, pollSendParams, forcedPollDoNotSendFinal);
@@ -11395,7 +11656,13 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             }
                             TLRPC.TL_document document = null;
                             String parentObject = null;
-                            if (!isEncrypted && info.ttl == 0 && !forceDisableCheckSentMedia && (videoEditedInfo == null || videoEditedInfo.filterState == null && videoEditedInfo.paintPath == null && videoEditedInfo.mediaEntities == null && videoEditedInfo.cropState == null)) {
+                            boolean forceCleanDirectVideo = !info.isLivePhoto && info.path != null
+                                    && (videoEditedInfo == null || !videoEditedInfo.needConvert())
+                                    && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaRuleEnabled(org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_VIDEO);
+                            boolean bypassSentVideoCache = (forceCleanDirectVideo || info.isLivePhoto)
+                                    && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaFingerprintsEnabled()
+                                    && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaBypassSentCache();
+                            if (!isEncrypted && info.ttl == 0 && !forceDisableCheckSentMedia && !bypassSentVideoCache && (videoEditedInfo == null || videoEditedInfo.filterState == null && videoEditedInfo.paintPath == null && videoEditedInfo.mediaEntities == null && videoEditedInfo.cropState == null)) {
                                 Object[] sentData = accountInstance.getMessagesStorage().getSentFile(originalPath, !isEncrypted ? MessagesStorage.SENT_FILE_TYPE_VIDEO : MessagesStorage.SENT_FILE_TYPE_VIDEO_ENCRYPTED);
                                 if (sentData != null && sentData[0] instanceof TLRPC.TL_document) {
                                     document = (TLRPC.TL_document) sentData[0];
@@ -11404,6 +11671,20 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                 }
                             }
                             if (document == null) {
+                                if (forceCleanDirectVideo) {
+                                    File cleanVideo = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), Integer.MIN_VALUE + "_" + SharedConfig.getLastLocalId() + "_clean.mp4");
+                                    try {
+                                        if (org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.sanitizeFile(path, cleanVideo.getAbsolutePath(), org.telegram.messenger.mirrly.MirrlyConfig.getCleanMediaMask(), "video/mp4")) {
+                                            info.path = path = cleanVideo.getAbsolutePath();
+                                            temp = cleanVideo;
+                                        } else {
+                                            cleanVideo.delete();
+                                        }
+                                    } catch (Exception e) {
+                                        cleanVideo.delete();
+                                        FileLog.e(e);
+                                    }
+                                }
                                 if (info.path != null && info.isLivePhoto) {
                                     final File wholeFile = new File(info.path);
                                     final File imageFile = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), Integer.MIN_VALUE + "_" + SharedConfig.getLastLocalId() + ".jpeg");
@@ -11412,7 +11693,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     final long videoStart = info.livePhotoVideoOffset;
                                     try {
                                         copyRange(wholeFile, videoStart, wholeFile.length(), videoFile);
-                                        info.path = path = videoFile.getAbsolutePath();
+                                        if (org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaRuleEnabled(org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_VIDEO)) {
+                                            File cleanedLiveVideo = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), Integer.MIN_VALUE + "_" + SharedConfig.getLastLocalId() + "_clean.mp4");
+                                            if (org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.sanitizeFile(videoFile.getAbsolutePath(), cleanedLiveVideo.getAbsolutePath(), org.telegram.messenger.mirrly.MirrlyConfig.getCleanMediaMask(), "video/mp4")) {
+                                                videoFile.delete();
+                                                info.path = path = cleanedLiveVideo.getAbsolutePath();
+                                            } else {
+                                                cleanedLiveVideo.delete();
+                                                info.path = path = videoFile.getAbsolutePath();
+                                            }
+                                        } else {
+                                            info.path = path = videoFile.getAbsolutePath();
+                                        }
                                         if (!TextUtils.isEmpty(info.imagePath)) {
                                             info.coverPath = info.imagePath;
                                         } else {
@@ -11432,6 +11724,14 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                                     rotatedBitmap.compress(Bitmap.CompressFormat.JPEG, 97, new FileOutputStream(rotatedImageFile));
                                                     info.coverPath = rotatedImageFile.getAbsolutePath();
                                                     imageFile.delete();
+                                                }
+                                            } else if (org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaFingerprintsEnabled()) {
+                                                File cleanCover = new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), Integer.MIN_VALUE + "_" + SharedConfig.getLastLocalId() + "_clean.jpeg");
+                                                if (org.telegram.messenger.mirrly.media.MirrlyMediaSanitizer.sanitizeImage(imageFile.getAbsolutePath(), cleanCover.getAbsolutePath())) {
+                                                    imageFile.delete();
+                                                    info.coverPath = cleanCover.getAbsolutePath();
+                                                } else {
+                                                    cleanCover.delete();
                                                 }
                                             }
                                         }
@@ -12460,6 +12760,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         public ChatActivity.ReplyQuote replyQuote;
         public SendMessageChatArguments sendMessageChatArguments;
         public boolean invert_media;
+        public boolean noforwards;
         @Deprecated // use SendMessageChatArguments
         public String quick_reply_shortcut;
         @Deprecated // use SendMessageChatArguments

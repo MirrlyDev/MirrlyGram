@@ -42,6 +42,13 @@ mod tls_fingerprint;
 #[cfg(feature = "wireguard")]
 pub mod warp_wireguard;
 #[cfg(feature = "wireguard")]
+pub(crate) use warp_wireguard::registration_tls as warp_registration_tls;
+#[cfg(all(feature = "warp-wg", not(feature = "wireguard")))]
+#[path = "warp_wireguard/registration_tls.rs"]
+pub(crate) mod warp_registration_tls;
+#[cfg(feature = "warp-wg")]
+pub mod warp_wg_tunnel;
+#[cfg(feature = "wireguard")]
 mod wireguard;
 // Compile the actual Android slab producer in memory-only transport tests.
 #[cfg(test)]

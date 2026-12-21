@@ -12,6 +12,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyPowerPolicy;
+import org.telegram.messenger.mirrly.MirrlyPowerTelemetry;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -66,6 +67,7 @@ public final class GlassPowerController {
                 currentThermalTier = nextTier;
                 AndroidUtilities.runOnUIThread(GlassEngine::notifyGlassSettingsChanged);
             }
+            MirrlyPowerPolicy.onThermalStatusChanged(status);
         });
     }
 
@@ -84,12 +86,25 @@ public final class GlassPowerController {
 
     public static int getThermalTier() {
         ensureInitialized();
-        return currentThermalTier;
+        int tier = currentThermalTier;
+        try {
+            final MirrlyPowerTelemetry.SystemPowerSnapshot snap = MirrlyPowerTelemetry.getLatestSystemSnapshot();
+            if (snap != null) {
+                final int batTier = MirrlyPowerPolicy.mapBatteryTempToThermalStatus(snap.tempTenthsC, snap.isCharging);
+                if (batTier > tier) {
+                    tier = batTier;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return tier;
     }
 
     public static int getEffectiveQualityProfile() {
         final int configured = MirrlyConfig.getGlassQualityProfile();
-        if (MirrlyPowerPolicy.isAutoEcoActive() && configured > MirrlyConfig.GLASS_QUALITY_ECO) {
+        if (MirrlyPowerPolicy.isAutoEcoActive()
+                && MirrlyConfig.isPowerEcoFlagEnabled(MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY)
+                && configured > MirrlyConfig.GLASS_QUALITY_ECO) {
             return MirrlyConfig.GLASS_QUALITY_ECO;
         }
         return configured;
@@ -117,31 +132,34 @@ public final class GlassPowerController {
         }
 
         if (profile == MirrlyConfig.GLASS_QUALITY_ECO) {
+            if (thermal >= THERMAL_SEVERE) {
+                return 62L;
+            }
             if (thermal >= THERMAL_MODERATE) {
                 return 48L;
             }
             return 33L;
         }
 
-        // BALANCED (default): native UI stays 90/120 FPS; blurred backdrop updates smoothly at 60/45/33 Hz.
+        // BALANCED (default): native UI stays 60/90/120 FPS; blurred backdrop updates smoothly at 30-40 Hz.
         long baseMs;
         if (perf >= SharedConfig.PERFORMANCE_CLASS_HIGH) {
-            baseMs = highRefresh ? 16L : 14L;
+            baseMs = highRefresh ? 24L : 31L;
         } else if (perf == SharedConfig.PERFORMANCE_CLASS_AVERAGE) {
-            baseMs = highRefresh ? 22L : 20L;
+            baseMs = highRefresh ? 31L : 33L;
         } else {
-            // Keep Liquid Glass enabled on LOW devices, aggressively pace backdrop refresh to ~33 Hz.
-            baseMs = 30L;
+            // Keep Liquid Glass enabled on LOW devices, aggressively pace backdrop refresh to ~24 Hz.
+            baseMs = 42L;
         }
 
         if (thermal >= THERMAL_SEVERE) {
-            return Math.max(baseMs, 46L);
+            return Math.max(baseMs, 75L);
         }
         if (thermal >= THERMAL_MODERATE) {
-            return Math.max(baseMs, 31L);
+            return Math.max(baseMs, 55L);
         }
         if (thermal == THERMAL_LIGHT) {
-            return Math.max(baseMs, highRefresh ? 21L : 28L);
+            return Math.max(baseMs, 42L);
         }
         return baseMs;
     }

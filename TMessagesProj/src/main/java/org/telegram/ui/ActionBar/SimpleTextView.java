@@ -160,47 +160,34 @@ public class SimpleTextView extends View implements Drawable.Callback {
             return;
         }
         final int n = GlassContrastHelper.HorizontalAdaptiveBand.SAMPLE_COUNT;
-        boolean changed = !adaptiveGradientActive || adaptiveGradientShader == null || Math.abs(adaptiveGradientWidth - band.gradientWidth) > 2;
+        boolean colorsChanged = !adaptiveGradientActive || adaptiveGradientShader == null;
         if (adaptiveGradientColors == null) {
             adaptiveGradientColors = new int[n];
             adaptiveGradientPositions = new float[n];
-            changed = true;
+            colorsChanged = true;
         }
-        if (!changed) {
-            for (int i = 0; i < n; i++) {
-                if (!colorsVisuallyClose(adaptiveGradientColors[i], band.colors[i])) {
-                    changed = true;
-                    break;
-                }
-            }
+        if (!colorsChanged && !GlassContrastHelper.areGradientColorsClose(adaptiveGradientColors, band.colors)) {
+            colorsChanged = true;
         }
+        final int nextWidth = Math.max(1, band.gradientWidth);
+        final boolean widthChanged = Math.abs(adaptiveGradientWidth - nextWidth) > 2;
         final boolean originChanged = Math.abs(this.adaptiveGradientOriginX - originX) > 1.5f;
         this.adaptiveGradientOriginX = originX;
         this.adaptiveGradientActive = true;
-        if (changed) {
+        this.adaptiveGradientWidth = nextWidth;
+        if (colorsChanged) {
             System.arraycopy(band.colors, 0, adaptiveGradientColors, 0, n);
             System.arraycopy(band.positions, 0, adaptiveGradientPositions, 0, n);
-            adaptiveGradientWidth = Math.max(1, band.gradientWidth);
-            adaptiveGradientShader = new LinearGradient(0f, 0f, adaptiveGradientWidth, 0f,
+            adaptiveGradientShader = new LinearGradient(0f, 0f, 1f, 0f,
                     adaptiveGradientColors, adaptiveGradientPositions, Shader.TileMode.CLAMP);
             if (adaptiveGradientMatrix == null) {
                 adaptiveGradientMatrix = new Matrix();
             }
             textPaint.setShader(adaptiveGradientShader);
             invalidate();
-        } else if (originChanged) {
+        } else if (widthChanged || originChanged) {
             invalidate();
         }
-    }
-
-    private static boolean colorsVisuallyClose(int c1, int c2) {
-        if (c1 == c2) {
-            return true;
-        }
-        return Math.abs((c1 >>> 24) - (c2 >>> 24)) < 7
-                && Math.abs(((c1 >> 16) & 0xFF) - ((c2 >> 16) & 0xFF)) < 7
-                && Math.abs(((c1 >> 8) & 0xFF) - ((c2 >> 8) & 0xFF)) < 7
-                && Math.abs((c1 & 0xFF) - (c2 & 0xFF)) < 7;
     }
 
     public void clearAdaptiveHorizontalGradient() {
@@ -217,8 +204,10 @@ public class SimpleTextView extends View implements Drawable.Callback {
 
     public void setGlassOpticalHaloStrength(float strength) {
         final float clamped = Math.max(0f, Math.min(1f, strength));
-        final boolean enabled = clamped >= 0.48f;
-        if (this.glassOpticalHaloEnabled != enabled || (enabled && Math.abs(this.glassOpticalHaloStrength - clamped) > 0.06f)) {
+        final boolean enabled = clamped >= 0.05f
+                && org.telegram.messenger.mirrly.GlassContrastConfig.getHaloMode() != org.telegram.messenger.mirrly.GlassContrastConfig.HALO_MODE_OFF
+                && org.telegram.messenger.mirrly.GlassContrastConfig.getHaloStrength() > 0.04f;
+        if (this.glassOpticalHaloEnabled != enabled || (enabled && Math.abs(this.glassOpticalHaloStrength - clamped) > 0.04f)) {
             this.glassOpticalHaloEnabled = enabled;
             this.glassOpticalHaloStrength = enabled ? clamped : 0f;
             this.lastHaloTextColor = textPaint.getColor();
@@ -235,7 +224,7 @@ public class SimpleTextView extends View implements Drawable.Callback {
         if (!hasEmojiColor || lastEmojiColor != color || emojiStackColorFilter == null) {
             hasEmojiColor = true;
             lastEmojiColor = color;
-            emojiStackColorFilter = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
+            emojiStackColorFilter = GlassContrastHelper.getCachedSrcInFilter(color);
         }
     }
 
@@ -1290,7 +1279,8 @@ public class SimpleTextView extends View implements Drawable.Callback {
 
     private void drawLayout(Canvas canvas) {
         if (adaptiveGradientActive && adaptiveGradientShader != null) {
-            adaptiveGradientMatrix.setTranslate(-(layoutX - adaptiveGradientOriginX), 0f);
+            adaptiveGradientMatrix.setScale(adaptiveGradientWidth, 1f);
+            adaptiveGradientMatrix.postTranslate(-(layoutX - adaptiveGradientOriginX), 0f);
             adaptiveGradientShader.setLocalMatrix(adaptiveGradientMatrix);
             textPaint.setShader(adaptiveGradientShader);
         } else if (textPaint.getShader() != null) {

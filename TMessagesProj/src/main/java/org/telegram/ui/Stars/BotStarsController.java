@@ -59,9 +59,11 @@ public class BotStarsController {
 
     private final HashMap<Long, Long> lastLoadedBotStarsStats = new HashMap<>();
     private final HashMap<Long, TLRPC.TL_payments_starsRevenueStats> botStarsStats = new HashMap<>();
+    private final java.util.HashSet<Long> loadingBotStarsStats = new java.util.HashSet<>();
 
     private final HashMap<Long, Long> lastLoadedTonStats = new HashMap<>();
     private final HashMap<Long, TLRPC.TL_payments_starsRevenueStats> tonStats = new HashMap<>();
+    private final java.util.HashSet<Long> loadingTonStats = new java.util.HashSet<>();
 
     public TL_stars.StarsAmount getBotStarsBalance(long did) {
         TLRPC.TL_payments_starsRevenueStats botStats = getStarsRevenueStats(did);
@@ -117,11 +119,17 @@ public class BotStarsController {
     public TLRPC.TL_payments_starsRevenueStats getStarsRevenueStats(long did, boolean force) {
         Long lastLoaded = lastLoadedBotStarsStats.get(did);
         TLRPC.TL_payments_starsRevenueStats botStats = botStarsStats.get(did);
-        if (lastLoaded == null || System.currentTimeMillis() - lastLoaded > 1000 * 60 * 5 || force) {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return botStats;
+        }
+        if ((lastLoaded == null || System.currentTimeMillis() - lastLoaded > 1000 * 60 * 5 || force)
+                && (force || !loadingBotStarsStats.contains(did))) {
+            loadingBotStarsStats.add(did);
             TLRPC.TL_payments_getStarsRevenueStats req = new TLRPC.TL_payments_getStarsRevenueStats();
             req.dark = Theme.isCurrentThemeDark();
             req.peer = MessagesController.getInstance(currentAccount).getInputPeer(did);
             ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                loadingBotStarsStats.remove(did);
                 if (res instanceof TLRPC.TL_payments_starsRevenueStats) {
                     TLRPC.TL_payments_starsRevenueStats r = (TLRPC.TL_payments_starsRevenueStats) res;
                     botStarsStats.put(did, r);
@@ -129,7 +137,9 @@ public class BotStarsController {
                     botStarsStats.put(did, null);
                 }
                 lastLoadedBotStarsStats.put(did, System.currentTimeMillis());
-                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.botStarsUpdated, did);
+                if (err == null || !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotMethodInvalid(err)) {
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.botStarsUpdated, did);
+                }
             }));
         }
         return botStats;
@@ -138,7 +148,12 @@ public class BotStarsController {
     public TLRPC.TL_payments_starsRevenueStats getTONRevenueStats(long did, boolean force) {
         Long lastLoaded = lastLoadedTonStats.get(did);
         TLRPC.TL_payments_starsRevenueStats botStats = tonStats.get(did);
-        if (lastLoaded == null || System.currentTimeMillis() - lastLoaded > 1000 * 60 * 5 || force) {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            return botStats;
+        }
+        if ((lastLoaded == null || System.currentTimeMillis() - lastLoaded > 1000 * 60 * 5 || force)
+                && (force || !loadingTonStats.contains(did))) {
+            loadingTonStats.add(did);
             TLRPC.TL_payments_getStarsRevenueStats req = new TLRPC.TL_payments_getStarsRevenueStats();
             req.ton = true;
             req.dark = Theme.isCurrentThemeDark();
@@ -151,6 +166,7 @@ public class BotStarsController {
                 stats_dc = ConnectionsManager.DEFAULT_DATACENTER_ID;
             }
             ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                loadingTonStats.remove(did);
                 if (res instanceof TLRPC.TL_payments_starsRevenueStats) {
                     TLRPC.TL_payments_starsRevenueStats r = (TLRPC.TL_payments_starsRevenueStats) res;
                     tonStats.put(did, r);
@@ -158,7 +174,9 @@ public class BotStarsController {
                     tonStats.put(did, null);
                 }
                 lastLoadedTonStats.put(did, System.currentTimeMillis());
-                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.botStarsUpdated, did);
+                if (err == null || !org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotMethodInvalid(err)) {
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.botStarsUpdated, did);
+                }
             }), null, null, 0, stats_dc, ConnectionsManager.ConnectionTypeGeneric, true);
         }
         return botStats;
@@ -236,6 +254,11 @@ public class BotStarsController {
 
     public void loadTransactions(long did, int type) {
         final TransactionsState state = getTransactionsState(did);
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            state.endReached[type] = true;
+            state.loading[type] = false;
+            return;
+        }
         if (state.loading[type] || state.endReached[type]) {
             return;
         }
@@ -333,6 +356,11 @@ public class BotStarsController {
         private boolean error = false;
         private int reqId;
         public void load() {
+            if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                loading = false;
+                endReached = true;
+                return;
+            }
             if (loading || error || endReached) return;
 
             lastRequestTime = System.currentTimeMillis();
@@ -485,6 +513,11 @@ public class BotStarsController {
         private String lastOffset = null;
         private int reqId;
         public void load() {
+            if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+                loading = false;
+                endReached = true;
+                return;
+            }
             if (loading || error || endReached) return;
 
             lastRequestTime = System.currentTimeMillis();
@@ -556,6 +589,13 @@ public class BotStarsController {
     public ArrayList<TLRPC.Chat> adminedChannels;
 
     public void loadAdminedBots() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            loadingAdminedBots = false;
+            if (adminedBots == null) {
+                adminedBots = new ArrayList<>();
+            }
+            return;
+        }
         if (!loadingAdminedBots && adminedBots == null) {
             loadingAdminedBots = true;
             TL_bots.getAdminedBots req1 = new TL_bots.getAdminedBots();
@@ -574,6 +614,13 @@ public class BotStarsController {
     }
 
     public void loadAdminedChannels() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            loadingAdminedChannels = false;
+            if (adminedChannels == null) {
+                adminedChannels = new ArrayList<>();
+            }
+            return;
+        }
         if (!loadingAdminedChannels && adminedChannels == null) {
             loadingAdminedChannels = true;
             TLRPC.TL_channels_getAdminedPublicChannels req2 = new TLRPC.TL_channels_getAdminedPublicChannels();
@@ -614,6 +661,10 @@ public class BotStarsController {
 
     public void getConnectedBot(Context context, long dialogId, long botId, Utilities.Callback<TL_payments.connectedBotStarRef> whenDone) {
         if (whenDone == null) return;
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            whenDone.run(null);
+            return;
+        }
         ChannelConnectedBots bots = connectedBots.get(dialogId);
         if (bots != null) {
             for (int i = 0; i < bots.bots.size(); ++i) {

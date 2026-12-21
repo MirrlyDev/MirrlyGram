@@ -50,6 +50,9 @@ import com.exteragram.messenger.plugins.PluginsController
 import com.exteragram.messenger.plugins.analyzer.AnalyzerReport
 import com.exteragram.messenger.plugins.analyzer.PluginAnalyzer
 import com.exteragram.messenger.plugins.pip.PipController
+import com.exteragram.messenger.plugins.ui.PluginsActivity
+import com.exteragram.messenger.plugins.ui.PluginsInfoActivity
+import com.exteragram.messenger.pluginsEngine
 import com.exteragram.messenger.pluginsSafeMode
 import com.exteragram.messenger.pluginsStaticAnalysis
 import com.exteragram.messenger.pluginsUnknownSources
@@ -94,8 +97,10 @@ import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable
 import org.telegram.ui.Components.blur3.drawable.color.impl.BlurredBackgroundProviderImpl
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView
 import org.telegram.ui.Stories.recorder.HintView2
+import org.telegram.ui.MirrlyUiKit
 import org.telegram.utils.glass.source.GlassSourceColor
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 class InstallPluginBottomSheet(
@@ -130,6 +135,9 @@ class InstallPluginBottomSheet(
 
     private var headerView: View? = null
     private var descriptionView: View? = null
+    private var descriptionEffectsView: EffectsTextView? = null
+    private var descriptionToggleView: TextView? = null
+    private var descriptionExpanded = false
     private var actionsPill: LinearLayout? = null
     private var translateButton: PluginTranslateButton? = null
     private var bottomContainer: LinearLayout? = null
@@ -248,6 +256,52 @@ class InstallPluginBottomSheet(
                         )
                     )
                 }
+            } else if (pluginsSafeMode && !unknownSourceBlocked) {
+                val redColor = getThemedColor(Theme.key_text_RedRegular)
+                val safeModeRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12f), dp(8f), dp(14f), dp(8f))
+                    ScaleStateListAnimator.apply(this, 0.03f, 1.3f)
+                    background = MirrlyUiKit.createTintedSurfaceDrawable(
+                        14,
+                        ColorUtils.setAlphaComponent(redColor, 0x18),
+                        ColorUtils.setAlphaComponent(redColor, 0x45),
+                        resourcesProvider,
+                        true,
+                    )
+                    addView(
+                        ImageView(activity).apply {
+                            setImageResource(R.drawable.mirrly_plugin_safe_mode)
+                            colorFilter = PorterDuffColorFilter(redColor, PorterDuff.Mode.SRC_IN)
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                        },
+                        LayoutHelper.createLinear(18, 18, Gravity.CENTER_VERTICAL, 0f, 0f, 8f, 0f),
+                    )
+                    addView(
+                        TextView(activity).apply {
+                            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f)
+                            typeface = AndroidUtilities.bold()
+                            setTextColor(redColor)
+                            text = LocaleController.getString(R.string.MirrlyPluginsSafeModeBlockedRow)
+                        },
+                    )
+                    setOnClickListener {
+                        openBlockerInSettings(PluginsInfoActivity.PreferenceItem.SAFE_MODE)
+                    }
+                }
+                addView(
+                    safeModeRow,
+                    LayoutHelper.createLinear(
+                        LayoutHelper.WRAP_CONTENT,
+                        LayoutHelper.WRAP_CONTENT,
+                        Gravity.CENTER_HORIZONTAL,
+                        16f,
+                        0f,
+                        16f,
+                        10f
+                    )
+                )
             }
 
             addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
@@ -518,12 +572,37 @@ class InstallPluginBottomSheet(
             params.blockedSubtitle
         }
         if (blocked && blockedTitle != null) {
-            setColor(disabledColor)
-            setText(blockedTitle, animated)
-            setSubText(blockedSubtitle, animated)
-            setOnClickListener(null)
-            isClickable = false
-            isFocusable = false
+            when {
+                unknownSourceBlocked -> {
+                    setDangerColors(resourcesProvider)
+                    setText(LocaleController.getString(R.string.MirrlyPluginsFixOpenSettings), animated)
+                    setSubText(LocaleController.getString(R.string.MirrlyPluginsFixOpenSettingsSub), animated)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        openBlockerInSettings(PluginsInfoActivity.PreferenceItem.UNKNOWN_SOURCES)
+                    }
+                }
+                !pluginsEngine -> {
+                    setDangerColors(resourcesProvider)
+                    setText(blockedTitle, animated)
+                    setSubText(LocaleController.getString(R.string.MirrlyPluginsFixOpenSettingsSub), animated)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        dismiss()
+                        fragment.presentFragment(PluginsActivity())
+                    }
+                }
+                else -> {
+                    setColor(disabledColor)
+                    setText(blockedTitle, animated)
+                    setSubText(blockedSubtitle, animated)
+                    setOnClickListener(null)
+                    isClickable = false
+                    isFocusable = false
+                }
+            }
             return@run
         }
         if (analysisRunning) {
@@ -595,7 +674,7 @@ class InstallPluginBottomSheet(
             badgeBorder.addView(badgeFill, LayoutHelper.createFrame(24, 24, Gravity.CENTER))
 
             val badgeIcon = ImageView(activity).apply {
-                setImageResource(R.drawable.plugins_filled)
+                setImageResource(R.drawable.mirrly_settings_plugins)
                 colorFilter = PorterDuffColorFilter(
                     getThemedColor(Theme.key_featuredStickers_buttonText),
                     PorterDuff.Mode.SRC_IN
@@ -627,7 +706,7 @@ class InstallPluginBottomSheet(
         } else {
             val imageView = ImageView(activity).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageResource(R.drawable.plugins_filled)
+                setImageResource(R.drawable.mirrly_settings_plugins)
                 colorFilter = PorterDuffColorFilter(
                     getThemedColor(Theme.key_featuredStickers_buttonText),
                     PorterDuff.Mode.SRC_IN
@@ -852,28 +931,112 @@ class InstallPluginBottomSheet(
     }
 
     private fun buildDescription(activity: Activity): View {
-        return object : EffectsTextView(activity) {
+        val isRtl = LocaleController.isRTL
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16f), dp(14f), dp(16f), dp(12f))
+        }
+        val effectsView = object : EffectsTextView(activity) {
+            private val edgeFader = MirrlyUiKit.FadingEdgeHelper()
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                 setMeasuredDimension(measuredWidth, descriptionText.getHeight(measuredHeight))
             }
 
             override fun onDraw(canvas: Canvas) {
+                val layout = layout
+                val overflowing = !descriptionExpanded && layout != null && (
+                    layout.lineCount > COLLAPSED_DESC_LINES ||
+                        (layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) > 0)
+                    )
+                if (!overflowing || width <= 0 || height <= 0) {
+                    val saveCount = descriptionText.beforeDraw(canvas)
+                    super.onDraw(canvas)
+                    descriptionText.afterDraw(canvas, saveCount)
+                    return
+                }
+                val layerSave = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
                 val saveCount = descriptionText.beforeDraw(canvas)
                 super.onDraw(canvas)
                 descriptionText.afterDraw(canvas, saveCount)
+                edgeFader.drawBottomEdge(
+                    canvas, 0f, 0f, width.toFloat(), height.toFloat(),
+                    dp(18f).toFloat(), 0x22
+                )
+                canvas.restoreToCount(layerSave)
             }
         }.apply {
-            gravity = Gravity.LEFT
+            gravity = if (isRtl) Gravity.RIGHT else Gravity.LEFT
             typeface = AndroidUtilities.regular()
             movementMethod = AndroidUtilities.LinkMovementMethodMy()
             setLinkTextColor(getThemedColor(Theme.key_dialogTextLink))
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15f)
             setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlackText))
+            setLineSpacing(dp(2f).toFloat(), 1f)
+            maxLines = COLLAPSED_DESC_LINES
+            ellipsize = null
             text = LocaleUtils.fullyFormatText(plugin.getDescription(), fragment, ::dismiss)
-            setPadding(dp(16f), dp(14f), dp(16f), dp(12F))
             setOnLinkLongPressListener { span -> showLinkMenu(this, span) }
-        }.also { descriptionText.view = it }
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncDescriptionToggle() }
+        }.also {
+            descriptionText.view = it
+            descriptionEffectsView = it
+        }
+        val toggleBtn = TextView(activity).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f)
+            typeface = AndroidUtilities.bold()
+            setTextColor(getThemedColor(Theme.key_windowBackgroundWhiteBlueText4))
+            setPadding(0, dp(6f), 0, dp(2f))
+            text = LocaleController.getString(R.string.MirrlyPluginsExpandDesc)
+            visibility = View.GONE
+            ScaleStateListAnimator.apply(this, 0.04f, 1.3f)
+            setOnClickListener {
+                descriptionExpanded = !descriptionExpanded
+                applyDescriptionExpansion()
+            }
+        }.also { descriptionToggleView = it }
+
+        container.addView(effectsView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+        container.addView(
+            toggleBtn,
+            LayoutHelper.createLinear(
+                LayoutHelper.WRAP_CONTENT,
+                LayoutHelper.WRAP_CONTENT,
+                if (isRtl) Gravity.RIGHT else Gravity.LEFT
+            )
+        )
+        effectsView.post { syncDescriptionToggle() }
+        return container
+    }
+
+    private fun applyDescriptionExpansion() {
+        val tv = descriptionEffectsView ?: return
+        tv.maxLines = if (descriptionExpanded) Int.MAX_VALUE else COLLAPSED_DESC_LINES
+        tv.ellipsize = null
+        tv.requestLayout()
+        tv.invalidate()
+        descriptionToggleView?.text = LocaleController.getString(
+            if (descriptionExpanded) R.string.MirrlyPluginsCollapseDesc else R.string.MirrlyPluginsExpandDesc
+        )
+        descriptionView?.requestLayout()
+        containerView?.requestLayout()
+    }
+
+    private fun syncDescriptionToggle() {
+        val tv = descriptionEffectsView ?: return
+        val toggle = descriptionToggleView ?: return
+        val layout = tv.layout ?: return
+        val lines = layout.lineCount
+        val overflowing = descriptionExpanded || lines > COLLAPSED_DESC_LINES ||
+            (lines > 0 && layout.getEllipsisCount(lines - 1) > 0)
+        val nextVisibility = if (overflowing) View.VISIBLE else View.GONE
+        if (toggle.visibility != nextVisibility) {
+            toggle.visibility = nextVisibility
+        }
+        toggle.text = LocaleController.getString(
+            if (descriptionExpanded) R.string.MirrlyPluginsCollapseDesc else R.string.MirrlyPluginsExpandDesc
+        )
     }
 
     private fun showLinkMenu(textView: TextView, span: ClickableSpan) {
@@ -1147,6 +1310,21 @@ class InstallPluginBottomSheet(
         descriptionText.show(translated)
         titleText = if (translated) nameText.translation ?: nameText.original else nameText.original
         updateTitle()
+        descriptionEffectsView?.post { syncDescriptionToggle() }
+    }
+
+    private fun openBlockerInSettings(target: PluginsInfoActivity.PreferenceItem) {
+        val hostRef = WeakReference(fragment)
+        val savedParams = params
+        dismiss()
+        fragment.presentFragment(
+            PluginsInfoActivity(targetItem = target) {
+                val host = hostRef.get() ?: return@PluginsInfoActivity
+                if (!host.isFinished && AndroidUtilities.isActivityRunning(host.parentActivity)) {
+                    PluginsController.getInstance().showInstallDialog(host, savedParams)
+                }
+            },
+        )
     }
 
     private fun onTextTransitionUpdate() {
@@ -1457,6 +1635,7 @@ class InstallPluginBottomSheet(
 
     companion object {
         private const val SECTION_GAP = 12f
+        private const val COLLAPSED_DESC_LINES = 5
     }
 }
 

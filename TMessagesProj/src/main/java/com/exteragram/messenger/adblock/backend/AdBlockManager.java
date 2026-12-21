@@ -61,6 +61,40 @@ public class AdBlockManager {
         return ExteraConfig.getEnableAdBlock() && AdBlock.isReady();
     }
 
+    public static boolean isLoading() {
+        return loading;
+    }
+
+    public static void forceRefreshFilters(@Nullable Runnable onDone) {
+        if (!NativeAdBlock.loadLibraries()) {
+            if (onDone != null) {
+                AndroidUtilities.runOnUIThread(onDone);
+            }
+            return;
+        }
+        getQueue().postRunnable(() -> {
+            loading = true;
+            if (onDone != null) {
+                readyCallbacks.add(onDone);
+            }
+            var scriptlets = ScriptletsManager.getInstance();
+            scriptlets.download(success -> getQueue().postRunnable(AdBlock::applyResources));
+            SubscriptionsManager.getInstance().update(FILTERS, true, () -> getQueue().postRunnable(() -> {
+                loading = false;
+                if (ExteraConfig.getEnableAdBlock()) {
+                    AdBlock.build();
+                }
+                var callbacks = new ArrayList<>(readyCallbacks);
+                readyCallbacks.clear();
+                AndroidUtilities.runOnUIThread(() -> {
+                    for (var callback : callbacks) {
+                        callback.run();
+                    }
+                });
+            }));
+        });
+    }
+
     public static void initialize() {
         if (ExteraConfig.getEnableAdBlock()) {
             getQueue().postRunnable(() -> load(null));

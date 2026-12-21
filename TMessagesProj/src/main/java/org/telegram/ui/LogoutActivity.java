@@ -198,6 +198,10 @@ public class LogoutActivity extends BaseFragment {
     }
 
     public void showLogOutDialog() {
+        if (org.telegram.messenger.mirrly.MirrlyBotSessionHelper.isBotSession(currentAccount)) {
+            showLogOutDialog(0L);
+            return;
+        }
         final AlertDialog progressDialog = new AlertDialog(getContext(), AlertDialog.ALERT_TYPE_SPINNER);
         progressDialog.showDelayed(500);
         GramWallet.ensureLocalWalletBalances(currentAccount, () -> {

@@ -470,7 +470,13 @@ public class PrivacyUsersActivity extends BaseFragment implements NotificationCe
                             if (user.bot) {
                                 number = LocaleController.getString(R.string.Bot).substring(0, 1).toUpperCase() + LocaleController.getString(R.string.Bot).substring(1);
                             } else if (user.phone != null && user.phone.length() != 0) {
-                                number = PhoneFormat.getInstance().format("+" + user.phone);
+                                org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.ResolvedPhone resolved =
+                                        org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.resolveUserPhone(
+                                                currentAccount, user, null, false, org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.SCOPE_FALLBACK_AND_CARDS
+                                        );
+                                number = (resolved.hiddenLabel || resolved.spoilered)
+                                        ? LocaleController.getString(R.string.MirrlyPhoneHiddenLabel)
+                                        : resolved.plainDisplayText;
                             } else {
                                 number = LocaleController.getString(R.string.NumberUnknown);
                             }

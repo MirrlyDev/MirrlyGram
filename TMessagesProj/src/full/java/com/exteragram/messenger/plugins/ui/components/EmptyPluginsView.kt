@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.annotation.RawRes
 import org.telegram.messenger.AndroidUtilities
 import org.telegram.messenger.LocaleController
 import org.telegram.messenger.R
@@ -28,6 +29,7 @@ import org.telegram.ui.ActionBar.Theme
 import org.telegram.ui.Components.BackupImageView
 import org.telegram.ui.Components.EffectsTextView
 import org.telegram.ui.Components.LayoutHelper
+import org.telegram.ui.Components.RLottieImageView
 import org.telegram.ui.Components.ViewHelper
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView
 
@@ -40,6 +42,8 @@ class EmptyPluginsView @JvmOverloads constructor(
     private val titleView: TextView
     private val button: ButtonWithCounterView
     val backupImageView: BackupImageView
+    private val lottieImageView: RLottieImageView
+    private var lastLottieResId = 0
 
     init {
         val textViewLayout = LinearLayout(context).apply {
@@ -50,10 +54,17 @@ class EmptyPluginsView @JvmOverloads constructor(
             orientation = LinearLayout.VERTICAL
         }
 
+        val iconHolder = FrameLayout(context)
         backupImageView = BackupImageView(context)
+        lottieImageView = RLottieImageView(context).apply {
+            visibility = GONE
+            setAutoRepeat(true)
+        }
+        iconHolder.addView(backupImageView, LayoutHelper.createFrame(100, 100, Gravity.CENTER))
+        iconHolder.addView(lottieImageView, LayoutHelper.createFrame(100, 100, Gravity.CENTER))
         textViewLayout.addView(
-            backupImageView,
-            LayoutHelper.createLinear(100, 100, Gravity.CENTER, 0f, 0f, 0f, 20f),
+            iconHolder,
+            LayoutHelper.createLinear(100, 100, Gravity.CENTER, 0f, 0f, 0f, 16f),
         )
 
         titleView = TextView(context).apply {
@@ -106,6 +117,22 @@ class EmptyPluginsView @JvmOverloads constructor(
         )
 
         setOnTouchListener { _, _ -> true }
+    }
+
+    fun setLottie(@RawRes resId: Int) {
+        if (resId == 0) {
+            lastLottieResId = 0
+            lottieImageView.visibility = GONE
+            backupImageView.visibility = VISIBLE
+            return
+        }
+        backupImageView.visibility = GONE
+        lottieImageView.visibility = VISIBLE
+        if (lastLottieResId != resId) {
+            lastLottieResId = resId
+            lottieImageView.setAnimation(resId, 100, 100)
+        }
+        lottieImageView.playAnimation()
     }
 
     fun setText(text: CharSequence?) {

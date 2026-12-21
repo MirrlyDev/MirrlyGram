@@ -36,6 +36,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -218,6 +219,7 @@ public final class MirrlyDeletedChatsStorage {
                     + "msg_tl_blob BLOB"
                     + ")");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_dcm_dialog_date ON " + TABLE_MESSAGES + " (dialog_id, send_date ASC, msg_id ASC)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_dcm_dialog_date_desc ON " + TABLE_MESSAGES + " (dialog_id, send_date DESC, msg_id DESC)");
             db.execSQL("CREATE TABLE IF NOT EXISTS " + TABLE_PEERS + " ("
                     + "peer_id INTEGER PRIMARY KEY,"
                     + "peer_tl_blob BLOB"
@@ -492,6 +494,9 @@ public final class MirrlyDeletedChatsStorage {
                 if (msg instanceof TLRPC.TL_messageService && !(msg.action instanceof TLRPC.TL_messageActionPhoneCall)) {
                     continue;
                 }
+                if (MirrlyDeletedStorage.isUnsentOrPendingSendMessage(msg, did)) {
+                    continue;
+                }
                 collectedMap.put(msg.id, new ArchiveMsgEntry(msg, "", "", msg.mirrlyDeleted));
             }
         } catch (Throwable t) {
@@ -508,6 +513,9 @@ public final class MirrlyDeletedChatsStorage {
             synchronized (staged) {
                 for (StagedClearedEntry s : staged) {
                     if (s == null || s.message == null || (nowMs - s.stagedAtMs) > STAGED_TTL_MS) {
+                        continue;
+                    }
+                    if (MirrlyDeletedStorage.isUnsentOrPendingSendMessage(s.message, did)) {
                         continue;
                     }
                     if (!collectedMap.containsKey(s.message.id)) {
@@ -565,6 +573,7 @@ public final class MirrlyDeletedChatsStorage {
         String lastMsgText = "";
         boolean lastMsgOut = false;
 
+        ArrayList<ArchiveMsgEntry> retainedEntries = new ArrayList<>(entries.size());
         for (ArchiveMsgEntry entry : entries) {
             TLRPC.Message msg = entry.message;
             if (TextUtils.isEmpty(entry.localMediaPath)) {
@@ -573,9 +582,44 @@ public final class MirrlyDeletedChatsStorage {
             if (TextUtils.isEmpty(entry.localThumbPath)) {
                 entry.localThumbPath = delStorage.rescueMessageThumbForArchive(msg, did, msg.id);
             }
-            if (!TextUtils.isEmpty(entry.localMediaPath)) {
-                msg.attachPath = entry.localMediaPath;
+
+            String resolvedKind = MirrlyDeletedStorage.resolveMediaKind(msg);
+            if (TextUtils.isEmpty(resolvedKind) && !TextUtils.isEmpty(msg.mirrlyMediaMissingKind)) {
+                resolvedKind = MirrlyDeletedPolicy.toMissingMediaKind(msg.mirrlyMediaMissingKind);
             }
+            boolean isMissingAlready = MirrlyDeletedPolicy.isMissingMediaKind(resolvedKind);
+            String origKindForCheck = isMissingAlready ? MirrlyDeletedPolicy.extractOrigKindFromMissing(resolvedKind) : resolvedKind;
+            MirrlyDeletedPolicy.UndownloadedAction uAction = isMissingAlready
+                    ? (!TextUtils.isEmpty(msg.message != null ? msg.message.trim() : "")
+                    ? MirrlyDeletedPolicy.UndownloadedAction.KEEP_TEXT_ONLY_MISSING_MEDIA
+                    : MirrlyDeletedPolicy.UndownloadedAction.SKIP_MESSAGE)
+                    : MirrlyDeletedPolicy.resolveUndownloadedAction(resolvedKind, !TextUtils.isEmpty(entry.localMediaPath), msg.message);
+            if (uAction == MirrlyDeletedPolicy.UndownloadedAction.SKIP_MESSAGE) {
+                MirrlyDeletedStorage.cancelActiveDownloadIfNeeded(currentAccount, msg);
+                continue;
+            }
+            if (uAction == MirrlyDeletedPolicy.UndownloadedAction.KEEP_TEXT_ONLY_MISSING_MEDIA) {
+                MirrlyDeletedStorage.cancelActiveDownloadIfNeeded(currentAccount, msg);
+                String strippedOrig = !TextUtils.isEmpty(origKindForCheck) ? origKindForCheck : MirrlyDeletedStorage.MEDIA_DOCUMENT;
+                msg.media = new TLRPC.TL_messageMediaEmpty();
+                msg.flags &= ~TLRPC.MESSAGE_FLAG_HAS_MEDIA;
+                msg.grouped_id = 0;
+                msg.flags &= ~131072;
+                msg.attachPath = "";
+                msg.mirrlySavedAttachPath = "";
+                msg.mirrlyMediaMissingKind = strippedOrig;
+                entry.localMediaPath = "";
+                entry.localThumbPath = "";
+                entry.mediaKind = MirrlyDeletedPolicy.toMissingMediaKind(strippedOrig);
+            } else if (!TextUtils.isEmpty(entry.localMediaPath)) {
+                msg.attachPath = entry.localMediaPath;
+                msg.mirrlySavedAttachPath = entry.localMediaPath;
+                msg.mirrlyMediaMissingKind = null;
+                entry.mediaKind = resolvedKind;
+            } else {
+                entry.mediaKind = resolvedKind;
+            }
+
             long sid = resolveSenderId(msg, did);
             if (sid != 0 && !senderPeers.containsKey(sid)) {
                 byte[] sb = resolvePeerBlob(mc, mainDb, sid);
@@ -585,6 +629,7 @@ public final class MirrlyDeletedChatsStorage {
             }
             entry.senderId = sid;
             entry.senderName = resolveSenderName(mc, msg, sid, did, title);
+            retainedEntries.add(entry);
 
             if (lastMsg == null || msg.date > lastMsgDate || (msg.date == lastMsgDate && msg.id >= lastMsgId)) {
                 lastMsg = msg;
@@ -594,6 +639,7 @@ public final class MirrlyDeletedChatsStorage {
                 lastMsgOut = msg.out;
             }
         }
+        entries = retainedEntries;
 
         int nowSec = (int) (System.currentTimeMillis() / 1000L);
         byte[] peerBlob = MirrlyDeletedStorage.serializeTlObject(peerChat != null ? peerChat : peerUser);
@@ -622,12 +668,14 @@ public final class MirrlyDeletedChatsStorage {
                     mcv.put("is_out", msg.out ? 1 : 0);
                     mcv.put("is_mirrly_deleted", entry.mirrlyDeleted ? 1 : 0);
                     mcv.put("is_ephemeral", isEphemeral(msg) ? 1 : 0);
-                    mcv.put("media_kind", MirrlyDeletedStorage.resolveMediaKind(msg));
-                    mcv.put("file_name", MirrlyDeletedStorage.resolveFileName(msg));
-                    mcv.put("mime_type", resolveMimeType(msg));
-                    mcv.put("media_duration", resolveDuration(msg));
-                    mcv.put("media_size", resolveSize(msg, entry.localMediaPath));
-                    int[] dims = resolveDimensions(msg);
+                    String effectiveMediaKind = !TextUtils.isEmpty(entry.mediaKind) ? entry.mediaKind : MirrlyDeletedStorage.resolveMediaKind(msg);
+                    mcv.put("media_kind", effectiveMediaKind);
+                    boolean isMissing = MirrlyDeletedPolicy.isMissingMediaKind(effectiveMediaKind);
+                    mcv.put("file_name", isMissing ? "" : MirrlyDeletedStorage.resolveFileName(msg));
+                    mcv.put("mime_type", isMissing ? "" : resolveMimeType(msg));
+                    mcv.put("media_duration", isMissing ? 0 : resolveDuration(msg));
+                    mcv.put("media_size", isMissing ? 0L : resolveSize(msg, entry.localMediaPath));
+                    int[] dims = isMissing ? new int[]{0, 0} : resolveDimensions(msg);
                     mcv.put("media_w", dims[0]);
                     mcv.put("media_h", dims[1]);
                     mcv.put("local_media_path", entry.localMediaPath);
@@ -841,6 +889,227 @@ public final class MirrlyDeletedChatsStorage {
             }
         }
         return out;
+    }
+
+    @NonNull
+    public MirrlyDeletedStorage.PageResult getChatMessagesAsDeletedRecordsPaged(
+            long dialogId,
+            @Nullable String query,
+            int filter,
+            int limit,
+            int offset
+    ) {
+        ensureLoaded();
+        int safeLimit = MirrlyDeletedPolicy.clampPageSize(limit);
+        int safeOffset = Math.max(0, offset);
+        if (dialogId == 0) {
+            return new MirrlyDeletedStorage.PageResult(Collections.emptyList(), false, safeOffset);
+        }
+        DeletedChatSummary summary = getChatSummary(dialogId);
+        String peerTitle = summary != null ? summary.title : "";
+        int deletedAtDefault = summary != null ? summary.deletedAt : 0;
+        String norm = query != null ? query.trim().toLowerCase(Locale.ROOT) : "";
+        boolean hasQuery = !TextUtils.isEmpty(norm);
+
+        ArrayList<MirrlyDeletedStorage.DeletedRecord> out = new ArrayList<>(safeLimit);
+        boolean hasMore = false;
+
+        synchronized (dbLock) {
+            SQLiteDatabase db = getDbLocked(false);
+            if (db == null) {
+                return new MirrlyDeletedStorage.PageResult(out, false, safeOffset);
+            }
+            StringBuilder where = new StringBuilder("dialog_id = ?");
+            ArrayList<String> args = new ArrayList<>();
+            args.add(String.valueOf(dialogId));
+            if (filter == MirrlyDeletedStorage.FILTER_TEXT) {
+                where.append(" AND (media_kind IS NULL OR media_kind = '' OR media_kind LIKE 'missing:%')");
+            } else if (filter == MirrlyDeletedStorage.FILTER_MEDIA) {
+                where.append(" AND media_kind IN ('photo','video','sticker','gif','geo','contact','poll')");
+            } else if (filter == MirrlyDeletedStorage.FILTER_VOICE_ROUND) {
+                where.append(" AND media_kind IN ('voice','round')");
+            } else if (filter == MirrlyDeletedStorage.FILTER_FILES) {
+                where.append(" AND media_kind IN ('document','audio')");
+            } else if (filter == MirrlyDeletedStorage.FILTER_EPHEMERAL) {
+                where.append(" AND is_ephemeral != 0");
+            } else if (filter == MirrlyDeletedStorage.FILTER_BY_ME) {
+                where.append(" AND is_mirrly_deleted != 0");
+            }
+
+            if (!hasQuery) {
+                args.add(String.valueOf(safeLimit + 1));
+                args.add(String.valueOf(safeOffset));
+                String sql = "SELECT row_key, dialog_id, msg_id, grouped_id, sender_id, sender_name, msg_text, send_date, is_mirrly_deleted, is_ephemeral, media_kind, file_name, mime_type, media_duration, media_size, media_w, media_h, local_media_path, local_thumb_path, msg_tl_blob "
+                        + "FROM " + TABLE_MESSAGES + " WHERE " + where + " ORDER BY send_date DESC, msg_id DESC LIMIT ? OFFSET ?";
+                try (Cursor c = db.rawQuery(sql, args.toArray(new String[0]))) {
+                    while (c.moveToNext()) {
+                        if (out.size() >= safeLimit) {
+                            hasMore = true;
+                            break;
+                        }
+                        out.add(readDeletedRecordFromCursor(c, peerTitle, deletedAtDefault));
+                    }
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+                int nextOffset = MirrlyDeletedPolicy.computeNextOffset(safeOffset, out.size());
+                return new MirrlyDeletedStorage.PageResult(out, hasMore, nextOffset);
+            }
+
+            ArrayList<String> matchedKeys = new ArrayList<>(safeLimit + 1);
+            int seenMatches = 0;
+            String scanSql = "SELECT row_key, sender_name, msg_text, file_name FROM " + TABLE_MESSAGES
+                    + " WHERE " + where + " ORDER BY send_date DESC, msg_id DESC";
+            try (Cursor c = db.rawQuery(scanSql, args.toArray(new String[0]))) {
+                while (c.moveToNext()) {
+                    String rk = c.getString(0);
+                    String sn = c.getString(1);
+                    String txt = c.getString(2);
+                    String fn = c.getString(3);
+                    boolean hit = (txt != null && txt.toLowerCase(Locale.ROOT).contains(norm))
+                            || (sn != null && sn.toLowerCase(Locale.ROOT).contains(norm))
+                            || (fn != null && fn.toLowerCase(Locale.ROOT).contains(norm));
+                    if (!hit) {
+                        continue;
+                    }
+                    if (seenMatches >= safeOffset) {
+                        if (matchedKeys.size() < safeLimit) {
+                            if (!TextUtils.isEmpty(rk)) {
+                                matchedKeys.add(rk);
+                            }
+                        } else {
+                            hasMore = true;
+                            break;
+                        }
+                    }
+                    seenMatches++;
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+            if (!matchedKeys.isEmpty()) {
+                Map<String, MirrlyDeletedStorage.DeletedRecord> map = getChatMessagesByRowKeysLocked(db, matchedKeys, peerTitle, deletedAtDefault);
+                for (int i = 0; i < matchedKeys.size(); i++) {
+                    MirrlyDeletedStorage.DeletedRecord rec = map.get(matchedKeys.get(i));
+                    if (rec != null) {
+                        out.add(rec);
+                    }
+                }
+            }
+        }
+        int nextOffset = MirrlyDeletedPolicy.computeNextOffset(safeOffset, out.size());
+        return new MirrlyDeletedStorage.PageResult(out, hasMore, nextOffset);
+    }
+
+    @NonNull
+    public Map<Integer, MirrlyDeletedStorage.DeletedRecord> getChatMessagesByDialogAndMsgIds(long dialogId, @Nullable List<Integer> msgIds) {
+        if (dialogId == 0 || msgIds == null || msgIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        ensureLoaded();
+        DeletedChatSummary summary = getChatSummary(dialogId);
+        String peerTitle = summary != null ? summary.title : "";
+        int deletedAtDefault = summary != null ? summary.deletedAt : 0;
+        ArrayList<String> keys = new ArrayList<>(msgIds.size());
+        for (int i = 0; i < msgIds.size(); i++) {
+            Integer mid = msgIds.get(i);
+            if (mid != null && mid != 0) {
+                keys.add(dialogId + ":" + mid);
+            }
+        }
+        if (keys.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, MirrlyDeletedStorage.DeletedRecord> byKey;
+        synchronized (dbLock) {
+            SQLiteDatabase db = getDbLocked(false);
+            if (db == null) {
+                return Collections.emptyMap();
+            }
+            byKey = getChatMessagesByRowKeysLocked(db, keys, peerTitle, deletedAtDefault);
+        }
+        Map<Integer, MirrlyDeletedStorage.DeletedRecord> result = new HashMap<>(byKey.size());
+        for (MirrlyDeletedStorage.DeletedRecord rec : byKey.values()) {
+            if (rec != null) {
+                result.put(rec.msgId, rec);
+            }
+        }
+        return result;
+    }
+
+    @NonNull
+    private static Map<String, MirrlyDeletedStorage.DeletedRecord> getChatMessagesByRowKeysLocked(
+            @NonNull SQLiteDatabase db,
+            @NonNull List<String> rowKeys,
+            @NonNull String peerTitle,
+            int deletedAtDefault
+    ) {
+        Map<String, MirrlyDeletedStorage.DeletedRecord> map = new HashMap<>(rowKeys.size());
+        final int chunkSize = 400;
+        for (int start = 0; start < rowKeys.size(); start += chunkSize) {
+            int end = Math.min(rowKeys.size(), start + chunkSize);
+            StringBuilder sb = new StringBuilder();
+            ArrayList<String> chunkArgs = new ArrayList<>(end - start);
+            for (int i = start; i < end; i++) {
+                String rk = rowKeys.get(i);
+                if (TextUtils.isEmpty(rk)) {
+                    continue;
+                }
+                if (sb.length() > 0) {
+                    sb.append(',');
+                }
+                sb.append('?');
+                chunkArgs.add(rk);
+            }
+            if (chunkArgs.isEmpty()) {
+                continue;
+            }
+            String sql = "SELECT row_key, dialog_id, msg_id, grouped_id, sender_id, sender_name, msg_text, send_date, is_mirrly_deleted, is_ephemeral, media_kind, file_name, mime_type, media_duration, media_size, media_w, media_h, local_media_path, local_thumb_path, msg_tl_blob "
+                    + "FROM " + TABLE_MESSAGES + " WHERE row_key IN (" + sb + ")";
+            try (Cursor c = db.rawQuery(sql, chunkArgs.toArray(new String[0]))) {
+                while (c.moveToNext()) {
+                    MirrlyDeletedStorage.DeletedRecord rec = readDeletedRecordFromCursor(c, peerTitle, deletedAtDefault);
+                    if (!TextUtils.isEmpty(rec.uid)) {
+                        map.put(rec.uid, rec);
+                    }
+                }
+            } catch (Throwable t) {
+                FileLog.e(t);
+            }
+        }
+        return map;
+    }
+
+    @NonNull
+    private static MirrlyDeletedStorage.DeletedRecord readDeletedRecordFromCursor(
+            @NonNull Cursor c,
+            @NonNull String peerTitle,
+            int deletedAtDefault
+    ) {
+        return new MirrlyDeletedStorage.DeletedRecord(
+                c.getString(0),
+                c.getLong(1),
+                c.getInt(2),
+                c.getLong(3),
+                c.getLong(4),
+                peerTitle,
+                c.getString(5),
+                c.getString(6),
+                c.getInt(7),
+                deletedAtDefault,
+                c.getInt(8) != 0,
+                c.getInt(9) != 0,
+                c.getString(10),
+                c.getString(11),
+                c.getString(12),
+                c.getInt(13),
+                c.getLong(14),
+                c.getInt(15),
+                c.getInt(16),
+                c.getString(17),
+                c.getString(18),
+                c.getBlob(19)
+        );
     }
 
     /**
@@ -1365,6 +1634,7 @@ public final class MirrlyDeletedChatsStorage {
         final boolean mirrlyDeleted;
         long senderId;
         String senderName = "";
+        String mediaKind = "";
 
         ArchiveMsgEntry(TLRPC.Message message, String localMediaPath, String localThumbPath, boolean mirrlyDeleted) {
             this.message = message;

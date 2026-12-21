@@ -14,20 +14,21 @@
 
 package com.exteragram.messenger.plugins.catalog.ui
 
+import android.content.DialogInterface
 import android.os.Bundle
-import android.text.InputType
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import com.exteragram.messenger.PLACEHOLDERS
+import android.widget.TextView
 import com.exteragram.messenger.plugins.catalog.GitPluginRepository
 import com.exteragram.messenger.plugins.catalog.PluginCatalogController
 import com.exteragram.messenger.plugins.catalog.PluginRepositoryLinks
 import com.exteragram.messenger.plugins.catalog.db.PluginRepositoryEntity
-import com.exteragram.messenger.preferences.BasePreferencesActivity
 import com.exteragram.messenger.utils.ui.AddButtonDrawable
 import org.telegram.messenger.AndroidUtilities
+import org.telegram.messenger.AndroidUtilities.dp
 import org.telegram.messenger.ChatObject
 import org.telegram.messenger.LocaleController
 import org.telegram.messenger.LocaleController.getString
@@ -36,18 +37,20 @@ import org.telegram.messenger.R
 import org.telegram.messenger.browser.Browser
 import org.telegram.tgnet.TLRPC
 import org.telegram.ui.ActionBar.AlertDialog
+import org.telegram.ui.ActionBar.SimpleActionBarMenu
 import org.telegram.ui.ActionBar.Theme
 import org.telegram.ui.ChatActivity
 import org.telegram.ui.Components.BulletinFactory
-import org.telegram.ui.Components.EditTextBoldCursor
 import org.telegram.ui.Components.FlickerLoadingView
 import org.telegram.ui.Components.ItemOptions
 import org.telegram.ui.Components.LayoutHelper
 import org.telegram.ui.Components.UItem
 import org.telegram.ui.Components.UniversalAdapter
 import org.telegram.ui.DialogsActivity
+import org.telegram.ui.MirrlyBaseSettingsFragment
+import org.telegram.ui.MirrlyUiKit
 
-class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter.NotificationCenterDelegate {
+class PluginRepositoriesActivity : MirrlyBaseSettingsFragment(), NotificationCenter.NotificationCenterDelegate {
     private var addDrawable: AddButtonDrawable? = null
     private var repositories: List<PluginRepositoryEntity> = emptyList()
     private var loaded = false
@@ -56,9 +59,20 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
     private val controller: PluginCatalogController
         get() = PluginCatalogController.getInstance(currentAccount)
 
-    override fun getTitle(): String = getString(R.string.PluginCatalog)
+    override fun getScreenTitle(): CharSequence = getString(R.string.PluginCatalog)
 
-    override fun needHideTitle(): Boolean = true
+    override fun shouldForceActionBarTitle(): Boolean = false
+
+    override fun setupMenu(menu: SimpleActionBarMenu) {
+        menu.addItem(MENU_ADD_ID, R.drawable.msg_add)
+    }
+
+    override fun onMenuItemClick(id: Int) {
+        if (id == MENU_ADD_ID) {
+            val anchor: View = simpleActionBar?.menu ?: return
+            showAddOptions(anchor, useListScrim = false)
+        }
+    }
 
     override fun onFragmentCreate(): Boolean {
         notificationCenter.addObserver(this, NotificationCenter.pluginCatalogUpdated)
@@ -89,7 +103,8 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
             loaded = true
             for (repository in result) {
                 if (syncRequested.add(repository.repositoryId)) {
-                    controller.syncRepository(repository.repositoryId,
+                    controller.syncRepository(
+                        repository.repositoryId,
                         force = false,
                         loadMetadata = false
                     )
@@ -102,7 +117,14 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
     private fun updateList() {
         if (fragmentView != null) {
             listView.adapter.update(true)
+            refreshHeroSubtitles(buildHeroSubtitles(), true)
         }
+    }
+
+    private fun buildHeroSubtitles(): Array<CharSequence> {
+        val totalPlugins = repositories.sumOf { it.pluginsCount }
+        val repoCountText = LocaleController.formatPluralString("PluginCatalogPlugins", totalPlugins)
+        return arrayOf(repoCountText)
     }
 
     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
@@ -113,8 +135,19 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
             .filter { it.source == PluginRepositoryEntity.SOURCE_USER }
             .sortedByDescending { it.pluginsCount }
 
-        items.add(UItem.asTopView(getTitle(), getString(R.string.PluginCatalogInfo), PLACEHOLDERS, HEADER_EMOJI))
-        items.add(UItem.asShadow())
+        items.add(
+            MirrlyUiKit.HeroCardView.Factory.of(
+                ID_HERO,
+                MirrlyUiKit.HeroSpec(
+                    MirrlyUiKit.HeroSpec.MODE_LOTTIE,
+                    R.raw.utyan_private,
+                    false,
+                    getScreenTitle(),
+                    buildHeroSubtitles(),
+                    getScreenTitle()
+                )
+            )
+        )
 
         if (folderRepositories.isNotEmpty() || !loaded || controller.isResolvingFolder()) {
             items.add(UItem.asHeader(getString(R.string.PluginCatalogVerified)))
@@ -130,9 +163,7 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
 
         items.add(UItem.asHeader(getString(R.string.PluginCatalogYourRepositories)))
         userRepositories.forEach { items.add(CatalogRepositoryCell.Factory.of(it, getSubtitle(it))) }
-        items.add(UItem.asButton(ADD_REPOSITORY_ID, getAddDrawable(), getString(R.string.PluginCatalogAddRepository)).accent().apply {
-            pad = CatalogPluginCell.TEXT_START.toInt()
-        })
+        items.add(UItem.asButton(ADD_REPOSITORY_ID, getAddDrawable(), getString(R.string.PluginCatalogAddRepository)).accent())
         items.add(UItem.asShadow(AndroidUtilities.replaceTags(getString(R.string.PluginCatalogRepositoriesInfo))))
     }
 
@@ -144,7 +175,7 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
 
     private fun getAddDrawable(): AddButtonDrawable {
         val drawable = addDrawable ?: AddButtonDrawable(context).also {
-            it.translateX = AndroidUtilities.dp(4f).toFloat()
+            it.translateX = dp(4f).toFloat()
             addDrawable = it
         }
         drawable.updateColors(resourceProvider)
@@ -153,7 +184,7 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
 
     override fun onClick(item: UItem, view: View, position: Int, x: Float, y: Float) {
         if (item.id == ADD_REPOSITORY_ID) {
-            showAddOptions(view)
+            showAddOptions(view, useListScrim = true)
             return
         }
         val repository = item.`object` as? PluginRepositoryEntity ?: return
@@ -170,7 +201,9 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
                 }
             } else {
                 GitPluginRepository.getWebUrl(url, repository.homepage)?.let { webUrl ->
-                    add(R.drawable.msg_openin, getString(R.string.PluginCatalogOpenRepository)) { Browser.openUrl(parentActivity, webUrl) }
+                    add(R.drawable.msg_openin, getString(R.string.PluginCatalogOpenRepository)) {
+                        Browser.openUrl(parentActivity, webUrl)
+                    }
                 }
             }
             val username = messagesController.getChat(repository.repositoryId)?.let { ChatObject.getPublicUsername(it) } ?: repository.username
@@ -190,35 +223,40 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
             }
             setScrimViewBackground(listView.getClipBackground(view))
             setGravity(if (LocaleController.isRTL) Gravity.LEFT else Gravity.RIGHT)
+            setBlur(true)
             show()
         }
         return true
     }
 
     private fun shareRepositoryLink(link: String) {
-        showShareLinkAlert(
+        MirrlyUiKit.showShareLinkAlert(
+            this,
             link,
             R.string.PluginRepositoryLinkToSavedMessages,
             R.string.PluginRepositoryLinkToUser,
-            R.string.PluginRepositoryLinkToChats,
+            R.string.PluginRepositoryLinkToChats
         )
     }
 
-    private fun showAddOptions(view: View) {
-        ItemOptions.makeOptions(this, view).apply {
+    private fun showAddOptions(anchor: View, useListScrim: Boolean) {
+        ItemOptions.makeOptions(this, anchor).apply {
             add(R.drawable.msg_channel, getString(R.string.ChooseChannel)) { openChannelPicker() }
             add(R.drawable.msg_link2, getString(R.string.PluginCatalogEnterLink)) {
-                showLinkDialog(getString(R.string.PluginCatalogLinkHint)) { input ->
+                showLinkSheet(getString(R.string.PluginCatalogEnterLink), getString(R.string.PluginCatalogLinkHint)) { input ->
                     parseUsername(input)?.also(::resolveAndAdd)
                 }
             }
-            add(R.drawable.msg_language, getString(R.string.PluginCatalogGitRepository)) {
-                showLinkDialog(getString(R.string.PluginCatalogGitLinkHint)) { input ->
+            add(R.drawable.mirrly_about_source, getString(R.string.PluginCatalogGitRepository)) {
+                showLinkSheet(getString(R.string.PluginCatalogGitRepository), getString(R.string.PluginCatalogGitLinkHint)) { input ->
                     GitPluginRepository.normalizeUrl(input)?.also(::addGitRepository)
                 }
             }
-            setScrimViewBackground(listView.getClipBackground(view))
+            if (useListScrim) {
+                setScrimViewBackground(listView.getClipBackground(anchor))
+            }
             setGravity(if (LocaleController.isRTL) Gravity.LEFT else Gravity.RIGHT)
+            setBlur(true)
             show()
         }
     }
@@ -242,51 +280,66 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
         presentFragment(fragment)
     }
 
-    private fun showLinkDialog(hint: String, onSubmit: (String?) -> String?) {
+    private fun showLinkSheet(subtitle: String, hint: String, onSubmit: (String?) -> String?) {
         val context = parentActivity ?: return
-        val editText = EditTextBoldCursor(context).apply {
-            lineYFix = true
-            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
-            setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourceProvider))
-            setHintColor(Theme.getColor(Theme.key_groupcreate_hintText, resourceProvider))
-            setHintText(hint)
-            isFocusable = true
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            background = null
-            setLineColors(
-                Theme.getColor(Theme.key_windowBackgroundWhiteInputField, resourceProvider),
-                Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, resourceProvider),
-                Theme.getColor(Theme.key_text_RedRegular, resourceProvider),
+        val scaffold = MirrlyUiKit.createSheetScaffold(
+            context,
+            resourceProvider,
+            R.drawable.msg_link2,
+            getString(R.string.PluginCatalogAddRepository),
+            subtitle,
+            true
+        )
+        val inputCard = FrameLayout(context).apply {
+            setPadding(dp(14f), dp(4f), dp(14f), dp(4f))
+            background = MirrlyUiKit.createTintedSurfaceDrawable(
+                14,
+                Theme.getColor(Theme.key_windowBackgroundGray, resourceProvider),
+                Theme.multAlpha(Theme.getColor(Theme.key_divider, resourceProvider), 0.55f),
+                resourceProvider,
+                false
             )
-            setCursorColor(Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated, resourceProvider))
-            setPadding(0, AndroidUtilities.dp(8f), 0, AndroidUtilities.dp(8f))
         }
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(editText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24f, 0f, 24f, 12f))
+        val editText = MirrlyUiKit.createSheetInput(context, resourceProvider, hint, null, 256, true)
+        inputCard.addView(editText, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, 42f))
+        scaffold.body.addView(inputCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 18f, 4f, 18f, 14f))
+
+        val submitBtn = MirrlyUiKit.createFlickerButton(context, resourceProvider, true).apply {
+            setText(getString(R.string.Add), false)
         }
-        val dialog = AlertDialog.Builder(context, resourceProvider).apply {
-            setTitle(getString(R.string.PluginCatalogAddRepository))
-            setView(container)
-            setWidth(AndroidUtilities.dp(292f))
-            setPositiveButton(getString(R.string.Add)) { dialogInterface, _ ->
-                if (onSubmit(editText.text?.toString()) == null) {
-                    AndroidUtilities.shakeView(editText)
-                    return@setPositiveButton
-                }
-                dialogInterface.dismiss()
+        val submitAction = {
+            if (onSubmit(editText.text?.toString()) == null) {
+                AndroidUtilities.shakeView(inputCard)
+            } else {
+                scaffold.sheet.dismiss()
             }
-            setNegativeButton(getString(R.string.Cancel)) { dialogInterface, _ -> dialogInterface.dismiss() }
-        }.create().apply {
-            setOnDismissListener { AndroidUtilities.hideKeyboard(editText) }
-            setOnShowListener {
-                editText.requestFocus()
-                AndroidUtilities.showKeyboard(editText)
-            }
-            setDismissDialogByButtons(false)
         }
-        showDialog(dialog)
+        submitBtn.setOnClickListener { submitAction() }
+        editText.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submitAction()
+                true
+            } else {
+                false
+            }
+        }
+        scaffold.body.addView(submitBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48, 18f, 0f, 18f, 0f))
+
+        val infoText = TextView(context).apply {
+            text = AndroidUtilities.replaceTags(getString(R.string.PluginCatalogRepositoriesInfo))
+            textSize = 12.5f
+            setTextColor(Theme.getColor(Theme.key_dialogTextGray3, resourceProvider))
+            gravity = if (LocaleController.isRTL) Gravity.RIGHT else Gravity.LEFT
+            setPadding(dp(20f), dp(12f), dp(20f), 0)
+        }
+        scaffold.body.addView(infoText, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT))
+
+        scaffold.sheet.setOnDismissListener(DialogInterface.OnDismissListener { AndroidUtilities.hideKeyboard(editText) })
+        scaffold.sheet.setOnShowListener {
+            editText.requestFocus()
+            AndroidUtilities.showKeyboard(editText)
+        }
+        showDialog(scaffold.sheet)
     }
 
     private fun resolveAndAdd(username: String) {
@@ -375,8 +428,9 @@ class PluginRepositoriesActivity : BasePreferencesActivity(), NotificationCenter
     }
 
     companion object {
-        private const val ADD_REPOSITORY_ID = 1
-        private const val HEADER_EMOJI = "\uD83D\uDED2"
+        private const val ID_HERO = 1
+        private const val MENU_ADD_ID = 10
+        private const val ADD_REPOSITORY_ID = 20
         private const val FLICKER_ID_START = 100
         private val USERNAME_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9_]{3,31}$")
     }

@@ -226,7 +226,8 @@ public class LanguageSelectActivity extends BaseFragment implements Notification
                         NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.updateSearchSettings);
                     } else if (position == autoTranslationPosition) {
                         boolean value = !getChatValue();
-                        if (value && !getUserConfig().isPremium()) {
+                        boolean mirrlyChatTranslate = org.telegram.messenger.mirrly.MirrlyConfig.isChatTranslateEnabled();
+                        if (value && !getUserConfig().isPremium() && !mirrlyChatTranslate) {
                             showDialog(new PremiumFeatureBottomSheet(LanguageSelectActivity.this, PremiumPreviewFragment.PREMIUM_FEATURE_TRANSLATIONS, false));
                             return;
                         }
@@ -785,8 +786,9 @@ public class LanguageSelectActivity extends BaseFragment implements Notification
                         cell.setTextAndCheck(LocaleController.getString(R.string.ShowTranslateButton), getContextValue(), true);
                         cell.setCheckBoxIcon(0);
                     } else if (position == autoTranslationPosition) {
+                        boolean unlocked = getUserConfig().isPremium() || org.telegram.messenger.mirrly.MirrlyConfig.isChatTranslateEnabled();
                         cell.setTextAndCheck(LocaleController.getString(R.string.ShowTranslateChatButton), getChatValue(), getContextValue() || getChatValue());
-                        cell.setCheckBoxIcon(!getUserConfig().isPremium() ? R.drawable.permission_locked : 0);
+                        cell.setCheckBoxIcon(!unlocked ? R.drawable.permission_locked : 0);
                     }
                     break;
                 }

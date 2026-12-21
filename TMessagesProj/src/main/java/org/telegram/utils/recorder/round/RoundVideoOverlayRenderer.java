@@ -168,23 +168,27 @@ final class RoundVideoOverlayRenderer {
             "uniform float oldBlurMix;\n" +
             "uniform float newBlur;\n" +
             "uniform float mixValue;\n" +
-            "vec4 sampleOldFrame() {\n" +
+            "uniform float oldUvScale;\n" +
+            "uniform float newUvScale;\n" +
+            "vec4 sampleOldFrame(vec2 uv) {\n" +
             "    vec2 x = vec2(oldBlurStep.x, 0.0);\n" +
             "    vec2 diagonalUp = vec2(oldBlurStep.x * 0.5, oldBlurStep.y * 0.8660254);\n" +
             "    vec2 diagonalDown = vec2(oldBlurStep.x * 0.5, -oldBlurStep.y * 0.8660254);\n" +
-            "    vec4 color = sampleOldMip(omTexture, vTextureCoord, oldMipBias) * 0.25;\n" +
-            "    color += (sampleOldMip(omTexture, vTextureCoord + x, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - x, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord + diagonalUp, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - diagonalUp, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord + diagonalDown, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - diagonalDown, oldMipBias)) * 0.125;\n" +
-            "    return mix(texture2D(sTexture, vTextureCoord), color, oldBlurMix);\n" +
+            "    vec4 color = sampleOldMip(omTexture, uv, oldMipBias) * 0.25;\n" +
+            "    color += (sampleOldMip(omTexture, uv + x, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - x, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv + diagonalUp, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - diagonalUp, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv + diagonalDown, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - diagonalDown, oldMipBias)) * 0.125;\n" +
+            "    return mix(texture2D(sTexture, uv), color, oldBlurMix);\n" +
             "}\n" +
             "void main() {\n" +
-            "    vec4 oldFrame = sampleOldFrame();\n" +
-            "    vec4 newFrame = mix(texture2D(nTexture, vTextureCoord),\n" +
-            "            texture2D(nbTexture, vTextureCoord), newBlur);\n" +
+            "    vec2 oldUv = (vTextureCoord - 0.5) / max(1.0, oldUvScale) + 0.5;\n" +
+            "    vec2 newUv = (vTextureCoord - 0.5) / max(1.0, newUvScale) + 0.5;\n" +
+            "    vec4 oldFrame = sampleOldFrame(oldUv);\n" +
+            "    vec4 newFrame = mix(texture2D(nTexture, newUv),\n" +
+            "            texture2D(nbTexture, newUv), newBlur);\n" +
             "    vec3 camera = mix(oldFrame.rgb, newFrame.rgb, mixValue);\n" +
             "    vec3 background = mix(texture2D(oldBackground, vTextureCoord).rgb,\n" +
             "            texture2D(newBackground, vTextureCoord).rgb, mixValue) * 0.25;\n" +
@@ -208,23 +212,27 @@ final class RoundVideoOverlayRenderer {
             "uniform float oldBlurMix;\n" +
             "uniform float newBlur;\n" +
             "uniform float mixValue;\n" +
-            "vec4 sampleOldFrame() {\n" +
+            "uniform float oldUvScale;\n" +
+            "uniform float newUvScale;\n" +
+            "vec4 sampleOldFrame(vec2 uv) {\n" +
             "    vec2 x = vec2(oldBlurStep.x, 0.0);\n" +
             "    vec2 diagonalUp = vec2(oldBlurStep.x * 0.5, oldBlurStep.y * 0.8660254);\n" +
             "    vec2 diagonalDown = vec2(oldBlurStep.x * 0.5, -oldBlurStep.y * 0.8660254);\n" +
-            "    vec4 color = sampleOldMip(omTexture, vTextureCoord, oldMipBias) * 0.25;\n" +
-            "    color += (sampleOldMip(omTexture, vTextureCoord + x, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - x, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord + diagonalUp, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - diagonalUp, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord + diagonalDown, oldMipBias)\n" +
-            "            + sampleOldMip(omTexture, vTextureCoord - diagonalDown, oldMipBias)) * 0.125;\n" +
-            "    return mix(texture2D(sTexture, vTextureCoord), color, oldBlurMix);\n" +
+            "    vec4 color = sampleOldMip(omTexture, uv, oldMipBias) * 0.25;\n" +
+            "    color += (sampleOldMip(omTexture, uv + x, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - x, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv + diagonalUp, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - diagonalUp, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv + diagonalDown, oldMipBias)\n" +
+            "            + sampleOldMip(omTexture, uv - diagonalDown, oldMipBias)) * 0.125;\n" +
+            "    return mix(texture2D(sTexture, uv), color, oldBlurMix);\n" +
             "}\n" +
             "void main() {\n" +
-            "    vec4 oldFrame = sampleOldFrame();\n" +
-            "    vec4 newFrame = mix(texture2D(nTexture, vTextureCoord),\n" +
-            "            texture2D(nbTexture, vTextureCoord), newBlur);\n" +
+            "    vec2 oldUv = (vTextureCoord - 0.5) / max(1.0, oldUvScale) + 0.5;\n" +
+            "    vec2 newUv = (vTextureCoord - 0.5) / max(1.0, newUvScale) + 0.5;\n" +
+            "    vec4 oldFrame = sampleOldFrame(oldUv);\n" +
+            "    vec4 newFrame = mix(texture2D(nTexture, newUv),\n" +
+            "            texture2D(nbTexture, newUv), newBlur);\n" +
             "    gl_FragColor = mix(oldFrame, newFrame, mixValue);\n" +
             "}\n";
 
@@ -255,14 +263,16 @@ final class RoundVideoOverlayRenderer {
     private final Program watermarkProgram;
     private final FloatBuffer vertexBuffer;
     private final FloatBuffer textureBuffer;
-    private FloatBuffer cameraTextureBuffer;
-    private FloatBuffer rotatedCameraTextureBuffer;
+    private final FloatBuffer cameraTextureBuffer = createEmptyQuadBuffer();
+    private final FloatBuffer rotatedCameraTextureBuffer = createEmptyQuadBuffer();
+    private final float[] cameraTextureCoordinatesTmp = new float[8];
     /**
      * Display rotation in degrees (0, 90, 180, 270). The SurfaceTexture matrix only makes the
      * frame upright for the device's natural orientation, so the camera quad is rotated by the
      * display rotation on top of it, exactly like a TextureView preview transform would be.
      */
     private int displayRotation;
+    private float digitalZoomScale = 1f;
     private final int[] frameBuffers = new int[8];
     private final int[] textures = new int[10];
 
@@ -471,7 +481,20 @@ final class RoundVideoOverlayRenderer {
             int outputWidth,
             int outputHeight
     ) {
-        if (switchNewFrameCaptured) {
+        renderSwitch(oldBlurRadius, newBlur, mix, 1f, 1f, outputWidth, outputHeight, true);
+    }
+
+    void renderSwitch(
+            float oldBlurRadius,
+            float newBlur,
+            float mix,
+            float oldUvScale,
+            float newUvScale,
+            int outputWidth,
+            int outputHeight,
+            boolean updateNewBlur
+    ) {
+        if (updateNewBlur && switchNewFrameCaptured) {
             renderNewSwitchBlur(Math.min(oldBlurRadius, getSwitchNewMaximumBlurRadiusPx()));
         }
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
@@ -504,6 +527,8 @@ final class RoundVideoOverlayRenderer {
         );
         GLES20.glUniform1f(transitionProgram.newBlurHandle, newBlur);
         GLES20.glUniform1f(transitionProgram.mixHandle, mix);
+        GLES20.glUniform1f(transitionProgram.oldUvScaleHandle, Math.max(1f, oldUvScale));
+        GLES20.glUniform1f(transitionProgram.newUvScaleHandle, Math.max(1f, newUvScale));
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
         renderWatermarks();
     }
@@ -548,10 +573,11 @@ final class RoundVideoOverlayRenderer {
 
         boolean swapAxes = swapsTextureAxes(textureMatrix);
         int cropSize = getCropSize();
+        float zoom = Math.max(1f, digitalZoomScale);
         float textureWidth = swapAxes ? inputSize.getHeight() : inputSize.getWidth();
         float textureHeight = swapAxes ? inputSize.getWidth() : inputSize.getHeight();
-        float stepU = cropSize / textureWidth / BLUR_SIZE * 0.45f;
-        float stepV = cropSize / textureHeight / BLUR_SIZE * 0.45f;
+        float stepU = cropSize / (textureWidth * zoom) / BLUR_SIZE * 0.45f;
+        float stepV = cropSize / (textureHeight * zoom) / BLUR_SIZE * 0.45f;
         GLES20.glUniform2f(
                 temporalProgram.sampleStepXHandle,
                 textureMatrix[0] * stepU,
@@ -1058,6 +1084,12 @@ final class RoundVideoOverlayRenderer {
         return buffer;
     }
 
+    private static FloatBuffer createEmptyQuadBuffer() {
+        return ByteBuffer.allocateDirect(8 * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer();
+    }
+
     /** Rotates the camera quad by the display rotation; see {@link #displayRotation}. */
     void setDisplayRotation(int degrees) {
         int normalized = ((degrees % 360) + 360) % 360;
@@ -1066,18 +1098,32 @@ final class RoundVideoOverlayRenderer {
         updateCameraTextureBuffers();
     }
 
+    /** Applies digital GL zoom crop (>= 1.0f) symmetrically to preview and output rendering. */
+    void setDigitalZoom(float scale) {
+        float clamped = Math.max(1f, Math.min(10f, scale));
+        if (Math.abs(digitalZoomScale - clamped) < 0.00015f) return;
+        digitalZoomScale = clamped;
+        updateCameraTextureBuffers();
+    }
+
     private void updateCameraTextureBuffers() {
-        cameraTextureBuffer = createCameraTextureBuffer(
+        fillCameraTextureBuffer(
+                cameraTextureBuffer,
                 inputSize,
                 sourceCropSize,
                 false,
-                displayRotation
+                displayRotation,
+                digitalZoomScale,
+                cameraTextureCoordinatesTmp
         );
-        rotatedCameraTextureBuffer = createCameraTextureBuffer(
+        fillCameraTextureBuffer(
+                rotatedCameraTextureBuffer,
                 inputSize,
                 sourceCropSize,
                 true,
-                displayRotation
+                displayRotation,
+                digitalZoomScale,
+                cameraTextureCoordinatesTmp
         );
     }
 
@@ -1086,22 +1132,25 @@ final class RoundVideoOverlayRenderer {
      * bottom-right, top-left, top-right). A display rotation of R degrees shows the image
      * rotated counter-clockwise by R, so each vertex samples the corner rotated by -R.
      */
-    private static FloatBuffer createCameraTextureBuffer(
+    private static void fillCameraTextureBuffer(
+            @NonNull FloatBuffer target,
             Size inputSize,
             int sourceCropSize,
             boolean swapAxes,
-            int displayRotation
+            int displayRotation,
+            float digitalZoomScale,
+            float[] coordinates
     ) {
         int cropSize = Math.min(
                 sourceCropSize,
                 Math.min(inputSize.getWidth(), inputSize.getHeight())
         );
+        float zoom = Math.max(1f, digitalZoomScale);
         int textureWidth = swapAxes ? inputSize.getHeight() : inputSize.getWidth();
         int textureHeight = swapAxes ? inputSize.getWidth() : inputSize.getHeight();
-        float halfWidth = cropSize / (2f * textureWidth);
-        float halfHeight = cropSize / (2f * textureHeight);
+        float halfWidth = cropSize / (2f * textureWidth * zoom);
+        float halfHeight = cropSize / (2f * textureHeight * zoom);
         float[] vertices = {-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f};
-        float[] coordinates = new float[8];
         for (int i = 0; i < 4; i++) {
             float x = vertices[i * 2];
             float y = vertices[i * 2 + 1];
@@ -1128,7 +1177,9 @@ final class RoundVideoOverlayRenderer {
             coordinates[i * 2] = 0.5f + u * halfWidth;
             coordinates[i * 2 + 1] = 0.5f + v * halfHeight;
         }
-        return createBuffer(coordinates);
+        target.clear();
+        target.put(coordinates);
+        target.position(0);
     }
 
     private int getCropSize() {
@@ -1356,6 +1407,8 @@ final class RoundVideoOverlayRenderer {
         final int oldBlurMixHandle;
         final int newBlurHandle;
         final int mixHandle;
+        final int oldUvScaleHandle;
+        final int newUvScaleHandle;
 
         TransitionProgram(boolean compositionEnabled, boolean explicitTextureLod) {
             super(
@@ -1373,6 +1426,8 @@ final class RoundVideoOverlayRenderer {
             oldBlurMixHandle = GLES20.glGetUniformLocation(program, "oldBlurMix");
             newBlurHandle = GLES20.glGetUniformLocation(program, "newBlur");
             mixHandle = GLES20.glGetUniformLocation(program, "mixValue");
+            oldUvScaleHandle = GLES20.glGetUniformLocation(program, "oldUvScale");
+            newUvScaleHandle = GLES20.glGetUniformLocation(program, "newUvScale");
             GLES20.glUseProgram(program);
             GLES20.glUniform1i(oldMipTextureHandle, 1);
             GLES20.glUniform1i(newTextureHandle, 2);

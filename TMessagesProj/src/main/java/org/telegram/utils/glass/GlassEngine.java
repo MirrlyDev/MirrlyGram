@@ -3,6 +3,7 @@ package org.telegram.utils.glass;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.os.Trace;
 import android.view.View;
@@ -832,8 +833,8 @@ public class GlassEngine {
 
 
 
-    private static GlassSettings glassSettings;
-    private static int glassSettingsGenerationId;
+    private static volatile GlassSettings glassSettings;
+    private static volatile int glassSettingsGenerationId;
     private static volatile boolean settingsDirty = true;
     private static volatile long lastSettingsCheckMs = 0L;
 
@@ -866,12 +867,16 @@ public class GlassEngine {
         final boolean isLiquidGlassEverywhere = org.telegram.messenger.mirrly.MirrlyConfig.isLiquidGlassEverywhere();
         final float blurScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassBlurScale();
         final float opacityScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassOpacityScale();
+        final float darkOpacityBoost = org.telegram.messenger.mirrly.MirrlyConfig.getGlassDarkOpacityBoost();
         final float saturationScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassSaturationScale();
         final float refractScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassRefractScale();
+        final float refractIndexScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassRefractIndexScale();
         final int thicknessDp = org.telegram.messenger.mirrly.MirrlyConfig.getGlassThicknessDp();
         final float rimScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassRimScale();
+        final float shadowScale = org.telegram.messenger.mirrly.MirrlyConfig.getGlassShadowScale();
         final int qualityProfile = GlassPowerController.getEffectiveQualityProfile();
         final int thermalTier = GlassPowerController.getThermalTier();
+        final int contrastGen = org.telegram.messenger.mirrly.GlassContrastConfig.getGenerationId();
 
         final boolean glassSettingsInvalidated = glassSettings == null
             || glassSettings.isBlurEnabled != isBlurEnabled
@@ -879,12 +884,16 @@ public class GlassEngine {
             || glassSettings.isLiquidGlassEverywhere != isLiquidGlassEverywhere
             || Math.abs(glassSettings.blurScale - blurScale) > 0.001f
             || Math.abs(glassSettings.opacityScale - opacityScale) > 0.001f
+            || Math.abs(glassSettings.darkOpacityBoost - darkOpacityBoost) > 0.001f
             || Math.abs(glassSettings.saturationScale - saturationScale) > 0.001f
             || Math.abs(glassSettings.refractScale - refractScale) > 0.001f
+            || Math.abs(glassSettings.refractIndexScale - refractIndexScale) > 0.001f
             || glassSettings.thicknessDp != thicknessDp
             || Math.abs(glassSettings.rimScale - rimScale) > 0.001f
+            || Math.abs(glassSettings.shadowScale - shadowScale) > 0.001f
             || glassSettings.qualityProfile != qualityProfile
-            || glassSettings.thermalTier != thermalTier;
+            || glassSettings.thermalTier != thermalTier
+            || glassSettings.contrastGenerationId != contrastGen;
 
         if (glassSettingsInvalidated) {
             glassSettings = new GlassSettings(
@@ -893,12 +902,16 @@ public class GlassEngine {
                     isLiquidGlassEverywhere,
                     blurScale,
                     opacityScale,
+                    darkOpacityBoost,
                     saturationScale,
                     refractScale,
+                    refractIndexScale,
                     thicknessDp,
                     rimScale,
+                    shadowScale,
                     qualityProfile,
-                    thermalTier
+                    thermalTier,
+                    contrastGen
             );
             glassSettingsGenerationId++;
         }
@@ -906,7 +919,11 @@ public class GlassEngine {
 
     public static void notifyGlassSettingsChanged() {
         settingsDirty = true;
-        checkGlassSettings(true);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            checkGlassSettings(true);
+        } else {
+            AndroidUtilities.runOnUIThread(() -> checkGlassSettings(true));
+        }
     }
 
     public static GlassSettings getCurrentGlassSettings() {

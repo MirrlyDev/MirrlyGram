@@ -6,9 +6,11 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -22,6 +24,7 @@ import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.app.NotificationManagerCompat;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
@@ -29,6 +32,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.KeepAliveJob;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.NotificationsController;
 import org.telegram.messenger.NotificationsService;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
@@ -36,7 +40,10 @@ import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.tgnet.ConnectionsManager;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -54,6 +61,8 @@ public final class MirrlyPushKeepAliveController {
     public static final String SERVICE_CHANNEL_ID = "mirrly_push_service";
     public static final int FOREGROUND_NOTIFICATION_ID = 7781;
     public static final int KEEPALIVE_ALARM_REQUEST_CODE = 7782;
+    public static final int FOREGROUND_CHANNEL_SETTINGS_REQUEST_CODE = 7783;
+    public static final int FOREGROUND_LAUNCH_REQUEST_CODE = 7784;
     public static final String ACTION_KEEPALIVE_ALARM = "org.telegram.messenger.mirrly.ACTION_PUSH_KEEPALIVE";
 
     private static final long DRAIN_WINDOW_MS = 650L;
@@ -120,17 +129,11 @@ public final class MirrlyPushKeepAliveController {
         try {
             ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
             NetworkCapabilities effectiveCaps = caps != null ? caps : (cm != null ? cm.getNetworkCapabilities(network) : null);
-            boolean notSuspended = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
-                    || (effectiveCaps != null && effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED));
-            boolean hasInternet = effectiveCaps != null
-                    && effectiveCaps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    && notSuspended;
-            boolean wifi = effectiveCaps != null && (effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    || effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
-            boolean cell = effectiveCaps != null && effectiveCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+            int transportMask = MirrlyNetworkCapabilityPolicy.evaluateTransportMask(Build.VERSION.SDK_INT, effectiveCaps);
+            boolean hasInternet = (transportMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) != 0;
 
             long netHandle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? network.getNetworkHandle() : network.hashCode();
-            long sig = (netHandle << 3) | (hasInternet ? 4L : 0L) | (wifi ? 2L : 0L) | (cell ? 1L : 0L);
+            long sig = (netHandle << 4) | (transportMask & 0xFL);
             long prev = lastNetworkSignature;
             if (sig == prev) {
                 return;
@@ -142,10 +145,11 @@ public final class MirrlyPushKeepAliveController {
             if (!pushEnabled) {
                 return;
             }
-            // Re-align alarm interval immediately when switching between Wi-Fi (20 min) and Cellular (3 min)
+            // Re-align alarm interval immediately when switching between Wi-Fi and Cellular
             scheduleKeepAliveAlarm(appCtx, true);
+            NotificationsService.refreshForegroundNotification(appCtx);
 
-            if (hasInternet && prev != Long.MIN_VALUE && ApplicationLoader.mainInterfacePaused) {
+            if (hasInternet && prev != Long.MIN_VALUE && ApplicationLoader.mainInterfacePaused && MirrlyConfig.isPushReconnectOnHandover()) {
                 Utilities.globalQueue.cancelRunnable(handoverRunnable);
                 Utilities.globalQueue.postRunnable(handoverRunnable, HANDOVER_DEBOUNCE_MS);
             }
@@ -210,6 +214,7 @@ public final class MirrlyPushKeepAliveController {
         // PUSH_MODE_FOREGROUND: start or refresh ForegroundService with Android 12+ fallback safety
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                serviceIntent.putExtra("mirrly_fgs", true);
                 appCtx.startForegroundService(serviceIntent);
             } else {
                 appCtx.startService(serviceIntent);
@@ -504,20 +509,22 @@ public final class MirrlyPushKeepAliveController {
         }
     }
 
-    public static void openServiceChannelSettings(@Nullable Activity activity) {
+    public static boolean areAppNotificationsAllowed(@Nullable Context context) {
+        if (context == null) {
+            return true;
+        }
+        try {
+            return NotificationManagerCompat.from(context).areNotificationsEnabled();
+        } catch (Throwable ignore) {
+            return true;
+        }
+    }
+
+    public static void openAppNotificationSettings(@Nullable Activity activity) {
         if (activity == null) {
             return;
         }
-        ensureServiceNotificationChannel(activity);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                Intent intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
-                intent.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
-                intent.putExtra(Settings.EXTRA_CHANNEL_ID, SERVICE_CHANNEL_ID);
-                activity.startActivity(intent);
-                return;
-            } catch (Throwable ignore) {
-            }
             try {
                 Intent fallback = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
                 fallback.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
@@ -534,6 +541,63 @@ public final class MirrlyPushKeepAliveController {
         } catch (Throwable t) {
             FileLog.e(t);
         }
+    }
+
+    public static void openNotificationChannelSettings(@Nullable Activity activity, @Nullable String channelId) {
+        if (activity == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !TextUtils.isEmpty(channelId)) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+                intent.putExtra(Settings.EXTRA_CHANNEL_ID, channelId);
+                activity.startActivity(intent);
+                return;
+            } catch (Throwable ignore) {
+            }
+        }
+        openAppNotificationSettings(activity);
+    }
+
+    @NonNull
+    public static Intent buildServiceChannelSettingsIntent(@NonNull Context context) {
+        ensureServiceNotificationChannel(context);
+        String pkg = context.getPackageName();
+        PackageManager pm = context.getPackageManager();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent chIntent = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, SERVICE_CHANNEL_ID)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                if (pm == null || pm.resolveActivity(chIntent, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                    return chIntent;
+                }
+            } catch (Throwable ignore) {
+                return chIntent;
+            }
+            Intent appNotifIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                if (pm.resolveActivity(appNotifIntent, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                    return appNotifIntent;
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        return new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:" + pkg))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    public static void openServiceChannelSettings(@Nullable Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        ensureServiceNotificationChannel(activity);
+        openNotificationChannelSettings(activity, SERVICE_CHANNEL_ID);
     }
 
     public static boolean isIgnoringBatteryOptimizations(@Nullable Context context) {
@@ -566,6 +630,226 @@ public final class MirrlyPushKeepAliveController {
         } catch (Throwable t) {
             FileLog.e(t);
         }
+    }
+
+    /**
+     * Launches vendor background / autostart settings when available, falling back to battery/app details.
+     */
+    public static void openOemAutostartOrBatterySettings(@Nullable Activity activity) {
+        if (activity == null) {
+            return;
+        }
+        PackageManager pm = activity.getPackageManager();
+        Intent[] oemIntents = new Intent[]{
+                new Intent().setComponent(new ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                new Intent("miui.intent.action.APP_PERM_EDITOR")
+                        .putExtra("extra_pkgname", activity.getPackageName()),
+                new Intent().setComponent(new ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")),
+                new Intent().setComponent(new ComponentName("com.samsung.android.sm", "com.samsung.android.sm.ui.battery.BatteryActivity")),
+                new Intent().setComponent(new ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity")),
+                new Intent().setComponent(new ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity")),
+                new Intent().setComponent(new ComponentName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity")),
+                new Intent().setComponent(new ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+                new Intent().setComponent(new ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity")),
+                new Intent().setComponent(new ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")),
+                new Intent().setComponent(new ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.optimize.process.ProtectActivity"))
+        };
+        for (Intent candidate : oemIntents) {
+            try {
+                if (pm.resolveActivity(candidate, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                    activity.startActivity(candidate);
+                    return;
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                return;
+            } catch (Throwable ignore) {
+            }
+        }
+        try {
+            Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            details.setData(Uri.parse("package:" + activity.getPackageName()));
+            activity.startActivity(details);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    public static final int CAT_SERVICE = 0;
+    public static final int CAT_PRIVATE = 1;
+    public static final int CAT_GROUPS = 2;
+    public static final int CAT_CHANNELS = 3;
+    public static final int CAT_STORIES = 4;
+    public static final int CAT_REACTIONS = 5;
+    public static final int CAT_SILENT = 6;
+
+    public static final int CHANNEL_STATUS_OK = 0;
+    public static final int CHANNEL_STATUS_LOW = 1;
+    public static final int CHANNEL_STATUS_BLOCKED = 2;
+    public static final int CHANNEL_STATUS_MISSING = 3;
+
+    public static final class ChannelCategoryStatus {
+        public final int category;
+        public final int titleRes;
+        @Nullable
+        public final String primaryChannelId;
+        public final int status;
+        public final int importance;
+        public final boolean countsAsProblem;
+
+        public ChannelCategoryStatus(
+                int category,
+                int titleRes,
+                @Nullable String primaryChannelId,
+                int status,
+                int importance,
+                boolean countsAsProblem
+        ) {
+            this.category = category;
+            this.titleRes = titleRes;
+            this.primaryChannelId = primaryChannelId;
+            this.status = status;
+            this.importance = importance;
+            this.countsAsProblem = countsAsProblem;
+        }
+    }
+
+    @NonNull
+    public static List<ChannelCategoryStatus> getChannelsHealthSnapshot(@Nullable Context context, int account) {
+        ArrayList<ChannelCategoryStatus> result = new ArrayList<>(7);
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return result;
+        }
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) {
+            return result;
+        }
+        ensureServiceNotificationChannel(context);
+
+        List<NotificationChannel> allChannels;
+        try {
+            allChannels = nm.getNotificationChannels();
+        } catch (Throwable t) {
+            allChannels = null;
+        }
+
+        // 1. Background push service channel
+        NotificationChannel svcCh = null;
+        try {
+            svcCh = nm.getNotificationChannel(SERVICE_CHANNEL_ID);
+        } catch (Throwable ignore) {
+        }
+        if (svcCh == null) {
+            result.add(new ChannelCategoryStatus(CAT_SERVICE, R.string.MirrlyNotifChannelCatService, SERVICE_CHANNEL_ID, CHANNEL_STATUS_MISSING, -1, false));
+        } else {
+            int imp = svcCh.getImportance();
+            int st = imp == NotificationManager.IMPORTANCE_NONE ? CHANNEL_STATUS_BLOCKED : CHANNEL_STATUS_OK;
+            result.add(new ChannelCategoryStatus(CAT_SERVICE, R.string.MirrlyNotifChannelCatService, SERVICE_CHANNEL_ID, st, imp, false));
+        }
+
+        // 2. Chat / message categories for active account
+        result.add(inspectCategory(allChannels, CAT_PRIVATE, R.string.MirrlyNotifChannelCatPrivate, "private" + account, "_private_", account, true));
+        result.add(inspectCategory(allChannels, CAT_GROUPS, R.string.MirrlyNotifChannelCatGroups, "groups" + account, "_groups_", account, true));
+        result.add(inspectCategory(allChannels, CAT_CHANNELS, R.string.MirrlyNotifChannelCatChannels, "channels" + account, "_channels_", account, true));
+        result.add(inspectCategory(allChannels, CAT_STORIES, R.string.MirrlyNotifChannelCatStories, "stories" + account, "_stories_", account, true));
+        result.add(inspectCategory(allChannels, CAT_REACTIONS, R.string.MirrlyNotifChannelCatReactions, "reactions" + account, "_reactions_", account, false));
+
+        // 3. Other / silent channel
+        String otherId = NotificationsController.OTHER_NOTIFICATIONS_CHANNEL;
+        if (TextUtils.isEmpty(otherId)) {
+            otherId = MessagesController.getGlobalNotificationsSettings().getString("OtherKey", "Other3");
+        }
+        NotificationChannel otherCh = null;
+        try {
+            if (!TextUtils.isEmpty(otherId)) {
+                otherCh = nm.getNotificationChannel(otherId);
+            }
+        } catch (Throwable ignore) {
+        }
+        if (otherCh == null) {
+            result.add(new ChannelCategoryStatus(CAT_SILENT, R.string.MirrlyNotifChannelCatSilent, otherId, CHANNEL_STATUS_MISSING, -1, false));
+        } else {
+            int imp = otherCh.getImportance();
+            boolean blocked = imp == NotificationManager.IMPORTANCE_NONE;
+            result.add(new ChannelCategoryStatus(CAT_SILENT, R.string.MirrlyNotifChannelCatSilent, otherId, blocked ? CHANNEL_STATUS_BLOCKED : CHANNEL_STATUS_OK, imp, blocked));
+        }
+        return result;
+    }
+
+    @NonNull
+    private static ChannelCategoryStatus inspectCategory(
+            @Nullable List<NotificationChannel> allChannels,
+            int category,
+            int titleRes,
+            @NonNull String groupId,
+            @NonNull String fallbackMarker,
+            int account,
+            boolean checkHeadsUp
+    ) {
+        if (allChannels == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return new ChannelCategoryStatus(category, titleRes, null, CHANNEL_STATUS_MISSING, -1, false);
+        }
+        String blockedId = null;
+        String lowId = null;
+        int lowImp = Integer.MAX_VALUE;
+        String healthyId = null;
+        int maxHealthyImp = -1;
+
+        for (int i = 0; i < allChannels.size(); i++) {
+            NotificationChannel ch = allChannels.get(i);
+            if (ch == null) {
+                continue;
+            }
+            String chId = ch.getId();
+            if (TextUtils.isEmpty(chId) || chId.contains("_ia_") || SERVICE_CHANNEL_ID.equals(chId)) {
+                continue;
+            }
+            boolean match = groupId.equals(ch.getGroup())
+                    || (chId.startsWith(account + "channel") && chId.contains(fallbackMarker));
+            if (!match) {
+                continue;
+            }
+            int imp = ch.getImportance();
+            if (imp == NotificationManager.IMPORTANCE_NONE) {
+                if (blockedId == null) {
+                    blockedId = chId;
+                }
+            } else if (checkHeadsUp && imp <= NotificationManager.IMPORTANCE_LOW) {
+                if (lowId == null || imp < lowImp) {
+                    lowId = chId;
+                    lowImp = imp;
+                }
+            } else if (imp > maxHealthyImp) {
+                maxHealthyImp = imp;
+                healthyId = chId;
+            }
+        }
+
+        if (blockedId != null) {
+            return new ChannelCategoryStatus(category, titleRes, blockedId, CHANNEL_STATUS_BLOCKED, NotificationManager.IMPORTANCE_NONE, true);
+        }
+        if (healthyId == null && lowId != null) {
+            return new ChannelCategoryStatus(category, titleRes, lowId, CHANNEL_STATUS_LOW, lowImp, true);
+        }
+        if (healthyId != null) {
+            return new ChannelCategoryStatus(category, titleRes, healthyId, CHANNEL_STATUS_OK, maxHealthyImp, false);
+        }
+        return new ChannelCategoryStatus(category, titleRes, null, CHANNEL_STATUS_MISSING, -1, false);
+    }
+
+    public static int countChannelHealthIssues(@Nullable Context context, int account) {
+        int issues = !areAppNotificationsAllowed(context) ? 1 : 0;
+        List<ChannelCategoryStatus> list = getChannelsHealthSnapshot(context, account);
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).countsAsProblem) {
+                issues++;
+            }
+        }
+        return issues;
     }
 
     public static boolean isFcmTokenRegistered() {

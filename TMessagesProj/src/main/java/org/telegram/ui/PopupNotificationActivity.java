@@ -1345,7 +1345,14 @@ public class PopupNotificationActivity extends Activity implements NotificationC
         }
         if (currentUser.id / 1000 != 777 && currentUser.id / 1000 != 333 && ContactsController.getInstance(currentMessageObject.currentAccount).contactsDict.get(currentUser.id) == null && (ContactsController.getInstance(currentMessageObject.currentAccount).contactsDict.size() != 0 || !ContactsController.getInstance(currentMessageObject.currentAccount).isLoadingContacts())) {
             if (currentUser.phone != null && currentUser.phone.length() != 0) {
-                nameTextView.setText(PhoneFormat.getInstance().format("+" + currentUser.phone));
+                org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.ResolvedPhone resolved =
+                        org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.resolveUserPhone(
+                                currentMessageObject.currentAccount, currentUser, null, false, org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.SCOPE_FALLBACK_AND_CARDS
+                        );
+                String titleText = (resolved.hiddenLabel || resolved.spoilered)
+                        ? LocaleController.getString(R.string.MirrlyPhoneHiddenLabel)
+                        : resolved.plainDisplayText;
+                nameTextView.setText(titleText);
             } else {
                 nameTextView.setText(UserObject.getUserName(currentUser));
             }

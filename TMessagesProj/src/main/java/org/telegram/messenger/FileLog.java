@@ -127,6 +127,9 @@ public class FileLog {
             return;
         }
         String requestSimpleName = request.getClass().getSimpleName();
+        if ("TL_auth_importBotAuthorization".equals(requestSimpleName)) {
+            return;
+        }
         if (error == null && ("TL_upload_getFile".equals(requestSimpleName) || "TL_upload_getWebFile".equals(requestSimpleName))) {
             return;
         }
@@ -397,6 +400,10 @@ public class FileLog {
     }
 
     public static void e(final String message, final Throwable exception) {
+        try {
+            org.telegram.messenger.mirrly.crash.MirrlyCrashBreadcrumbs.recordThrowable("E", message, exception);
+        } catch (Throwable ignore) {
+        }
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -420,6 +427,10 @@ public class FileLog {
     }
 
     public static void e(final String message) {
+        try {
+            org.telegram.messenger.mirrly.crash.MirrlyCrashBreadcrumbs.record("E", message);
+        } catch (Throwable ignore) {
+        }
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -442,6 +453,12 @@ public class FileLog {
     }
 
     public static void e(final Throwable e, boolean logToAppCenter) {
+        try {
+            if (e != null && needSent(e)) {
+                org.telegram.messenger.mirrly.crash.MirrlyCrashBreadcrumbs.recordThrowable("E", null, e);
+            }
+        } catch (Throwable ignore) {
+        }
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }
@@ -526,6 +543,10 @@ public class FileLog {
     }
 
     public static void fatal(final Throwable e, boolean logToAppCenter) {
+        try {
+            org.telegram.messenger.mirrly.crash.MirrlyCrashBreadcrumbs.recordThrowable("FATAL", null, e);
+        } catch (Throwable ignore) {
+        }
         if (!BuildVars.LOGS_ENABLED) {
             return;
         }

@@ -200,6 +200,9 @@ public abstract class BottomSheetWithRecyclerListView extends BottomSheet {
     @SuppressLint("AppCompatCustomView")
     public BottomSheetWithRecyclerListView(Context context, BaseFragment fragment, Params params) {
         super(context, params.needFocus, params.edgeToEdge, params.resourcesProvider);
+        if (params.currentAccount >= 0) {
+            this.currentAccount = params.currentAccount;
+        }
         final boolean hasFixedSize = params.hasFixedSize;
         final boolean useNested = params.useNested;
         final boolean stackFromEnd = params.stackFromEnd;
@@ -982,6 +985,7 @@ public abstract class BottomSheetWithRecyclerListView extends BottomSheet {
         public final boolean stackFromEnd;
         public final ActionBarType actionBarType;
         public final Theme.ResourcesProvider resourcesProvider;
+        public final int currentAccount;
 
         private Params(Builder builder) {
             needFocus = builder.needFocus;
@@ -991,6 +995,7 @@ public abstract class BottomSheetWithRecyclerListView extends BottomSheet {
             stackFromEnd = builder.stackFromEnd;
             actionBarType = builder.actionBarType;
             resourcesProvider = builder.resourcesProvider;
+            currentAccount = builder.currentAccount;
         }
 
         public static final class Builder {
@@ -1002,6 +1007,7 @@ public abstract class BottomSheetWithRecyclerListView extends BottomSheet {
             private boolean stackFromEnd;
             private ActionBarType actionBarType = ActionBarType.FADING;
             private Theme.ResourcesProvider resourcesProvider;
+            private int currentAccount = -1;
 
             public Builder needFocus(boolean needFocus) {
                 this.needFocus = needFocus;
@@ -1035,6 +1041,11 @@ public abstract class BottomSheetWithRecyclerListView extends BottomSheet {
 
             public Builder resourcesProvider(Theme.ResourcesProvider resourcesProvider) {
                 this.resourcesProvider = resourcesProvider;
+                return this;
+            }
+
+            public Builder account(int currentAccount) {
+                this.currentAccount = currentAccount;
                 return this;
             }
 

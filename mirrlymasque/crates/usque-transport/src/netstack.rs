@@ -2873,6 +2873,16 @@ async fn pump_active_tunnel(
         );
     }
     network_path.activate(active_generation);
+    tracing::info!(
+        transport = ?active_transport,
+        endpoint_family = ?current_path.endpoint_family,
+        ipv4 = current_path.ipv4_available,
+        ipv6 = current_path.ipv6_available,
+        routes_advertised = peer_state.routes_advertised,
+        assignments_advertised = peer_state.assignments_advertised,
+        reconnect_count,
+        "MASQUE tunnel connected"
+    );
     let _ = health_tx.send(RuntimeHealth::Connected {
         path: current_path,
         reconnect_count,
@@ -3151,6 +3161,15 @@ async fn pump_active_tunnel(
                             &peer_state,
                             identity.assigned_ipv4,
                             identity.assigned_ipv6,
+                        );
+                        tracing::info!(
+                            routes_advertised = peer_state.routes_advertised,
+                            assignments_advertised = peer_state.assignments_advertised,
+                            assigned_v4 = ?identity.assigned_ipv4,
+                            assigned_v6 = ?identity.assigned_ipv6,
+                            ipv4_avail = current_path.ipv4_available,
+                            ipv6_avail = current_path.ipv6_available,
+                            "MASQUE PeerSettingsReceived"
                         );
                         if !current_path.ipv4_available && !current_path.ipv6_available {
                             break ActiveOutcome::Terminal(

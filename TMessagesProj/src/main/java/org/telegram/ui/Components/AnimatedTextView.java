@@ -199,6 +199,7 @@ public class AnimatedTextView extends View {
         public boolean updateAll;
 
         private int overrideFullWidth;
+        private int lastLayoutWidth = -1;
         public void setOverrideFullWidth(int value) {
             overrideFullWidth = value;
         }
@@ -356,7 +357,8 @@ public class AnimatedTextView extends View {
                         canvas.scale(s, s, current.width / 2f, current.layout.getHeight() / 2f);
                     }
                     if (adaptiveGradientActive && adaptiveGradientShader != null) {
-                        adaptiveGradientMatrix.setTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
+                        adaptiveGradientMatrix.setScale(adaptiveGradientWidth, 1f);
+                        adaptiveGradientMatrix.postTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
                         adaptiveGradientShader.setLocalMatrix(adaptiveGradientMatrix);
                     }
                     current.draw(canvas, j >= 0 ? 1f : sequentialFade ? Math.max(0f, localT * 2f - 1f) : localT); // [DICTATION]
@@ -392,7 +394,8 @@ public class AnimatedTextView extends View {
                         canvas.scale(s, s, old.width / 2f, old.layout.getHeight() / 2f);
                     }
                     if (adaptiveGradientActive && adaptiveGradientShader != null) {
-                        adaptiveGradientMatrix.setTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
+                        adaptiveGradientMatrix.setScale(adaptiveGradientWidth, 1f);
+                        adaptiveGradientMatrix.postTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
                         adaptiveGradientShader.setLocalMatrix(adaptiveGradientMatrix);
                     }
                     old.draw(canvas, sequentialFade ? Math.max(0f, 1f - localT * 2f) : 1f - localT); // [DICTATION]
@@ -420,7 +423,8 @@ public class AnimatedTextView extends View {
                         }
                         canvas.translate(x, currentBaseline - current.baseline);
                         if (adaptiveGradientActive && adaptiveGradientShader != null) {
-                            adaptiveGradientMatrix.setTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
+                            adaptiveGradientMatrix.setScale(adaptiveGradientWidth, 1f);
+                            adaptiveGradientMatrix.postTranslate(-(bounds.left + x - adaptiveGradientOriginX), 0f);
                             adaptiveGradientShader.setLocalMatrix(adaptiveGradientMatrix);
                         }
                         current.draw(canvas, 1f);
@@ -542,6 +546,7 @@ public class AnimatedTextView extends View {
 
                 diff(from, to, onEqualRegion, onNewPart, onOldPart);
 //                betterDiff(from, to, onEqualRegion, onNewPart, onOldPart);
+                lastLayoutWidth = width;
 
                 clearCurrentParts();
                 if (this.currentParts == null || this.currentParts.length != currentParts.size()) {
@@ -607,10 +612,11 @@ public class AnimatedTextView extends View {
                 toSetTextMoveDown = false;
                 rawT = t = 0;
 
-                if (!text.equals(currentText)) {
+                if (!text.equals(currentText) || (width > 0 && lastLayoutWidth != width)) {
                     clearCurrentParts();
                     currentParts = new Part[1];
                     currentParts[0] = new Part(makeLayout(currentText = text, width), 0, -1);
+                    lastLayoutWidth = width;
                     currentWidth = currentParts[0].width;
                     resetCurrentHeight();
                     includeCurrentPartHeight(currentParts[0]);
@@ -1106,35 +1112,32 @@ public class AnimatedTextView extends View {
                 return;
             }
             final int n = GlassContrastHelper.HorizontalAdaptiveBand.SAMPLE_COUNT;
-            boolean changed = !adaptiveGradientActive || adaptiveGradientShader == null || Math.abs(adaptiveGradientWidth - band.gradientWidth) > 2;
+            boolean colorsChanged = !adaptiveGradientActive || adaptiveGradientShader == null;
             if (adaptiveGradientColors == null) {
                 adaptiveGradientColors = new int[n];
                 adaptiveGradientPositions = new float[n];
-                changed = true;
+                colorsChanged = true;
             }
-            if (!changed) {
-                for (int i = 0; i < n; i++) {
-                    if (adaptiveGradientColors[i] != band.colors[i]) {
-                        changed = true;
-                        break;
-                    }
-                }
+            if (!colorsChanged && !GlassContrastHelper.areGradientColorsClose(adaptiveGradientColors, band.colors)) {
+                colorsChanged = true;
             }
+            final int nextWidth = Math.max(1, band.gradientWidth);
+            final boolean widthChanged = Math.abs(adaptiveGradientWidth - nextWidth) > 2;
             final boolean originChanged = Math.abs(this.adaptiveGradientOriginX - originX) > 0.5f;
             this.adaptiveGradientOriginX = originX;
             this.adaptiveGradientActive = true;
-            if (changed) {
+            this.adaptiveGradientWidth = nextWidth;
+            if (colorsChanged) {
                 System.arraycopy(band.colors, 0, adaptiveGradientColors, 0, n);
                 System.arraycopy(band.positions, 0, adaptiveGradientPositions, 0, n);
-                adaptiveGradientWidth = Math.max(1, band.gradientWidth);
-                adaptiveGradientShader = new LinearGradient(0f, 0f, adaptiveGradientWidth, 0f,
+                adaptiveGradientShader = new LinearGradient(0f, 0f, 1f, 0f,
                         adaptiveGradientColors, adaptiveGradientPositions, Shader.TileMode.CLAMP);
                 if (adaptiveGradientMatrix == null) {
                     adaptiveGradientMatrix = new Matrix();
                 }
                 textPaint.setShader(adaptiveGradientShader);
                 invalidateSelf();
-            } else if (originChanged) {
+            } else if (widthChanged || originChanged) {
                 invalidateSelf();
             }
         }
@@ -1374,13 +1377,15 @@ public class AnimatedTextView extends View {
         if (maxWidth > 0) {
             width = Math.min(width, maxWidth);
         }
-        if (lastMaxWidth != width && getLayoutParams().width != 0) {
+        if (lastMaxWidth != width && getLayoutParams() != null && getLayoutParams().width != 0) {
             drawable.setBounds(getPaddingLeft(), getPaddingTop(), width - getPaddingRight(), height - getPaddingBottom());
-            drawable.setText(drawable.getText(), false, true);
+            if (drawable.getText() != null) {
+                drawable.setText(drawable.getText(), false, true);
+            }
         }
         lastMaxWidth = width;
         if (adaptWidth && MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.AT_MOST) {
-            width = getPaddingLeft() + (int) Math.ceil(drawable.getWidth()) + getPaddingRight();
+            width = Math.min(width, getPaddingLeft() + (int) Math.ceil(drawable.getWidth()) + getPaddingRight());
         }
         setMeasuredDimension(width, height);
     }

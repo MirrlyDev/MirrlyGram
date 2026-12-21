@@ -15,6 +15,9 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.os.Build;
 import android.os.Handler;
@@ -22,6 +25,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Range;
 import android.util.Size;
+import android.util.SizeF;
 import android.view.Display;
 import android.view.Surface;
 import android.view.TextureView;
@@ -34,6 +38,8 @@ import androidx.core.content.ContextCompat;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 
 final class RoundVideoCameraController {
@@ -46,6 +52,14 @@ final class RoundVideoCameraController {
         void onCameraSwitchStarted(@NonNull RoundVideoSession.CameraFacing facing);
 
         void onCameraSwitchFirstFrame();
+
+        void onTapFocusCompleted(float nx, float ny, boolean locked, boolean permanentLock);
+
+        void onFocusLockChanged(boolean permanentLocked, float nx, float ny);
+
+        void onZoomRatioCorrected(float effectiveZoomRatio);
+
+        void onExposureChanged(float normalized, float ev);
 
         void onRecordingStopped();
 
@@ -60,23 +74,53 @@ final class RoundVideoCameraController {
         final RoundVideoSession.CameraResolution cameraResolution;
         final RoundVideoSession.FrameRate frameRate;
         final Size recordingSize;
+        final float minimumZoomRatio;
         final float maximumZoomRatio;
+        final float extendedMaximumZoomRatio;
+        final float hardwareMaximumZoomRatio;
         final boolean torchAvailable;
+        final boolean tapToFocusSupported;
+        final boolean exposureSupported;
+        final float minExposureEv;
+        final float maxExposureEv;
+        final boolean macroSupported;
+        final boolean macroActive;
+        final boolean macroDedicated;
 
         CameraInfo(
                 RoundVideoSession.CameraFacing facing,
                 RoundVideoSession.CameraResolution cameraResolution,
                 RoundVideoSession.FrameRate frameRate,
                 Size recordingSize,
+                float minimumZoomRatio,
                 float maximumZoomRatio,
-                boolean torchAvailable
+                float extendedMaximumZoomRatio,
+                float hardwareMaximumZoomRatio,
+                boolean torchAvailable,
+                boolean tapToFocusSupported,
+                boolean exposureSupported,
+                float minExposureEv,
+                float maxExposureEv,
+                boolean macroSupported,
+                boolean macroActive,
+                boolean macroDedicated
         ) {
             this.facing = facing;
             this.cameraResolution = cameraResolution;
             this.frameRate = frameRate;
             this.recordingSize = recordingSize;
+            this.minimumZoomRatio = minimumZoomRatio;
             this.maximumZoomRatio = maximumZoomRatio;
+            this.extendedMaximumZoomRatio = extendedMaximumZoomRatio;
+            this.hardwareMaximumZoomRatio = hardwareMaximumZoomRatio;
             this.torchAvailable = torchAvailable;
+            this.tapToFocusSupported = tapToFocusSupported;
+            this.exposureSupported = exposureSupported;
+            this.minExposureEv = minExposureEv;
+            this.maxExposureEv = maxExposureEv;
+            this.macroSupported = macroSupported;
+            this.macroActive = macroActive;
+            this.macroDedicated = macroDedicated;
         }
     }
 
@@ -95,6 +139,8 @@ final class RoundVideoCameraController {
 
     private static final class CameraSelection {
         final String id;
+        final String deviceId;
+        @Nullable final String physicalCameraId;
         final RoundVideoSession.CameraFacing facing;
         final CameraCharacteristics characteristics;
         final Size recordingSize;
@@ -103,10 +149,19 @@ final class RoundVideoCameraController {
         final RoundVideoSession.FrameRate frameRate;
         final Range<Integer> fpsRange;
         final OutputPair regularFallbackPair;
+        final float minimumZoomRatio;
         final float maximumZoomRatio;
+        final float hardwareMaximumZoomRatio;
+        final boolean ultraWideLens;
+        final float ultraWideNominalRatio;
+        final boolean macroLens;
+        final boolean macroDedicated;
+        final float macroNominalRatio;
 
         CameraSelection(
                 String id,
+                String deviceId,
+                @Nullable String physicalCameraId,
                 RoundVideoSession.CameraFacing facing,
                 CameraCharacteristics characteristics,
                 Size recordingSize,
@@ -115,9 +170,18 @@ final class RoundVideoCameraController {
                 RoundVideoSession.FrameRate frameRate,
                 Range<Integer> fpsRange,
                 OutputPair regularFallbackPair,
-                float maximumZoomRatio
+                float minimumZoomRatio,
+                float maximumZoomRatio,
+                float hardwareMaximumZoomRatio,
+                boolean ultraWideLens,
+                float ultraWideNominalRatio,
+                boolean macroLens,
+                boolean macroDedicated,
+                float macroNominalRatio
         ) {
             this.id = id;
+            this.deviceId = deviceId;
+            this.physicalCameraId = physicalCameraId;
             this.facing = facing;
             this.characteristics = characteristics;
             this.recordingSize = recordingSize;
@@ -126,7 +190,14 @@ final class RoundVideoCameraController {
             this.frameRate = frameRate;
             this.fpsRange = fpsRange;
             this.regularFallbackPair = regularFallbackPair;
+            this.minimumZoomRatio = minimumZoomRatio;
             this.maximumZoomRatio = maximumZoomRatio;
+            this.hardwareMaximumZoomRatio = hardwareMaximumZoomRatio;
+            this.ultraWideLens = ultraWideLens;
+            this.ultraWideNominalRatio = ultraWideNominalRatio;
+            this.macroLens = macroLens;
+            this.macroDedicated = macroDedicated;
+            this.macroNominalRatio = macroNominalRatio;
         }
     }
 
@@ -135,12 +206,19 @@ final class RoundVideoCameraController {
     private static final int MAXIMUM_SOURCE_LONG_SIDE = 1920;
     private static final int MAXIMUM_CROP_OVERSIZE_PERCENT = 15;
     private static final float MAXIMUM_UI_ZOOM_RATIO = 4f;
+    private static final float DISCRETE_ULTRAWIDE_ENTER_RATIO = 0.92f;
+    private static final float DISCRETE_ULTRAWIDE_EXIT_RATIO = 0.97f;
+    private static final long ZOOM_REPEAT_INTERVAL_NS = 16_000_000L;
+    private static final int ZOOM_VERIFICATION_FAILURE_FRAMES = 10;
+    private static final int UW_ZOOM_VERIFICATION_FAILURE_FRAMES = 36;
+    static final float EXTENDED_MAXIMUM_ZOOM_RATIO = RoundVideoZoomMath.BACK_EXTENDED_MAX_ZOOM_RATIO;
     private static final long FRAME_METRICS_PERIOD_NS = 5_000_000_000L;
     private static final long FRAME_GAP_WARNING_NS = 50_000_000L;
     private static final long FRAME_GAP_SEVERE_NS = 100_000_000L;
     private static final int TORCH_VERIFICATION_RETRY_FRAME = 3;
     private static final int TORCH_VERIFICATION_FAILURE_FRAME = 6;
     private static final long COMMON_START_TIMEOUT_MS = 3_000L;
+    private static final long TAP_FOCUS_HOLD_TIMEOUT_MS = 3_000L;
 
     private final Context context;
     private final CameraManager cameraManager;
@@ -151,14 +229,24 @@ final class RoundVideoCameraController {
     private final RoundVideoSession.CameraResolution requestedCameraResolution;
     private final RoundVideoSession.FrameRate requestedFrameRate;
     private final boolean compositionEnabled;
+    private final RoundVideoSession.ZoomMode zoomMode;
     private final RoundVideoDiagnostics diagnostics;
     private final Callback callback;
     private final Rect zoomCropRect = new Rect();
+    private final HashSet<String> brokenHardwareZoomIds = new HashSet<>();
+    private final HashSet<String> brokenLogicalUltraWideIds = new HashSet<>();
+    private final HashSet<String> brokenDiscreteUltraWideIds = new HashSet<>();
+    private final HashSet<String> brokenDiscreteMacroIds = new HashSet<>();
+    private boolean hiddenRearIdsProbed;
+    private final ArrayList<String> extraHiddenRearIds = new ArrayList<>();
 
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private String cameraId;
-    private CameraCharacteristics characteristics;
+    private String deviceId;
+    @Nullable
+    private String activePhysicalCameraId;
+    private volatile CameraCharacteristics characteristics;
     private volatile Size recordingSize;
     private volatile int sourceCropSize;
     private Surface previewSurface;
@@ -182,15 +270,53 @@ final class RoundVideoCameraController {
     private OutputPair regularFallbackPair;
     private long timelineOffsetUs;
     private volatile float zoomProgress;
+    private volatile float requestedZoomRatio = 1f;
+    private float lastAppliedHardwareZoomRatio = 1f;
+    private volatile float minimumZoomRatio = 1f;
     private float maximumZoomRatio = 1f;
+    private float hardwareMaximumZoomRatio = 1f;
+    private float ultraWideNominalRatio = 1f;
+    private boolean activeBackUltraWide;
+    private boolean requestedBackUltraWide;
+    private boolean activeBackMacro;
+    private boolean requestedBackMacro;
+    private boolean backMacroSupported;
+    private boolean activeBackMacroDedicated;
+    private float macroNominalRatio = 1f;
+    private boolean switchingBackLens;
+    private boolean discreteUltraWideDisabled;
+    private boolean discreteMacroDisabled;
+    private boolean backPreferLogicalUltraWide;
+    @Nullable
+    private String backLogicalMainPhysicalId;
+    private boolean pendingZoomUpdate;
+    private int zoomVerifyMinGeneration;
+    private int hwZoomMismatchFrames;
+    private int uwZoomMismatchFrames;
+    private long lastZoomRepeatRequestNs;
     private boolean torchEnabled;
     private boolean torchVerificationPending;
     private int torchVerificationFrames;
     private int torchVerificationRetries;
     private int requestGeneration;
     private int torchVerificationGeneration;
+    private int tapFocusGeneration;
+    private boolean tapFocusActive;
+    private boolean tapFocusPermanentLock;
+    private boolean tapFocusAeLocked;
+    private MeteringRectangle[] tapFocusAfRegions;
+    private MeteringRectangle[] tapFocusAeRegions;
+    private boolean tapFocusCompletionPending;
+    private long tapFocusStartFrameNumber = -1L;
+    private float tapFocusNx;
+    private float tapFocusNy;
+    private float exposureNormalized;
+    private int exposureCompensationIndex;
+    private boolean exposureDragging;
+    private boolean exposurePendingRelock;
+    private static final long EXPOSURE_RELOCK_DELAY_MS = 420L;
     private volatile boolean active;
-    private boolean switchingCamera;
+    private volatile boolean switchingCamera;
     private boolean notifySwitchCompletion;
     private volatile boolean awaitingSwitchPreviewFrame;
     private volatile boolean stopping;
@@ -203,6 +329,8 @@ final class RoundVideoCameraController {
     private int encoderFrameRate;
     private CameraSelection frontSelection;
     private CameraSelection backSelection;
+    private CameraSelection backUltraWideSelection;
+    private CameraSelection backMacroSelection;
     /** Both cameras of the session form an advertised concurrent pair; kept across segments. */
     private boolean dualPairSupported;
     /** Dual-active was given up for this session after a failure; never retried. */
@@ -285,6 +413,9 @@ final class RoundVideoCameraController {
         ));
     };
 
+    private final Runnable tapFocusResetRunnable = () -> resetTapFocusIfCurrent(tapFocusGeneration);
+    private final Runnable exposureRelockRunnable = this::relockExposureIfPending;
+
     RoundVideoCameraController(
             @NonNull Context context,
             @NonNull TextureView previewView,
@@ -293,6 +424,7 @@ final class RoundVideoCameraController {
             @NonNull RoundVideoSession.CameraResolution cameraResolution,
             @NonNull RoundVideoSession.FrameRate frameRate,
             boolean compositionEnabled,
+            @NonNull RoundVideoSession.ZoomMode zoomMode,
             @NonNull RoundVideoDiagnostics diagnostics,
             @NonNull Callback callback
     ) {
@@ -305,6 +437,7 @@ final class RoundVideoCameraController {
         this.requestedCameraResolution = cameraResolution;
         this.requestedFrameRate = frameRate;
         this.compositionEnabled = compositionEnabled;
+        this.zoomMode = zoomMode;
         this.diagnostics = diagnostics;
         this.callback = callback;
         previewView.addOnLayoutChangeListener(layoutChangeListener);
@@ -325,6 +458,24 @@ final class RoundVideoCameraController {
         requestedFacing = facing;
         active = true;
         stopping = false;
+        requestedZoomRatio = 1f;
+        zoomProgress = 0f;
+        lastAppliedHardwareZoomRatio = 1f;
+        requestedBackUltraWide = false;
+        activeBackUltraWide = false;
+        requestedBackMacro = false;
+        activeBackMacro = false;
+        activeBackMacroDedicated = false;
+        switchingBackLens = false;
+        discreteUltraWideDisabled = false;
+        discreteMacroDisabled = false;
+        pendingZoomUpdate = false;
+        zoomVerifyMinGeneration = 0;
+        hwZoomMismatchFrames = 0;
+        uwZoomMismatchFrames = 0;
+        lastZoomRepeatRequestNs = 0L;
+        resetExposureState(false);
+        resetTapFocusState();
         frameRateFallbackAttempted = false;
         commonStartRecorder = null;
         previewTransformEnabled = true;
@@ -346,12 +497,68 @@ final class RoundVideoCameraController {
         return true;
     }
 
-    boolean setZoom(float progress) {
-        zoomProgress = clamp(progress, 0f, 1f);
+    boolean setMacroEnabled(boolean enabled) {
         Handler handler = cameraHandler;
-        if (!active || handler == null) return false;
+        if (!active || stopping || handler == null) return false;
+        handler.post(() -> {
+            if (!active || stopping || activeFacing != RoundVideoSession.CameraFacing.BACK) {
+                return;
+            }
+            if (enabled && (!backMacroSupported || backMacroSelection == null)) {
+                diagnostics.log("macro requested but unavailable on active rear camera");
+                callback.onConfigured(buildCameraInfo(), false);
+                return;
+            }
+            if (enabled == activeBackMacro) {
+                return;
+            }
+            if (enabled) {
+                // Dedicated macro lenses have their own optical magnification (e.g. 2x telemacro).
+                if (backMacroSelection != null && backMacroSelection.macroDedicated) {
+                    requestedZoomRatio = 1f;
+                    zoomProgress = 0f;
+                    callback.onZoomRatioCorrected(1f);
+                }
+                switchBackLensIfNeeded(false, true);
+            } else {
+                switchBackLensIfNeeded(false, false);
+            }
+        });
+        return true;
+    }
+
+    boolean setZoom(float progress) {
+        float clampedProgress = clamp(progress, 0f, 1f);
+        float maxNative = Math.max(1f, maximumZoomRatio);
+        return setZoomRatio(1f + clampedProgress * (maxNative - 1f));
+    }
+
+    boolean setZoomRatio(float ratio) {
+        float minZoom = clamp(minimumZoomRatio, 0.35f, 1f);
+        RoundVideoSession.CameraFacing currentFacing = activeFacing != null ? activeFacing : requestedFacing;
+        float maxAllowed = RoundVideoZoomMath.getMaxZoomRatioForFacing(
+                currentFacing == RoundVideoSession.CameraFacing.FRONT
+        );
+        float clamped = clamp(ratio, minZoom, maxAllowed);
+        requestedZoomRatio = clamped;
+        float maxNative = Math.max(1f, maximumZoomRatio);
+        zoomProgress = maxNative <= 1f
+                ? 0f
+                : clamp((clamped - 1f) / (maxNative - 1f), 0f, 1f);
+        Handler handler = cameraHandler;
+        if (!active || handler == null) return true;
         handler.removeCallbacks(applyZoomRunnable);
         handler.post(applyZoomRunnable);
+        return true;
+    }
+
+    boolean setExposureNormalized(float normalized, boolean userDragging) {
+        Handler handler = cameraHandler;
+        if (!active || stopping || switchingCamera || handler == null) {
+            return false;
+        }
+        float clamped = clamp(normalized, -1f, 1f);
+        handler.post(() -> applyExposureNormalized(clamped, userDragging));
         return true;
     }
 
@@ -367,6 +574,49 @@ final class RoundVideoCameraController {
                     + ", available=" + isTorchAvailable()
                     + ", cameraId=" + cameraId
                     + ", facing=" + activeFacing);
+            applyRepeatingRequest();
+        });
+        return true;
+    }
+
+    boolean focusAtNormalizedPoint(float nx, float ny) {
+        return focusAtNormalizedPoint(nx, ny, false);
+    }
+
+    boolean focusAndLockAtNormalizedPoint(float nx, float ny) {
+        return focusAtNormalizedPoint(nx, ny, true);
+    }
+
+    private boolean focusAtNormalizedPoint(float nx, float ny, boolean permanentLock) {
+        Handler handler = cameraHandler;
+        if (!active || stopping || switchingCamera || handler == null) {
+            return false;
+        }
+        if (!isTapToFocusSupported(characteristics)) {
+            return false;
+        }
+        float clampedX = clamp(nx, 0f, 1f);
+        float clampedY = clamp(ny, 0f, 1f);
+        handler.post(() -> triggerTapToFocus(clampedX, clampedY, permanentLock));
+        return true;
+    }
+
+    boolean unlockFocus() {
+        Handler handler = cameraHandler;
+        if (!active || stopping || switchingCamera || handler == null) {
+            return false;
+        }
+        handler.post(() -> {
+            if (!active || stopping || switchingCamera) {
+                return;
+            }
+            boolean hadExposure = Math.abs(exposureNormalized) > 0.01f || exposureCompensationIndex != 0;
+            if (!tapFocusActive && !hadExposure) {
+                return;
+            }
+            submitTapFocusCancelIfPossible();
+            resetExposureState(true);
+            resetTapFocusState();
             applyRepeatingRequest();
         });
         return true;
@@ -408,6 +658,9 @@ final class RoundVideoCameraController {
         cameraHandler = null;
         cameraThread = null;
         if (handler == null || thread == null) return;
+        handler.removeCallbacks(applyZoomRunnable);
+        handler.removeCallbacks(deferredZoomRepeatRunnable);
+        handler.removeCallbacks(exposureRelockRunnable);
         handler.post(() -> {
             cancelCommonStartWait();
             if (recorder != null) {
@@ -460,6 +713,7 @@ final class RoundVideoCameraController {
     private final class OpenRequest extends CameraDevice.StateCallback {
         private final CameraDevice.StateCallback delegate;
         private final boolean warm;
+        private boolean cancelled;
         private boolean settled;
         /** The delegate received the opened device and owns it from then on. */
         private boolean adopted;
@@ -470,6 +724,10 @@ final class RoundVideoCameraController {
             this.delegate = delegate;
             this.warm = warm;
             unsettledOpenRequests++;
+        }
+
+        void cancel() {
+            cancelled = true;
         }
 
         void settle() {
@@ -485,7 +743,7 @@ final class RoundVideoCameraController {
         }
 
         private boolean isCurrent() {
-            return !released && (warm ? warmOpenRequest : mainOpenRequest) == this;
+            return !released && !cancelled && (warm ? warmOpenRequest : mainOpenRequest) == this;
         }
 
         private void detach() {
@@ -503,6 +761,9 @@ final class RoundVideoCameraController {
                 diagnostics.log("stale camera open closed: id=" + device.getId()
                         + ", warm=" + warm + ", released=" + released);
                 device.close();
+                if (warm && !released) {
+                    onStaleWarmOpenSettled();
+                }
                 return;
             }
             adopted = true;
@@ -516,7 +777,11 @@ final class RoundVideoCameraController {
             boolean current = isCurrent();
             settle();
             if (released || !adopted && !current) {
+                detach();
                 device.close();
+                if (warm && !released) {
+                    onStaleWarmOpenSettled();
+                }
                 return;
             }
             detach();
@@ -531,7 +796,11 @@ final class RoundVideoCameraController {
             if (released || !adopted && !current) {
                 diagnostics.log("stale camera error ignored: id=" + device.getId()
                         + ", error=" + cameraErrorName(error) + ", warm=" + warm);
+                detach();
                 device.close();
+                if (warm && !released) {
+                    onStaleWarmOpenSettled();
+                }
                 return;
             }
             detach();
@@ -555,19 +824,175 @@ final class RoundVideoCameraController {
     }
 
     private final Runnable applyZoomRunnable = this::applyZoomRequest;
+    private final Runnable deferredZoomRepeatRunnable = this::submitDeferredZoomRequest;
 
     /**
      * Some HALs (Oppo) reject or crash on a zoom change while the other camera streams
      * concurrently, so the first zoom ends dual-active and is applied once the standby closed.
      */
+    private boolean hasDiscreteUltraWideBack() {
+        return !discreteUltraWideDisabled
+                && backUltraWideSelection != null
+                && backSelection != null
+                && (!backPreferLogicalUltraWide || isLogicalUltraWideBrokenForCamera(backSelection.id));
+    }
+
+    private boolean desiredBackUltraWideForZoom(float zoomRatio) {
+        if (!hasDiscreteUltraWideBack()) {
+            return false;
+        }
+        return activeBackUltraWide
+                ? zoomRatio < DISCRETE_ULTRAWIDE_EXIT_RATIO
+                : zoomRatio <= DISCRETE_ULTRAWIDE_ENTER_RATIO;
+    }
+
+    private boolean isHardwareZoomBlockedByDual() {
+        return dualActiveMode || isStandbyOpening() || !closingDevices.isEmpty();
+    }
+
+    private boolean isHardwareZoomBlockedByPhysical() {
+        return activePhysicalCameraId != null;
+    }
+
+    private boolean isHardwareZoomBrokenForActiveCamera() {
+        return (cameraId != null && brokenHardwareZoomIds.contains(cameraId))
+                || isHardwareZoomBlockedByPhysical();
+    }
+
+    private boolean isLogicalUltraWideBrokenForActiveCamera() {
+        return cameraId != null && brokenLogicalUltraWideIds.contains(cameraId);
+    }
+
+    private boolean needsHardwareZoomExitFromDual() {
+        if (requestedZoomRatio < 0.98f && !isLogicalUltraWideBrokenForActiveCamera()
+                && minimumZoomRatio < 0.98f && !hasDiscreteUltraWideBack()) {
+            return true;
+        }
+        if (requestedZoomRatio < 0.98f && hasDiscreteUltraWideBack()) {
+            return true;
+        }
+        return zoomMode != RoundVideoSession.ZoomMode.GL_ONLY
+                && !isHardwareZoomBrokenForActiveCamera()
+                && requestedZoomRatio > 1.001f
+                && hardwareMaximumZoomRatio > 1.05f;
+    }
+
+    @NonNull
+    private RoundVideoZoomMath.ZoomTargets computeCurrentZoomTargets(boolean allowHardwareZoom, boolean allowLogicalUltraWide) {
+        float activeNominal = activeBackUltraWide ? ultraWideNominalRatio : 1f;
+        return RoundVideoZoomMath.computeZoomTargets(
+                requestedZoomRatio,
+                activeNominal,
+                minimumZoomRatio,
+                hardwareMaximumZoomRatio,
+                allowHardwareZoom,
+                allowLogicalUltraWide
+        );
+    }
+
+    private float computeCurrentDigitalZoomRatio() {
+        boolean allowHw = zoomMode != RoundVideoSession.ZoomMode.GL_ONLY
+                && !isHardwareZoomBrokenForActiveCamera()
+                && !isHardwareZoomBlockedByDual();
+        boolean allowLogicalUw = !isLogicalUltraWideBrokenForActiveCamera()
+                && !isHardwareZoomBlockedByDual();
+        return computeCurrentZoomTargets(allowHw, allowLogicalUw).digitalZoomRatio;
+    }
+
+    private float computeHardwareZoomTarget() {
+        boolean allowHw = zoomMode != RoundVideoSession.ZoomMode.GL_ONLY
+                && !isHardwareZoomBrokenForActiveCamera()
+                && !isHardwareZoomBlockedByDual();
+        boolean allowLogicalUw = !isLogicalUltraWideBrokenForActiveCamera()
+                && !isHardwareZoomBlockedByDual();
+        return computeCurrentZoomTargets(allowHw, allowLogicalUw).hardwareZoomRatio;
+    }
+
+    private void submitDeferredZoomRequest() {
+        if (!active || stopping) return;
+        applyZoomRequest();
+    }
+
     private void applyZoomRequest() {
-        if (dualActiveMode && zoomProgress > 0f) {
-            if (!active || switchingCamera || captureSession == null
-                    || !activeDualSessionConfigured) {
+        Handler handler = cameraHandler;
+        if (handler != null) {
+            handler.removeCallbacks(deferredZoomRepeatRunnable);
+        }
+        if (switchingCamera || switchingBackLens) {
+            pendingZoomUpdate = true;
+            return;
+        }
+        if (active && !stopping && activeFacing == RoundVideoSession.CameraFacing.BACK) {
+            if (requestedZoomRatio < DISCRETE_ULTRAWIDE_ENTER_RATIO && hasDiscreteUltraWideBack()) {
+                switchBackLensIfNeeded(true, false);
                 return;
             }
-            disableDualActive("zoom requested", null, AfterClose.APPLY_REQUEST);
+            if (activeBackMacro && Math.abs(requestedZoomRatio - 1f) > 0.12f
+                    && activeBackMacroDedicated && requestedZoomRatio < 0.98f) {
+                switchBackLensIfNeeded(hasDiscreteUltraWideBack(), false);
+                return;
+            }
+            if (hasDiscreteUltraWideBack() && !activeBackMacro) {
+                boolean wantUltraWide = desiredBackUltraWideForZoom(requestedZoomRatio);
+                if (wantUltraWide != activeBackUltraWide) {
+                    switchBackLensIfNeeded(wantUltraWide, false);
+                    return;
+                }
+            }
+        }
+        boolean dualBlocking = isHardwareZoomBlockedByDual();
+        boolean allowHw = zoomMode != RoundVideoSession.ZoomMode.GL_ONLY
+                && !isHardwareZoomBrokenForActiveCamera()
+                && !dualBlocking;
+        boolean allowLogicalUw = !isLogicalUltraWideBrokenForActiveCamera()
+                && !dualBlocking;
+        RoundVideoZoomMath.ZoomTargets targets = computeCurrentZoomTargets(allowHw, allowLogicalUw);
+        if (dualActiveMode && needsHardwareZoomExitFromDual()) {
+            if (glProcessor != null) {
+                glProcessor.setDigitalZoom(targets.digitalZoomRatio);
+            }
+            pendingZoomUpdate = true;
+            if (!active) {
+                return;
+            }
+            disableDualActive(
+                    cameraDevice == null
+                            ? "zoom requested before camera open"
+                            : (captureSession == null || !activeDualSessionConfigured
+                                    ? "zoom requested during dual session setup"
+                                    : "zoom requested"),
+                    null,
+                    AfterClose.APPLY_REQUEST
+            );
             return;
+        }
+        if ((isStandbyOpening() || !closingDevices.isEmpty()) && needsHardwareZoomExitFromDual()) {
+            if (glProcessor != null) {
+                glProcessor.setDigitalZoom(targets.digitalZoomRatio);
+            }
+            pendingZoomUpdate = true;
+            if (afterClose == AfterClose.NONE) {
+                afterClose = AfterClose.APPLY_REQUEST;
+            }
+            return;
+        }
+        if (glProcessor != null) {
+            glProcessor.setDigitalZoom(targets.digitalZoomRatio);
+        }
+        if (Math.abs(targets.hardwareZoomRatio - lastAppliedHardwareZoomRatio) < 0.001f) {
+            pendingZoomUpdate = false;
+            return;
+        }
+        long nowNs = SystemClock.elapsedRealtimeNanos();
+        long sinceLastNs = nowNs - lastZoomRepeatRequestNs;
+        if (lastZoomRepeatRequestNs != 0L && sinceLastNs < ZOOM_REPEAT_INTERVAL_NS && handler != null) {
+            long delayMs = Math.max(1L, (ZOOM_REPEAT_INTERVAL_NS - sinceLastNs) / 1_000_000L);
+            handler.postDelayed(deferredZoomRepeatRunnable, delayMs);
+            return;
+        }
+        pendingZoomUpdate = false;
+        if (!tapFocusPermanentLock && !hasActiveManualExposure()) {
+            resetTapFocusState();
         }
         applyRepeatingRequest();
     }
@@ -696,14 +1121,22 @@ final class RoundVideoCameraController {
             }
             openStandbyCameraIfNeeded();
             cameraOpenRequestedNs = SystemClock.elapsedRealtimeNanos();
+            String openTargetId = deviceId != null ? deviceId : cameraId;
             diagnostics.log("camera open requested: id=" + cameraId
+                    + (activePhysicalCameraId != null ? ", physical=" + activePhysicalCameraId + ", parent=" + openTargetId : "")
                     + ", recording=" + recordingSize
                     + ", crop=" + sourceCropSize
                     + ", selectionElapsedMs=" + selectionElapsedMs
                     + ", dualActive=" + dualActiveMode);
-            openCameraTracked(cameraId, false);
+            openCameraTracked(openTargetId, false);
         } catch (Exception e) {
-            reportError(e);
+            if (requestedBackMacro && activeFacing == RoundVideoSession.CameraFacing.BACK) {
+                fallbackFromBrokenMacroLens("open request failed", e);
+            } else if (requestedBackUltraWide && activeFacing == RoundVideoSession.CameraFacing.BACK) {
+                fallbackFromBrokenUltraWideLens("open request failed", e);
+            } else {
+                reportError(e);
+            }
         }
     }
 
@@ -769,6 +1202,7 @@ final class RoundVideoCameraController {
         });
         appliedDisplayRotation = displayRotationDegrees();
         glProcessor.setDisplayRotation(appliedDisplayRotation);
+        glProcessor.setDigitalZoomImmediate(computeCurrentDigitalZoomRatio());
         recordingSurface = glProcessor.start();
         if (dualActiveMode) {
             CameraSelection secondarySelection = selectionForFacing(
@@ -817,10 +1251,20 @@ final class RoundVideoCameraController {
     private void switchCameraIfNeeded(@NonNull RoundVideoSession.CameraFacing facing) {
         if (!active || switchingCamera || facing == activeFacing) return;
         switchingCamera = true;
+        switchingBackLens = false;
         notifySwitchCompletion = true;
         torchEnabled = false;
         torchVerificationPending = false;
         zoomProgress = 0f;
+        requestedZoomRatio = 1f;
+        lastAppliedHardwareZoomRatio = 1f;
+        requestedBackUltraWide = false;
+        activeBackUltraWide = false;
+        requestedBackMacro = false;
+        activeBackMacro = false;
+        activeBackMacroDedicated = false;
+        resetExposureState(true);
+        resetTapFocusState();
         callback.onCameraSwitchStarted(facing);
         cameraSwitchStartedNs = SystemClock.elapsedRealtimeNanos();
         diagnostics.log("camera device switch started: from=" + activeFacing + ", to=" + facing);
@@ -833,6 +1277,142 @@ final class RoundVideoCameraController {
             return;
         }
         if (glProcessor != null) glProcessor.beginCameraSwitch(activeFacing, facing);
+        continueSequentialSwitch();
+    }
+
+    private void switchBackLensIfNeeded(boolean targetUltraWide, boolean targetMacro) {
+        if (!active || switchingCamera || switchingBackLens
+                || activeFacing != RoundVideoSession.CameraFacing.BACK) {
+            return;
+        }
+        boolean wantUltraWide = targetUltraWide && !targetMacro;
+        boolean wantMacro = targetMacro;
+        if (wantUltraWide && !hasDiscreteUltraWideBack()) {
+            return;
+        }
+        if (wantMacro && (!backMacroSupported || backMacroSelection == null)) {
+            return;
+        }
+        if (wantUltraWide == activeBackUltraWide && wantMacro == activeBackMacro) {
+            return;
+        }
+        CameraSelection targetSelection = wantMacro
+                ? backMacroSelection
+                : (wantUltraWide ? backUltraWideSelection : backSelection);
+        if (targetSelection == null) {
+            return;
+        }
+        boolean sameStreamConfig = cameraDevice != null
+                && cameraId != null
+                && targetSelection.id.equals(cameraId)
+                && targetSelection.deviceId.equals(cameraDevice.getId())
+                && ((targetSelection.physicalCameraId == null && activePhysicalCameraId == null)
+                || (targetSelection.physicalCameraId != null && targetSelection.physicalCameraId.equals(activePhysicalCameraId)));
+
+        requestedBackUltraWide = wantUltraWide;
+        requestedBackMacro = wantMacro;
+        if (sameStreamConfig) {
+            applySelection(targetSelection);
+            activeBackMacro = wantMacro;
+            activeBackMacroDedicated = wantMacro && targetSelection.macroDedicated;
+            resetExposureState(true);
+            resetTapFocusState();
+            if (glProcessor != null) {
+                glProcessor.setDigitalZoomImmediate(computeCurrentDigitalZoomRatio());
+            }
+            applyRepeatingRequest();
+            diagnostics.log("back lens switch path: IN_PLACE, id=" + cameraId
+                    + ", macro=" + activeBackMacro
+                    + ", macroDedicated=" + activeBackMacroDedicated
+                    + ", ultraWide=" + activeBackUltraWide);
+            callback.onConfigured(buildCameraInfo(), false);
+            return;
+        }
+
+        switchingCamera = true;
+        switchingBackLens = true;
+        notifySwitchCompletion = false;
+        lastAppliedHardwareZoomRatio = 1f;
+        resetExposureState(true);
+        resetTapFocusState();
+        cameraSwitchStartedNs = SystemClock.elapsedRealtimeNanos();
+        diagnostics.log("back lens switch started: toUltraWide=" + wantUltraWide
+                + ", toMacro=" + wantMacro
+                + ", targetId=" + targetSelection.id
+                + ", physical=" + targetSelection.physicalCameraId
+                + ", dedicatedMacro=" + targetSelection.macroDedicated
+                + ", zoom=" + requestedZoomRatio);
+        if (dualActiveMode) {
+            disableDualActive("back lens switch", null, AfterClose.CONTINUE_SWITCH);
+            return;
+        }
+        beginBackLensSwitchGlTransition();
+        continueBackLensSwitch();
+    }
+
+    private void beginBackLensSwitchGlTransition() {
+        if (glProcessor == null) {
+            return;
+        }
+        float fromOptical = activeBackUltraWide
+                ? ultraWideNominalRatio
+                : (activeBackMacro && activeBackMacroDedicated ? macroNominalRatio : 1f);
+        CameraSelection targetSel = requestedBackMacro
+                ? backMacroSelection
+                : (requestedBackUltraWide ? backUltraWideSelection : backSelection);
+        float toOptical = requestedBackUltraWide
+                ? (backUltraWideSelection != null ? backUltraWideSelection.ultraWideNominalRatio : ultraWideNominalRatio)
+                : (requestedBackMacro && targetSel != null && targetSel.macroDedicated ? targetSel.macroNominalRatio : 1f);
+        float targetHwMax = targetSel != null ? targetSel.hardwareMaximumZoomRatio : hardwareMaximumZoomRatio;
+        boolean dualBlocking = isHardwareZoomBlockedByDual();
+        boolean allowHw = zoomMode != RoundVideoSession.ZoomMode.GL_ONLY
+                && !(targetSel != null && brokenHardwareZoomIds.contains(targetSel.id))
+                && !dualBlocking;
+        boolean allowLogicalUw = !(targetSel != null && brokenLogicalUltraWideIds.contains(targetSel.id))
+                && !dualBlocking;
+        float targetDigital = RoundVideoZoomMath.computeZoomTargets(
+                requestedZoomRatio,
+                requestedBackMacro ? 1f : toOptical,
+                minimumZoomRatio,
+                targetHwMax,
+                allowHw,
+                allowLogicalUw
+        ).digitalZoomRatio;
+        glProcessor.beginCameraSwitch(
+                RoundVideoSession.CameraFacing.BACK,
+                RoundVideoSession.CameraFacing.BACK,
+                targetDigital,
+                fromOptical,
+                toOptical,
+                true
+        );
+    }
+
+    private void continueBackLensSwitch() {
+        CameraSelection targetSelection = requestedBackMacro
+                ? backMacroSelection
+                : (requestedBackUltraWide ? backUltraWideSelection : backSelection);
+        if (targetSelection != null
+                && cameraDevice != null
+                && cameraDevice.getId().equals(targetSelection.deviceId)) {
+            closeCaptureSession();
+            applySelection(targetSelection);
+            if (glProcessor != null) {
+                glProcessor.updateInputConfiguration(
+                        recordingSize,
+                        sourceCropSize,
+                        isCameraTimestampRealtime()
+                );
+                glProcessor.setDigitalZoomImmediate(computeCurrentDigitalZoomRatio());
+                recordingSurface = glProcessor.getCameraSurface();
+            }
+            diagnostics.log("back lens switch path: SESSION_RECONFIGURE, id=" + cameraId
+                    + ", physical=" + activePhysicalCameraId
+                    + ", macro=" + activeBackMacro
+                    + ", ultraWide=" + activeBackUltraWide);
+            createCaptureSession();
+            return;
+        }
         continueSequentialSwitch();
     }
 
@@ -872,6 +1452,7 @@ final class RoundVideoCameraController {
         CameraSelection targetSelection = warmCameraSelection;
         warmCameraSelection = previousSelection;
         applySelection(targetSelection);
+        resetTapFocusState();
         activeFacing = facing;
         try {
             repeatingBuilder = createRepeatingRequestBuilder(
@@ -907,6 +1488,7 @@ final class RoundVideoCameraController {
         activeInputSecondary = !activeInputSecondary;
         long switchStartedNs = cameraSwitchStartedNs;
         RoundVideoSession.CameraFacing switchedFacing = facing;
+        glProcessor.setDigitalZoomImmediate(1f);
         glProcessor.setSecondaryInputActive(activeInputSecondary, () -> previewView.post(() -> {
             if (!active || activeFacing != switchedFacing) return;
             diagnostics.log("camera switch first preview frame: path=DUAL_ACTIVE"
@@ -926,17 +1508,7 @@ final class RoundVideoCameraController {
                 + ", input=" + (activeInputSecondary ? 1 : 0)
                 + ", elapsedMs=" + elapsedMs(cameraSwitchStartedNs));
         previewView.post(RoundVideoCameraController.this::updatePreviewTransform);
-        callback.onConfigured(
-                new CameraInfo(
-                        activeFacing,
-                        activeCameraResolution,
-                        activeFrameRate,
-                        recordingSize,
-                        maximumZoomRatio,
-                        isTorchAvailable()
-                ),
-                true
-        );
+        callback.onConfigured(buildCameraInfo(), true);
         return true;
     }
 
@@ -1017,10 +1589,19 @@ final class RoundVideoCameraController {
                 break;
             case CONTINUE_SWITCH:
                 diagnostics.log("continuing pending switch after DUAL_ACTIVE fallback");
-                continueSequentialSwitch();
+                if (switchingBackLens) {
+                    beginBackLensSwitchGlTransition();
+                    continueBackLensSwitch();
+                } else {
+                    continueSequentialSwitch();
+                }
                 break;
             case APPLY_REQUEST:
-                applyRepeatingRequest();
+                if (cameraDevice != null && captureSession == null && !isOpening()) {
+                    createCaptureSession();
+                } else {
+                    applyZoomRequest();
+                }
                 break;
             default:
                 break;
@@ -1125,6 +1706,14 @@ final class RoundVideoCameraController {
                 cameraDevice = null;
             }
             closeDevice(device, AfterClose.NONE);
+            if ((switchingBackLens || activeBackMacro) && requestedBackMacro) {
+                fallbackFromBrokenMacroLens("device error " + cameraErrorName(error), null);
+                return;
+            }
+            if ((switchingBackLens || activeBackUltraWide) && requestedBackUltraWide) {
+                fallbackFromBrokenUltraWideLens("device error " + cameraErrorName(error), null);
+                return;
+            }
             reportCameraLoss(new IllegalStateException("Camera device error: "
                     + cameraErrorName(error) + " (" + error + ")"));
         }
@@ -1142,7 +1731,7 @@ final class RoundVideoCameraController {
                 public void onOpened(@NonNull CameraDevice device) {
                     if (!active || stopping || !dualActiveMode
                             || warmCameraSelection == null
-                            || !device.getId().equals(warmCameraSelection.id)) {
+                            || !device.getId().equals(warmCameraSelection.deviceId)) {
                         diagnostics.log("stale warm camera open ignored: id=" + device.getId());
                         closeDevice(device, AfterClose.NONE);
                         return;
@@ -1205,9 +1794,9 @@ final class RoundVideoCameraController {
         try {
             warmCameraSelection = selection;
             warmCameraOpenRequestedNs = SystemClock.elapsedRealtimeNanos();
-            diagnostics.log("warm camera open requested: id=" + selection.id
+            diagnostics.log("warm camera open requested: id=" + selection.deviceId
                     + ", facing=" + selection.facing);
-            openCameraTracked(selection.id, true);
+            openCameraTracked(selection.deviceId, true);
         } catch (Exception e) {
             disableDualActive("standby open request failed", e);
         }
@@ -1261,6 +1850,20 @@ final class RoundVideoCameraController {
         disableDualActive(reason, error, AfterClose.NONE);
     }
 
+    private void onStaleWarmOpenSettled() {
+        if (!active || stopping) return;
+        if (afterClose == AfterClose.APPLY_REQUEST
+                && warmOpenRequest == null
+                && closingDevices.isEmpty()) {
+            afterClose = AfterClose.NONE;
+            if (cameraDevice != null && captureSession == null && !isOpening()) {
+                createCaptureSession();
+            } else {
+                applyZoomRequest();
+            }
+        }
+    }
+
     private void disableDualActive(
             @NonNull String reason,
             @Nullable Exception error,
@@ -1275,12 +1878,29 @@ final class RoundVideoCameraController {
         CameraDevice warm = warmCameraDevice;
         warmCameraDevice = null;
         warmCameraSelection = null;
-        // A standby open still in flight is superseded and closed on arrival.
-        warmOpenRequest = null;
+        OpenRequest pendingWarm = warmOpenRequest;
+        if (pendingWarm != null) {
+            pendingWarm.cancel();
+        }
         if (warm != null && warm != cameraDevice) {
             closeDevice(warm, afterStandbyClose);
+        } else if (pendingWarm != null) {
+            if (afterStandbyClose != AfterClose.NONE) {
+                afterClose = afterStandbyClose;
+            }
+        } else if (afterStandbyClose == AfterClose.CONTINUE_SWITCH) {
+            if (switchingBackLens) {
+                beginBackLensSwitchGlTransition();
+                continueBackLensSwitch();
+            } else {
+                continueSequentialSwitch();
+            }
         } else if (afterStandbyClose == AfterClose.APPLY_REQUEST) {
-            applyRepeatingRequest();
+            if (cameraDevice != null && captureSession == null && !isOpening()) {
+                createCaptureSession();
+            } else {
+                applyZoomRequest();
+            }
         }
     }
 
@@ -1414,14 +2034,34 @@ final class RoundVideoCameraController {
         try {
             captureSessionRequestedNs = SystemClock.elapsedRealtimeNanos();
             diagnostics.log("capture session requested: recording=" + recordingSize
-                    + ", fpsRange=" + activeFpsRange);
-            device.createCaptureSession(
-                    Arrays.asList(recordingSurface),
-                    sessionCallback,
-                    cameraHandler
-            );
+                    + ", fpsRange=" + activeFpsRange
+                    + (activePhysicalCameraId != null ? ", physical=" + activePhysicalCameraId : ""));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && activePhysicalCameraId != null) {
+                OutputConfiguration outputConfig = new OutputConfiguration(recordingSurface);
+                outputConfig.setPhysicalCameraId(activePhysicalCameraId);
+                SessionConfiguration sessionConfig = new SessionConfiguration(
+                        SessionConfiguration.SESSION_REGULAR,
+                        Collections.singletonList(outputConfig),
+                        command -> {
+                            Handler handler = cameraHandler;
+                            if (handler != null) handler.post(command);
+                        },
+                        sessionCallback
+                );
+                device.createCaptureSession(sessionConfig);
+            } else {
+                device.createCaptureSession(
+                        Arrays.asList(recordingSurface),
+                        sessionCallback,
+                        cameraHandler
+                );
+            }
         } catch (CameraAccessException | IllegalArgumentException e) {
-            if (activeFrameRate == RoundVideoSession.FrameRate.FPS_60) {
+            if ((switchingBackLens || activeBackMacro) && requestedBackMacro) {
+                fallbackFromBrokenMacroLens("macro session creation rejected", e);
+            } else if ((switchingBackLens || activeBackUltraWide) && requestedBackUltraWide) {
+                fallbackFromBrokenUltraWideLens("ultrawide session creation rejected", e);
+            } else if (activeFrameRate == RoundVideoSession.FrameRate.FPS_60) {
                 fallbackTo30Fps("60 fps session creation rejected", e);
             } else {
                 reportError(e);
@@ -1441,44 +2081,72 @@ final class RoundVideoCameraController {
                         return;
                     }
                     captureSession = session;
+                    resetTapFocusState();
+                    float attemptedHwZoom = computeHardwareZoomTarget();
                     try {
                         activeFacing = selectedFacing;
                         repeatingBuilder = createRepeatingRequestBuilder(true);
-                        if (glProcessor != null) glProcessor.onCameraSessionConfigured();
+                        if (glProcessor != null) {
+                            glProcessor.onCameraSessionConfigured();
+                            glProcessor.setDigitalZoomImmediate(computeCurrentDigitalZoomRatio());
+                        }
                         boolean pendingDualSwitch = dualActiveMode
                                 && pendingWarmSwitchFacing != null;
                         boolean wasSwitch = notifySwitchCompletion && !pendingDualSwitch;
+                        boolean wasBackLensSwitch = switchingBackLens && !wasSwitch;
                         submitRepeatingRequest();
                         if (dualActiveMode) activeDualSessionConfigured = true;
                         if (!pendingDualSwitch) notifySwitchCompletion = false;
-                        if (wasSwitch) switchingCamera = false;
+                        if (wasSwitch || wasBackLensSwitch) {
+                            switchingCamera = false;
+                            switchingBackLens = false;
+                        }
                         awaitingSwitchPreviewFrame = wasSwitch;
                         diagnostics.log("capture session configured: facing=" + activeFacing
                                 + ", fpsRange=" + activeFpsRange
                                 + ", elapsedMs=" + elapsedMs(captureSessionRequestedNs)
                                 + ", segmentElapsedMs=" + elapsedMs(segmentStartedNs)
                                 + (wasSwitch ? ", switchPath=SEQUENTIAL"
+                                + ", switchElapsedMs=" + elapsedMs(cameraSwitchStartedNs) : "")
+                                + (wasBackLensSwitch ? ", backUltraWide=" + activeBackUltraWide
                                 + ", switchElapsedMs=" + elapsedMs(cameraSwitchStartedNs) : ""));
                         previewView.post(RoundVideoCameraController.this::updatePreviewTransform);
-                        callback.onConfigured(
-                                new CameraInfo(
-                                        activeFacing,
-                                        activeCameraResolution,
-                                        activeFrameRate,
-                                        recordingSize,
-                                        maximumZoomRatio,
-                                        isTorchAvailable()
-                                ),
-                                wasSwitch
-                        );
+                        callback.onConfigured(buildCameraInfo(), wasSwitch);
                         if (pendingDualSwitch) {
                             completePendingDualSwitchIfReady();
                         } else if (requestedFacing != activeFacing) {
                             switchCameraIfNeeded(requestedFacing);
+                        } else if (activeFacing == RoundVideoSession.CameraFacing.BACK
+                                && !activeBackMacro
+                                && hasDiscreteUltraWideBack()
+                                && desiredBackUltraWideForZoom(requestedZoomRatio) != activeBackUltraWide) {
+                            switchBackLensIfNeeded(desiredBackUltraWideForZoom(requestedZoomRatio), false);
+                        } else if (pendingZoomUpdate) {
+                            pendingZoomUpdate = false;
+                            applyZoomRequest();
                         }
                     } catch (Exception e) {
                         if (dualActiveMode) {
                             fallbackFromDualMode("active request submission failed", e, false);
+                        } else if ((e instanceof CameraAccessException || e instanceof IllegalArgumentException)
+                                && Math.abs(attemptedHwZoom - 1f) > 0.01f
+                                && cameraId != null) {
+                            if (attemptedHwZoom < 0.98f) {
+                                brokenLogicalUltraWideIds.add(cameraId);
+                                diagnostics.log("initial logical ultrawide rejected; disabling: id="
+                                        + cameraId + ", err=" + e);
+                                handleBrokenLogicalUltraWide();
+                            } else {
+                                brokenHardwareZoomIds.add(cameraId);
+                                lastAppliedHardwareZoomRatio = -1f;
+                                diagnostics.log("initial hardware zoom rejected; falling back to GL zoom: id="
+                                        + cameraId + ", err=" + e);
+                                applyZoomRequest();
+                            }
+                        } else if ((switchingBackLens || activeBackMacro) && requestedBackMacro) {
+                            fallbackFromBrokenMacroLens("macro request submission rejected", e);
+                        } else if ((switchingBackLens || activeBackUltraWide) && requestedBackUltraWide) {
+                            fallbackFromBrokenUltraWideLens("ultrawide request submission rejected", e);
                         } else if (activeFrameRate == RoundVideoSession.FrameRate.FPS_60) {
                             fallbackTo30Fps("60 fps request submission rejected", e);
                         } else {
@@ -1498,6 +2166,7 @@ final class RoundVideoCameraController {
                     if (captureSession == session) {
                         captureSession = null;
                         repeatingBuilder = null;
+                        resetTapFocusState();
                     }
                     if (!active || cameraDevice == null || stopping) {
                         diagnostics.log("stale capture session configuration failure ignored");
@@ -1509,6 +2178,14 @@ final class RoundVideoCameraController {
                                 null,
                                 false
                         );
+                        return;
+                    }
+                    if ((switchingBackLens || activeBackMacro) && requestedBackMacro) {
+                        fallbackFromBrokenMacroLens("macro session configuration failed", null);
+                        return;
+                    }
+                    if ((switchingBackLens || activeBackUltraWide) && requestedBackUltraWide) {
+                        fallbackFromBrokenUltraWideLens("ultrawide session configuration failed", null);
                         return;
                     }
                     if (activeFrameRate == RoundVideoSession.FrameRate.FPS_60) {
@@ -1526,6 +2203,7 @@ final class RoundVideoCameraController {
                     captureSession = null;
                     repeatingBuilder = null;
                     torchVerificationPending = false;
+                    resetTapFocusState();
                     diagnostics.log("capture session closed");
                 }
             };
@@ -1596,11 +2274,20 @@ final class RoundVideoCameraController {
     }
 
     private void applyRepeatingRequest() {
+        applyRepeatingRequest(false);
+    }
+
+    private void applyRepeatingRequest(boolean preserveTapFocus) {
         CameraCaptureSession session = captureSession;
         if (!active || session == null || cameraDevice == null) return;
+        if (!preserveTapFocus && !tapFocusPermanentLock && !hasActiveManualExposure()) {
+            resetTapFocusState();
+        }
+        float attemptedHwZoom = computeHardwareZoomTarget();
         try {
             repeatingBuilder = createRepeatingRequestBuilder(false);
             submitRepeatingRequest();
+            lastZoomRepeatRequestNs = SystemClock.elapsedRealtimeNanos();
         } catch (IllegalStateException e) {
             if (dualActiveMode) {
                 fallbackFromDualMode("active repeating request rejected", e, false);
@@ -1608,8 +2295,23 @@ final class RoundVideoCameraController {
                 recoverFromClosedCamera(session, e);
             }
         } catch (CameraAccessException | IllegalArgumentException e) {
+            float effectiveAttempt = Math.abs(attemptedHwZoom - 1f) > 0.01f
+                    ? attemptedHwZoom
+                    : lastAppliedHardwareZoomRatio;
             if (dualActiveMode) {
                 fallbackFromDualMode("active repeating request failed", e, false);
+            } else if (Math.abs(effectiveAttempt - 1f) > 0.01f && cameraId != null) {
+                if (effectiveAttempt < 0.98f) {
+                    brokenLogicalUltraWideIds.add(cameraId);
+                    diagnostics.log("logical ultrawide request rejected; disabling: id=" + cameraId + ", err=" + e);
+                    handleBrokenLogicalUltraWide();
+                } else {
+                    brokenHardwareZoomIds.add(cameraId);
+                    // Force applyZoomRequest() to rebuild the repeating request at hw=1f + GL zoom.
+                    lastAppliedHardwareZoomRatio = -1f;
+                    diagnostics.log("hardware zoom request rejected; falling back to GL zoom: id=" + cameraId + ", err=" + e);
+                    applyZoomRequest();
+                }
             } else if (activeFrameRate == RoundVideoSession.FrameRate.FPS_60) {
                 fallbackTo30Fps("60 fps updated request rejected", e);
             } else {
@@ -1665,6 +2367,25 @@ final class RoundVideoCameraController {
             boolean activeControls,
             boolean logConfiguration
     ) throws CameraAccessException {
+        return createRepeatingRequestBuilder(
+                device,
+                cameraInputSurface,
+                selection,
+                activeControls,
+                logConfiguration,
+                torchVerificationPending
+        );
+    }
+
+    @NonNull
+    private CaptureRequest.Builder createRepeatingRequestBuilder(
+            @NonNull CameraDevice device,
+            @NonNull Surface cameraInputSurface,
+            @NonNull CameraSelection selection,
+            boolean activeControls,
+            boolean logConfiguration,
+            boolean trackTorchVerification
+    ) throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.addTarget(cameraInputSurface);
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
@@ -1672,7 +2393,43 @@ final class RoundVideoCameraController {
                 CaptureRequest.CONTROL_CAPTURE_INTENT,
                 CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD
         );
-        setContinuousVideoAf(builder, selection.characteristics);
+        if (activeControls && tapFocusActive
+                && (tapFocusPermanentLock || exposureDragging)
+                && isTapToFocusSupported(selection.characteristics)) {
+            builder.set(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    RoundVideoFocusMath.chooseTapAfMode(
+                            selection.characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+                            activeBackMacro
+                    )
+            );
+            if (tapFocusAfRegions != null) {
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, tapFocusAfRegions);
+            }
+            if (tapFocusAeRegions != null) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, tapFocusAeRegions);
+            }
+            if (isAeLockSupported(selection.characteristics)) {
+                boolean lockAe = tapFocusPermanentLock && tapFocusAeLocked
+                        && !exposureDragging && !exposurePendingRelock;
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, lockAe ? Boolean.TRUE : Boolean.FALSE);
+            }
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+        } else {
+            setContinuousVideoAf(builder, selection.characteristics);
+            if (activeControls && tapFocusActive && tapFocusAeRegions != null) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, tapFocusAeRegions);
+            }
+            if (isAeLockSupported(selection.characteristics)) {
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, Boolean.FALSE);
+            }
+        }
+        if (activeControls && isExposureSupported(selection.characteristics)) {
+            builder.set(
+                    CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
+                    clampExposureIndex(exposureCompensationIndex, selection.characteristics)
+            );
+        }
         if (selection.fpsRange != null) {
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, selection.fpsRange);
             if (logConfiguration) {
@@ -1695,7 +2452,20 @@ final class RoundVideoCameraController {
         }
         requestGeneration++;
         builder.setTag(requestGeneration);
-        if (torchVerificationPending) torchVerificationGeneration = requestGeneration;
+        if (activeControls) {
+            if (Math.abs(lastAppliedHardwareZoomRatio - 1f) >= 0.12f) {
+                zoomVerifyMinGeneration = requestGeneration;
+                hwZoomMismatchFrames = 0;
+                uwZoomMismatchFrames = 0;
+            } else {
+                zoomVerifyMinGeneration = Integer.MAX_VALUE;
+                hwZoomMismatchFrames = 0;
+                uwZoomMismatchFrames = 0;
+            }
+        }
+        if (trackTorchVerification && torchVerificationPending) {
+            torchVerificationGeneration = requestGeneration;
+        }
         return builder;
     }
 
@@ -1710,6 +2480,23 @@ final class RoundVideoCameraController {
     private final CameraCaptureSession.CaptureCallback captureCallback =
             new CameraCaptureSession.CaptureCallback() {
                 @Override
+                public void onCaptureStarted(
+                        @NonNull CameraCaptureSession session,
+                        @NonNull CaptureRequest request,
+                        long timestamp,
+                        long frameNumber
+                ) {
+                    if (session != captureSession) return;
+                    Object tag = request.getTag();
+                    if (tag instanceof TapFocusTriggerTag) {
+                        TapFocusTriggerTag focusTag = (TapFocusTriggerTag) tag;
+                        if (tapFocusActive && focusTag.generation == tapFocusGeneration) {
+                            tapFocusStartFrameNumber = frameNumber;
+                        }
+                    }
+                }
+
+                @Override
                 public void onCaptureCompleted(
                         @NonNull CameraCaptureSession session,
                         @NonNull CaptureRequest request,
@@ -1717,6 +2504,8 @@ final class RoundVideoCameraController {
                 ) {
                     if (session != captureSession) return;
                     verifyTorchResult(request, result);
+                    verifyZoomResult(request, result);
+                    checkTapFocusCompletion(result);
                     Long timestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP);
                     if (timestampNs == null || timestampNs <= captureFpsLastTimestampNs) return;
                     long callbackNs = SystemClock.elapsedRealtimeNanos();
@@ -1815,6 +2604,260 @@ final class RoundVideoCameraController {
         }
     }
 
+    private void verifyZoomResult(
+            @NonNull CaptureRequest request,
+            @NonNull TotalCaptureResult result
+    ) {
+        if (!active || stopping || switchingCamera || switchingBackLens || captureSession == null) {
+            return;
+        }
+        Object tag = request.getTag();
+        if (!(tag instanceof Integer) || (Integer) tag < zoomVerifyMinGeneration) {
+            return;
+        }
+        float expected = lastAppliedHardwareZoomRatio;
+        if (expected >= 1.12f) {
+            if (zoomMode == RoundVideoSession.ZoomMode.GL_ONLY || isHardwareZoomBrokenForActiveCamera()) {
+                return;
+            }
+            Float actualRatio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? result.get(CaptureResult.CONTROL_ZOOM_RATIO)
+                    : null;
+            Rect actualCrop = result.get(CaptureResult.SCALER_CROP_REGION);
+            Rect activeArray = characteristics == null
+                    ? null
+                    : characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            boolean matched = RoundVideoZoomMath.isZoomCaptureResultMatching(
+                    expected,
+                    usesControlZoomRatio(characteristics),
+                    actualRatio,
+                    actualCrop,
+                    activeArray
+            );
+            if (matched) {
+                hwZoomMismatchFrames = 0;
+                return;
+            }
+            hwZoomMismatchFrames++;
+            if (hwZoomMismatchFrames >= ZOOM_VERIFICATION_FAILURE_FRAMES) {
+                hwZoomMismatchFrames = 0;
+                if (cameraId != null) {
+                    brokenHardwareZoomIds.add(cameraId);
+                }
+                diagnostics.log("hardware zoom verification failed; switching to GL zoom: cameraId="
+                        + cameraId + ", expected=" + expected + ", actualRatio=" + actualRatio);
+                applyZoomRequest();
+            }
+            return;
+        }
+        if (expected <= 0.85f && !activeBackUltraWide && !isLogicalUltraWideBrokenForActiveCamera()) {
+            Float actualRatio = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? result.get(CaptureResult.CONTROL_ZOOM_RATIO)
+                    : null;
+            boolean matched = RoundVideoZoomMath.isZoomCaptureResultMatching(
+                    expected,
+                    usesControlZoomRatio(characteristics),
+                    actualRatio,
+                    (int[]) null,
+                    (int[]) null
+            );
+            if (!matched && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                String activePhysical = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
+                if (activePhysical != null && !activePhysical.isEmpty()) {
+                    if (backUltraWideSelection != null && activePhysical.equals(backUltraWideSelection.id)) {
+                        matched = true;
+                    } else if (backLogicalMainPhysicalId != null
+                            && !activePhysical.equals(backLogicalMainPhysicalId)) {
+                        matched = true;
+                    }
+                }
+            }
+            if (matched) {
+                uwZoomMismatchFrames = 0;
+                return;
+            }
+            // If HAL omits CONTROL_ZOOM_RATIO from CaptureResult and we have no discrete fallback
+            // lens, do not permanently revoke <1x logical zoom on blind metadata omission.
+            boolean hasDiscreteBackup = !discreteUltraWideDisabled && backUltraWideSelection != null;
+            if (actualRatio == null && !hasDiscreteBackup) {
+                return;
+            }
+            uwZoomMismatchFrames++;
+            if (uwZoomMismatchFrames >= UW_ZOOM_VERIFICATION_FAILURE_FRAMES) {
+                uwZoomMismatchFrames = 0;
+                if (cameraId != null) {
+                    brokenLogicalUltraWideIds.add(cameraId);
+                }
+                if (activeFacing == RoundVideoSession.CameraFacing.BACK) {
+                    backPreferLogicalUltraWide = false;
+                }
+                diagnostics.log("logical ultrawide verification failed: cameraId=" + cameraId
+                        + ", expected=" + expected + ", actualRatio=" + actualRatio);
+                handleBrokenLogicalUltraWide();
+            }
+        }
+    }
+
+    private void handleBrokenLogicalUltraWide() {
+        if (!active || stopping) return;
+        if (activeFacing == RoundVideoSession.CameraFacing.BACK && hasDiscreteUltraWideBack()) {
+            if (backSelection != null) {
+                backSelection = withMinimumZoom(backSelection, backUltraWideSelection.ultraWideNominalRatio);
+            }
+            minimumZoomRatio = backUltraWideSelection.ultraWideNominalRatio;
+            if (desiredBackUltraWideForZoom(requestedZoomRatio)) {
+                switchBackLensIfNeeded(true, false);
+                return;
+            }
+        } else {
+            if (activeFacing == RoundVideoSession.CameraFacing.BACK && backSelection != null) {
+                backSelection = withMinimumZoom(backSelection, 1f);
+            } else if (activeFacing == RoundVideoSession.CameraFacing.FRONT && frontSelection != null) {
+                frontSelection = withMinimumZoom(frontSelection, 1f);
+            }
+            minimumZoomRatio = 1f;
+            if (requestedZoomRatio < 1f) {
+                requestedZoomRatio = 1f;
+                zoomProgress = 0f;
+                callback.onZoomRatioCorrected(1f);
+            }
+        }
+        lastAppliedHardwareZoomRatio = 1f;
+        applyZoomRequest();
+        callback.onConfigured(buildCameraInfo(), false);
+    }
+
+    private void fallbackToBackSelection(
+            @NonNull String fallbackKind,
+            @NonNull String reason,
+            @Nullable Exception error
+    ) {
+        switchingBackLens = false;
+        switchingCamera = false;
+        notifySwitchCompletion = false;
+        requestedZoomRatio = 1f;
+        zoomProgress = 0f;
+        lastAppliedHardwareZoomRatio = 1f;
+        callback.onZoomRatioCorrected(1f);
+        if (backSelection != null) {
+            float fallbackMin = isLogicalUltraWideBrokenForCamera(backSelection.id)
+                    ? 1f
+                    : readLogicalMinimumZoomRatio(backSelection.characteristics, false);
+            backSelection = withMinimumZoom(backSelection, fallbackMin);
+        }
+        if (cameraDevice != null && backSelection != null
+                && cameraDevice.getId().equals(backSelection.deviceId)) {
+            closeCaptureSession();
+            applySelection(backSelection);
+            if (glProcessor != null) {
+                glProcessor.updateInputConfiguration(
+                        recordingSize,
+                        sourceCropSize,
+                        isCameraTimestampRealtime()
+                );
+                glProcessor.setDigitalZoomImmediate(1f);
+                recordingSurface = glProcessor.getCameraSurface();
+            }
+            createCaptureSession();
+            return;
+        }
+        requestedFacing = RoundVideoSession.CameraFacing.BACK;
+        closeAllAndReopen(fallbackKind + " fallback: " + reason, error);
+    }
+
+    private void fallbackFromBrokenUltraWideLens(
+            @NonNull String reason,
+            @Nullable Exception error
+    ) {
+        diagnostics.log("ultrawide lens fallback to main: reason=" + reason
+                + (error == null ? "" : ", error=" + error));
+        discreteUltraWideDisabled = true;
+        if (backUltraWideSelection != null) {
+            brokenDiscreteUltraWideIds.add(backUltraWideSelection.id);
+        }
+        backUltraWideSelection = null;
+        requestedBackUltraWide = false;
+        activeBackUltraWide = false;
+        fallbackToBackSelection("ultrawide", reason, error);
+    }
+
+    private void fallbackFromBrokenMacroLens(
+            @NonNull String reason,
+            @Nullable Exception error
+    ) {
+        diagnostics.log("macro lens fallback: reason=" + reason
+                + (error == null ? "" : ", error=" + error));
+        if (backMacroSelection != null && backMacroSelection.macroDedicated) {
+            brokenDiscreteMacroIds.add(backMacroSelection.id);
+        }
+        requestedBackMacro = false;
+        activeBackMacro = false;
+        activeBackMacroDedicated = false;
+        // If another dedicated macro or main-sensor fallback exists, keep macroSupported accurate.
+        if (backSelection != null
+                && RoundVideoZoomMath.supportsMainSensorMacroFallback(
+                        readMinFocusDistanceDiopters(backSelection.characteristics),
+                        hasMacroAfMode(backSelection.characteristics))) {
+            backMacroSelection = new CameraSelection(
+                    backSelection.id,
+                    backSelection.deviceId,
+                    backSelection.physicalCameraId,
+                    RoundVideoSession.CameraFacing.BACK,
+                    backSelection.characteristics,
+                    backSelection.recordingSize,
+                    backSelection.sourceCropSize,
+                    backSelection.cameraResolution,
+                    backSelection.frameRate,
+                    backSelection.fpsRange,
+                    backSelection.regularFallbackPair,
+                    backSelection.minimumZoomRatio,
+                    backSelection.maximumZoomRatio,
+                    backSelection.hardwareMaximumZoomRatio,
+                    false,
+                    1f,
+                    true,
+                    false,
+                    1f
+            );
+            backMacroSupported = true;
+            discreteMacroDisabled = true;
+        } else {
+            backMacroSelection = null;
+            backMacroSupported = false;
+            discreteMacroDisabled = true;
+        }
+        fallbackToBackSelection("macro", reason, error);
+    }
+
+    private boolean isLogicalUltraWideBrokenForCamera(@Nullable String id) {
+        return id != null && brokenLogicalUltraWideIds.contains(id);
+    }
+
+    @NonNull
+    private static CameraSelection withMinimumZoom(@NonNull CameraSelection s, float minZoom) {
+        return new CameraSelection(
+                s.id,
+                s.deviceId,
+                s.physicalCameraId,
+                s.facing,
+                s.characteristics,
+                s.recordingSize,
+                s.sourceCropSize,
+                s.cameraResolution,
+                s.frameRate,
+                s.fpsRange,
+                s.regularFallbackPair,
+                minZoom,
+                s.maximumZoomRatio,
+                s.hardwareMaximumZoomRatio,
+                s.ultraWideLens,
+                s.ultraWideNominalRatio,
+                s.macroLens,
+                s.macroDedicated,
+                s.macroNominalRatio
+        );
+    }
+
     private void recordPreviewInterval(long intervalNs) {
         previewIntervalCount++;
         previewIntervalTotalNs += intervalNs;
@@ -1886,25 +2929,29 @@ final class RoundVideoCameraController {
 
     private void applyZoom(@NonNull CaptureRequest.Builder builder) {
         // Zoom is applied only after dual-active ended, see applyZoomRequest().
-        float ratio = dualActiveMode ? 1f : 1f + zoomProgress * (maximumZoomRatio - 1f);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Range<Float> range = characteristics == null
-                    ? null
-                    : characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        float ratio = computeHardwareZoomTarget();
+        lastAppliedHardwareZoomRatio = ratio;
+        if (usesControlZoomRatio(characteristics)) {
+            Range<Float> range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
             if (range != null) {
                 builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamp(ratio, range.getLower(), range.getUpper()));
                 return;
             }
         }
+        float legacyRatio = Math.max(1f, ratio);
         Rect activeArray = characteristics == null
                 ? null
                 : characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         if (activeArray == null) return;
-        int cropWidth = Math.max(1, Math.round(activeArray.width() / ratio));
-        int cropHeight = Math.max(1, Math.round(activeArray.height() / ratio));
-        int left = activeArray.centerX() - cropWidth / 2;
-        int top = activeArray.centerY() - cropHeight / 2;
-        zoomCropRect.set(left, top, left + cropWidth, top + cropHeight);
+        int[] crop = RoundVideoZoomMath.computeEvenScalerCropBounds(
+                activeArray.left,
+                activeArray.top,
+                activeArray.right,
+                activeArray.bottom,
+                legacyRatio
+        );
+        if (crop == null) return;
+        zoomCropRect.set(crop[0], crop[1], crop[2], crop[3]);
         builder.set(CaptureRequest.SCALER_CROP_REGION, zoomCropRect);
     }
 
@@ -1938,6 +2985,7 @@ final class RoundVideoCameraController {
             applySelection(cached);
             diagnostics.log("camera outputs restored from cache: id=" + cached.id
                     + ", facing=" + facing
+                    + ", ultraWide=" + cached.ultraWideLens
                     + ", recording=" + cached.recordingSize
                     + ", fps=" + cached.frameRate.getValue());
             return;
@@ -1946,10 +2994,20 @@ final class RoundVideoCameraController {
         int requiredFacing = facing == RoundVideoSession.CameraFacing.FRONT
                 ? CameraCharacteristics.LENS_FACING_FRONT
                 : CameraCharacteristics.LENS_FACING_BACK;
+        ArrayList<CameraCandidate> acceptedCandidates = new ArrayList<>();
         CameraCandidate fallbackCandidate = null;
         CameraCandidate selectedCandidate = null;
-        for (String id : cameraManager.getCameraIdList()) {
-            CameraCharacteristics candidate = cameraManager.getCameraCharacteristics(id);
+        ArrayList<String> cameraIds = facing == RoundVideoSession.CameraFacing.BACK
+                ? collectRearCameraIds()
+                : new ArrayList<>(Arrays.asList(cameraManager.getCameraIdList()));
+        for (String id : cameraIds) {
+            CameraCharacteristics candidate;
+            try {
+                candidate = cameraManager.getCameraCharacteristics(id);
+            } catch (CameraAccessException | RuntimeException e) {
+                diagnostics.log("camera candidate probe failed: id=" + id + ", reason=" + e);
+                continue;
+            }
             Integer candidateFacing = candidate.get(CameraCharacteristics.LENS_FACING);
             if (candidateFacing == null || candidateFacing != requiredFacing) continue;
             StreamConfigurationMap candidateMap = candidate.get(
@@ -1986,9 +3044,11 @@ final class RoundVideoCameraController {
                         regularPair,
                         frameRatePlan
                 );
+                acceptedCandidates.add(cameraCandidate);
                 diagnostics.log("camera candidate accepted: id=" + id
                         + ", facing=" + facing
                         + ", flashAvailable=" + hasFlashUnit(candidate)
+                        + ", focalMm=" + readPrimaryFocalLengthMm(candidate)
                         + ", fps=" + frameRatePlan.frameRate.getValue()
                         + ", recording=" + frameRatePlan.outputPair.recording
                         + ", crop=" + frameRatePlan.outputPair.cropSize);
@@ -2016,30 +3076,108 @@ final class RoundVideoCameraController {
                         + ", reason=" + e);
             }
         }
-        if (selectedCandidate == null) selectedCandidate = fallbackCandidate;
+        if (selectedCandidate == null
+                || (fallbackCandidate != null
+                        && selectedCandidate != fallbackCandidate
+                        && isPreferredCameraCandidate(fallbackCandidate, selectedCandidate, facing))) {
+            selectedCandidate = fallbackCandidate;
+        }
         if (selectedCandidate == null) {
             throw new IllegalStateException("Requested camera is not available");
         }
+        ArrayList<CameraCandidate> physicalCandidates = facing == RoundVideoSession.CameraFacing.BACK
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? collectPhysicalRearCandidates(selectedCandidate)
+                : new ArrayList<>();
+        CameraCharacteristics physicalMainRef = findMatchingPhysicalMainCharacteristics(
+                selectedCandidate,
+                physicalCandidates
+        );
+        if (facing == RoundVideoSession.CameraFacing.BACK) {
+            backLogicalMainPhysicalId = findMatchingPhysicalMainId(selectedCandidate, physicalCandidates);
+        }
+
+        boolean frontFacing = facing == RoundVideoSession.CameraFacing.FRONT;
+        boolean logicalUwBroken = isLogicalUltraWideBrokenForCamera(selectedCandidate.id);
+        float logicalMinZoom = logicalUwBroken
+                ? 1f
+                : readLogicalMinimumZoomRatio(selectedCandidate.characteristics, frontFacing);
+        float mainHwMaxZoom = readHardwareMaximumZoomRatio(selectedCandidate.characteristics, frontFacing);
+        float mainReportedUiMax = RoundVideoZoomMath.getNativeUiZoomCeiling(frontFacing, mainHwMaxZoom);
+        float resolvedMinZoom = logicalMinZoom;
+        if (facing == RoundVideoSession.CameraFacing.BACK) {
+            if (!discreteUltraWideDisabled) {
+                backPreferLogicalUltraWide = !logicalUwBroken && logicalMinZoom <= 0.78f;
+                CameraSelection discreteUw = findDiscreteOrPhysicalUltraWideSelection(
+                        selectedCandidate,
+                        acceptedCandidates,
+                        physicalCandidates,
+                        physicalMainRef,
+                        mainReportedUiMax
+                );
+                if (discreteUw != null) {
+                    backUltraWideSelection = discreteUw;
+                    if (logicalMinZoom > 0.78f) {
+                        resolvedMinZoom = discreteUw.ultraWideNominalRatio;
+                        backUltraWideSelection = withMinimumZoom(discreteUw, resolvedMinZoom);
+                    } else {
+                        backUltraWideSelection = withMinimumZoom(discreteUw, logicalMinZoom);
+                    }
+                }
+            }
+            CameraSelection macroSel = findDiscreteOrPhysicalMacroSelection(
+                    selectedCandidate,
+                    acceptedCandidates,
+                    physicalCandidates,
+                    physicalMainRef,
+                    mainReportedUiMax,
+                    resolvedMinZoom
+            );
+            backMacroSelection = macroSel;
+            backMacroSupported = macroSel != null;
+        }
+
         String selectedId = selectedCandidate.id;
         CameraCharacteristics selectedCharacteristics = selectedCandidate.characteristics;
         Size[] sizes = selectedCandidate.sizes;
         OutputPair regularPair = selectedCandidate.regularPair;
         FrameRatePlan frameRatePlan = selectedCandidate.frameRatePlan;
         OutputPair pair = frameRatePlan.outputPair;
-        cameraId = selectedId;
-        selectedFacing = facing;
-        characteristics = selectedCharacteristics;
-        activeFrameRate = frameRatePlan.frameRate;
-        activeFpsRange = frameRatePlan.fpsRange;
-        frameRateFallbackAttempted = false;
-        regularFallbackPair = regularPair;
-        resetCaptureFpsMeasurement();
-        recordingSize = pair.recording;
-        sourceCropSize = pair.cropSize;
-        activeCameraResolution = pair.cameraResolution;
-        maximumZoomRatio = readMaximumZoomRatio(selectedCharacteristics);
-        long recordingMinFrameDurationNs = getMinimumFrameDurationNs(
+        CameraSelection mainSelection = new CameraSelection(
+                selectedId,
+                selectedId,
+                null,
+                facing,
                 selectedCharacteristics,
+                pair.recording,
+                pair.cropSize,
+                pair.cameraResolution,
+                frameRatePlan.frameRate,
+                frameRatePlan.fpsRange,
+                regularPair,
+                resolvedMinZoom,
+                mainReportedUiMax,
+                mainHwMaxZoom,
+                false,
+                1f,
+                false,
+                false,
+                1f
+        );
+        cacheSelection(mainSelection);
+        if (facing == RoundVideoSession.CameraFacing.BACK
+                && requestedBackMacro
+                && backMacroSelection != null) {
+            applySelection(backMacroSelection);
+        } else if (facing == RoundVideoSession.CameraFacing.BACK
+                && requestedBackUltraWide
+                && backUltraWideSelection != null) {
+            applySelection(backUltraWideSelection);
+        } else {
+            applySelection(mainSelection);
+        }
+        long recordingMinFrameDurationNs = getMinimumFrameDurationNs(
+                characteristics,
                 recordingSize
         );
         diagnostics.log("camera outputs selected: output=" + outputSize + "x" + outputSize
@@ -2049,7 +3187,13 @@ final class RoundVideoCameraController {
                 ? " (fallback from " + requestedCameraResolution + ")" : "")
                 + ", crop=" + sourceCropSize
                 + ", recording=" + recordingSize
-                + ", sensorAspect=" + sensorAspectRatio(selectedCharacteristics)
+                + ", zoomRange=" + minimumZoomRatio + ".." + maximumZoomRatio + " (hw=" + hardwareMaximumZoomRatio + ")"
+                + ", ultraWide=" + activeBackUltraWide
+                + ", macroSupported=" + (facing == RoundVideoSession.CameraFacing.BACK && backMacroSupported)
+                + ", macroDedicated=" + (backMacroSelection != null && backMacroSelection.macroDedicated)
+                + ", macroId=" + (backMacroSelection == null ? "none" : backMacroSelection.id)
+                + ", macroActive=" + activeBackMacro
+                + ", sensorAspect=" + sensorAspectRatio(characteristics)
                 + ", recordingMinFrameDurationNs=" + recordingMinFrameDurationNs
                 + ", fps=" + activeFrameRate.getValue()
                 + ", fpsRange=" + activeFpsRange
@@ -2057,20 +3201,30 @@ final class RoundVideoCameraController {
                 + (isCameraTimestampRealtime() ? "REALTIME" : "UNKNOWN")
                 + (activeFrameRate != requestedFrameRate
                 ? " (fallback from " + requestedFrameRate.getValue() + ")" : ""));
-        logCameraConfigurationOnce(facing, selectedId, selectedCharacteristics, sizes);
-        cacheSelection(captureSelection());
+        logCameraConfigurationOnce(facing, cameraId, characteristics, sizes);
     }
 
     @Nullable
     private CameraSelection selectionForFacing(@NonNull RoundVideoSession.CameraFacing facing) {
-        return facing == RoundVideoSession.CameraFacing.FRONT
-                ? frontSelection
-                : backSelection;
+        if (facing == RoundVideoSession.CameraFacing.FRONT) {
+            return frontSelection;
+        }
+        if (requestedBackMacro && backMacroSelection != null) {
+            return backMacroSelection;
+        }
+        if (requestedBackUltraWide && backUltraWideSelection != null) {
+            return backUltraWideSelection;
+        }
+        return backSelection;
     }
 
     private void cacheSelection(@NonNull CameraSelection selection) {
         if (selection.facing == RoundVideoSession.CameraFacing.FRONT) {
             frontSelection = selection;
+        } else if (selection.macroLens) {
+            backMacroSelection = selection;
+        } else if (selection.ultraWideLens) {
+            backUltraWideSelection = selection;
         } else {
             backSelection = selection;
         }
@@ -2080,6 +3234,8 @@ final class RoundVideoCameraController {
     private CameraSelection captureSelection() {
         return new CameraSelection(
                 cameraId,
+                deviceId != null ? deviceId : cameraId,
+                activePhysicalCameraId,
                 selectedFacing,
                 characteristics,
                 recordingSize,
@@ -2088,12 +3244,21 @@ final class RoundVideoCameraController {
                 activeFrameRate,
                 activeFpsRange,
                 regularFallbackPair,
-                maximumZoomRatio
+                minimumZoomRatio,
+                maximumZoomRatio,
+                hardwareMaximumZoomRatio,
+                activeBackUltraWide,
+                ultraWideNominalRatio,
+                activeBackMacro,
+                activeBackMacroDedicated,
+                macroNominalRatio
         );
     }
 
     private void applySelection(@NonNull CameraSelection selection) {
         cameraId = selection.id;
+        deviceId = selection.deviceId;
+        activePhysicalCameraId = selection.physicalCameraId;
         selectedFacing = selection.facing;
         characteristics = selection.characteristics;
         recordingSize = selection.recordingSize;
@@ -2102,7 +3267,14 @@ final class RoundVideoCameraController {
         activeFrameRate = selection.frameRate;
         activeFpsRange = selection.fpsRange;
         regularFallbackPair = selection.regularFallbackPair;
+        minimumZoomRatio = selection.minimumZoomRatio;
         maximumZoomRatio = selection.maximumZoomRatio;
+        hardwareMaximumZoomRatio = selection.hardwareMaximumZoomRatio;
+        activeBackUltraWide = selection.ultraWideLens;
+        ultraWideNominalRatio = selection.ultraWideNominalRatio;
+        activeBackMacro = selection.macroLens;
+        activeBackMacroDedicated = selection.macroLens && selection.macroDedicated;
+        macroNominalRatio = selection.macroNominalRatio;
         frameRateFallbackAttempted = false;
         resetCaptureFpsMeasurement();
     }
@@ -2128,7 +3300,7 @@ final class RoundVideoCameraController {
         try {
             selectCameraAndSizes(otherFacing);
             CameraSelection other = captureSelection();
-            dualPairSupported = isConcurrentPair(initial.id, other.id);
+            dualPairSupported = isConcurrentPair(initial.deviceId, other.deviceId);
             if (dualPairSupported && !isDualConfigurationCompatible(initial, other)) {
                 dualPairSupported = false;
                 diagnostics.log("camera dual-active capability rejected: incompatible frame rate, "
@@ -2141,7 +3313,7 @@ final class RoundVideoCameraController {
             dualActiveMode = dualPairSupported;
             diagnostics.log("camera dual-active capability: supported="
                     + dualPairSupported
-                    + ", pair=" + initial.id + "+" + other.id
+                    + ", pair=" + initial.deviceId + "+" + other.deviceId
                     + (dualPairSupported ? "" : ", reason=pair not advertised"));
         } catch (Exception e) {
             dualDisabled = true;
@@ -2185,8 +3357,18 @@ final class RoundVideoCameraController {
         int requiredFacing = facing == RoundVideoSession.CameraFacing.FRONT
                 ? CameraCharacteristics.LENS_FACING_FRONT
                 : CameraCharacteristics.LENS_FACING_BACK;
-        for (String id : cameraManager.getCameraIdList()) {
-            CameraCharacteristics candidate = cameraManager.getCameraCharacteristics(id);
+        CameraCandidate preferredCandidate = null;
+        ArrayList<String> cameraIds = facing == RoundVideoSession.CameraFacing.BACK
+                ? collectRearCameraIds()
+                : new ArrayList<>(Arrays.asList(cameraManager.getCameraIdList()));
+        for (String id : cameraIds) {
+            CameraCharacteristics candidate;
+            try {
+                candidate = cameraManager.getCameraCharacteristics(id);
+            } catch (CameraAccessException | RuntimeException e) {
+                diagnostics.log("camera candidate probe failed: id=" + id + ", reason=" + e);
+                continue;
+            }
             Integer candidateFacing = candidate.get(CameraCharacteristics.LENS_FACING);
             if (candidateFacing == null || candidateFacing != requiredFacing) continue;
             StreamConfigurationMap map = candidate.get(
@@ -2202,32 +3384,554 @@ final class RoundVideoCameraController {
                         outputResolution,
                         requestedCameraResolution
                 );
-                if (resolveFrameRate(id, candidate, map, sizes, regularPair).frameRate
-                        == RoundVideoSession.FrameRate.FPS_60) {
-                    return true;
+                FrameRatePlan plan = resolveFrameRate(id, candidate, map, sizes, regularPair);
+                CameraCandidate current = new CameraCandidate(id, candidate, sizes, regularPair, plan);
+                if (preferredCandidate == null
+                        || isPreferredCameraCandidate(current, preferredCandidate, facing)) {
+                    preferredCandidate = current;
                 }
             } catch (RuntimeException ignore) {
             }
         }
-        return false;
+        return preferredCandidate != null
+                && preferredCandidate.frameRatePlan.frameRate == RoundVideoSession.FrameRate.FPS_60;
     }
 
-    private float readMaximumZoomRatio(@NonNull CameraCharacteristics cameraCharacteristics) {
-        float maximum = 1f;
+    private static float readLogicalMinimumZoomRatio(
+            @NonNull CameraCharacteristics cameraCharacteristics,
+            boolean frontFacing
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Range<Float> range = cameraCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
-            if (range != null) maximum = range.getUpper();
-        } else {
-            Float value = cameraCharacteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
-            if (value != null) maximum = value;
+            float threshold = frontFacing ? 0.85f : 0.98f;
+            if (range != null && range.getLower() <= threshold) {
+                return clamp(range.getLower(), 0.4f, 0.95f);
+            }
         }
-        return clamp(maximum, 1f, MAXIMUM_UI_ZOOM_RATIO);
+        return 1f;
+    }
+
+    private static float readPrimaryFocalLengthMm(@NonNull CameraCharacteristics cc) {
+        Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+        boolean isFront = facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
+        return RoundVideoZoomMath.pickPrimaryFocalLengthMm(
+                cc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
+                isFront
+        );
+    }
+
+    private static float readSensorPhysicalMajorAxisMm(@NonNull CameraCharacteristics cc) {
+        SizeF size = cc.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        if (size == null) return 0f;
+        return Math.max(size.getWidth(), size.getHeight());
+    }
+
+    private static float estimateOpticalWideRatio(
+            @NonNull CameraCharacteristics wide,
+            @NonNull CameraCharacteristics main
+    ) {
+        return RoundVideoZoomMath.estimateOpticalWideRatio(
+                readPrimaryFocalLengthMm(wide),
+                readSensorPhysicalMajorAxisMm(wide),
+                readActivePixelCount(wide),
+                readPrimaryFocalLengthMm(main),
+                readSensorPhysicalMajorAxisMm(main)
+        );
+    }
+
+    private static float snapUltraWideRatio(float rawRatio) {
+        return RoundVideoZoomMath.snapUltraWideRatio(rawRatio);
+    }
+
+    @Nullable
+    private CameraSelection findDiscreteOrPhysicalUltraWideSelection(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> acceptedCandidates,
+            @NonNull ArrayList<CameraCandidate> physicalCandidates,
+            @NonNull CameraCharacteristics physicalMainRef,
+            float mainReportedUiMax
+    ) {
+        CameraCandidate standalone = findUltraWideCandidate(
+                mainCandidate,
+                acceptedCandidates,
+                mainCandidate.characteristics,
+                brokenDiscreteUltraWideIds,
+                true
+        );
+        if (standalone != null) {
+            float opticalRatio = estimateOpticalWideRatio(
+                    standalone.characteristics,
+                    mainCandidate.characteristics
+            );
+            float nominalRatio = snapUltraWideRatio(opticalRatio);
+            OutputPair uwPair = standalone.frameRatePlan.outputPair;
+            diagnostics.log("discrete ultra-wide back lens detected: id="
+                    + standalone.id
+                    + ", nominal=" + nominalRatio
+                    + ", rawOpticalRatio=" + opticalRatio
+                    + ", mainId=" + mainCandidate.id);
+            return new CameraSelection(
+                    standalone.id,
+                    standalone.id,
+                    null,
+                    RoundVideoSession.CameraFacing.BACK,
+                    standalone.characteristics,
+                    uwPair.recording,
+                    uwPair.cropSize,
+                    uwPair.cameraResolution,
+                    standalone.frameRatePlan.frameRate,
+                    standalone.frameRatePlan.fpsRange,
+                    standalone.regularPair,
+                    nominalRatio,
+                    mainReportedUiMax,
+                    readHardwareMaximumZoomRatio(standalone.characteristics, false),
+                    true,
+                    nominalRatio,
+                    false,
+                    false,
+                    1f
+            );
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !physicalCandidates.isEmpty()) {
+            CameraCandidate physUw = findUltraWideCandidate(
+                    mainCandidate,
+                    physicalCandidates,
+                    physicalMainRef,
+                    brokenDiscreteUltraWideIds,
+                    false
+            );
+            if (physUw != null) {
+                float opticalRatio = estimateOpticalWideRatio(physUw.characteristics, physicalMainRef);
+                float nominalRatio = snapUltraWideRatio(opticalRatio);
+                OutputPair uwPair = physUw.frameRatePlan.outputPair;
+                diagnostics.log("physical ultra-wide sub-camera detected: id=" + physUw.id
+                        + ", parent=" + mainCandidate.id
+                        + ", nominal=" + nominalRatio
+                        + ", rawOpticalRatio=" + opticalRatio);
+                return new CameraSelection(
+                        physUw.id,
+                        mainCandidate.id,
+                        physUw.id,
+                        RoundVideoSession.CameraFacing.BACK,
+                        physUw.characteristics,
+                        uwPair.recording,
+                        uwPair.cropSize,
+                        uwPair.cameraResolution,
+                        physUw.frameRatePlan.frameRate,
+                        physUw.frameRatePlan.fpsRange,
+                        physUw.regularPair,
+                        nominalRatio,
+                        mainReportedUiMax,
+                        readHardwareMaximumZoomRatio(physUw.characteristics, false),
+                        true,
+                        nominalRatio,
+                        false,
+                        false,
+                        1f
+                );
+            }
+        }
+        return null;
+    }
+
+    @NonNull
+    private ArrayList<String> collectRearCameraIds() throws CameraAccessException {
+        ArrayList<String> ids = new ArrayList<>();
+        HashSet<String> seen = new HashSet<>();
+        for (String id : cameraManager.getCameraIdList()) {
+            if (id != null && seen.add(id)) {
+                ids.add(id);
+            }
+        }
+        if (!hiddenRearIdsProbed) {
+            hiddenRearIdsProbed = true;
+            for (int probe = 0; probe <= 9; probe++) {
+                String probeId = String.valueOf(probe);
+                if (seen.contains(probeId)) continue;
+                try {
+                    CameraCharacteristics probeChars = cameraManager.getCameraCharacteristics(probeId);
+                    Integer facing = probeChars.get(CameraCharacteristics.LENS_FACING);
+                    if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) {
+                        extraHiddenRearIds.add(probeId);
+                        diagnostics.log("hidden aux rear camera probed: id=" + probeId
+                                + ", focalMm=" + readPrimaryFocalLengthMm(probeChars)
+                                + ", minFocusD=" + readMinFocusDistanceDiopters(probeChars)
+                                + ", activePx=" + readActivePixelCount(probeChars)
+                                + ", afMacro=" + hasMacroAfMode(probeChars));
+                    }
+                } catch (CameraAccessException | RuntimeException e) {
+                    diagnostics.log("hidden aux camera probe skipped: id=" + probeId + ", reason=" + e.getClass().getSimpleName());
+                }
+            }
+        }
+        for (int i = 0; i < extraHiddenRearIds.size(); i++) {
+            String hiddenId = extraHiddenRearIds.get(i);
+            if (seen.add(hiddenId)) {
+                ids.add(hiddenId);
+            }
+        }
+        return ids;
+    }
+
+    @Nullable
+    private CameraSelection findDiscreteOrPhysicalMacroSelection(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> acceptedCandidates,
+            @NonNull ArrayList<CameraCandidate> physicalCandidates,
+            @NonNull CameraCharacteristics physicalMainRef,
+            float mainReportedUiMax,
+            float resolvedMinZoom
+    ) {
+        if (!discreteMacroDisabled) {
+            CameraCandidate bestStandalone = findMacroCandidate(
+                    mainCandidate,
+                    acceptedCandidates,
+                    mainCandidate.characteristics,
+                    brokenDiscreteMacroIds,
+                    true,
+                    true
+            );
+            CameraCandidate bestPhysical = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    && !physicalCandidates.isEmpty()
+                    ? findMacroCandidate(
+                            mainCandidate,
+                            physicalCandidates,
+                            physicalMainRef,
+                            brokenDiscreteMacroIds,
+                            false,
+                            false
+                    )
+                    : null;
+            CameraCandidate chosen = null;
+            boolean chosenIsPhysical = false;
+            if (bestStandalone != null && bestPhysical != null) {
+                float standaloneScore = scoreMacroCandidateForController(bestStandalone, mainCandidate, true);
+                float physicalScore = scoreMacroCandidateForController(bestPhysical, mainCandidate, false);
+                if (standaloneScore <= physicalScore) {
+                    chosen = bestStandalone;
+                } else {
+                    chosen = bestPhysical;
+                    chosenIsPhysical = true;
+                }
+            } else if (bestStandalone != null) {
+                chosen = bestStandalone;
+            } else if (bestPhysical != null) {
+                chosen = bestPhysical;
+                chosenIsPhysical = true;
+            }
+            if (chosen != null) {
+                CameraCharacteristics refChars = chosenIsPhysical ? physicalMainRef : mainCandidate.characteristics;
+                float opticalMag = RoundVideoZoomMath.estimateOpticalMagnificationVsMain(
+                        readPrimaryFocalLengthMm(chosen.characteristics),
+                        readSensorPhysicalMajorAxisMm(chosen.characteristics),
+                        readPrimaryFocalLengthMm(refChars),
+                        readSensorPhysicalMajorAxisMm(refChars)
+                );
+                float nominalMag = RoundVideoZoomMath.clamp(opticalMag, 1.0f, 3.0f);
+                OutputPair macroPair = chosen.frameRatePlan.outputPair;
+                diagnostics.log((chosenIsPhysical ? "physical macro sub-camera" : "discrete macro back lens")
+                        + " detected: id=" + chosen.id
+                        + (chosenIsPhysical ? ", parent=" + mainCandidate.id : "")
+                        + ", minFocusD=" + readMinFocusDistanceDiopters(chosen.characteristics)
+                        + ", opticalMag=" + nominalMag
+                        + ", afMacro=" + hasMacroAfMode(chosen.characteristics)
+                        + ", recording=" + macroPair.recording
+                        + ", fps=" + chosen.frameRatePlan.frameRate.getValue());
+                return new CameraSelection(
+                        chosen.id,
+                        chosenIsPhysical ? mainCandidate.id : chosen.id,
+                        chosenIsPhysical ? chosen.id : null,
+                        RoundVideoSession.CameraFacing.BACK,
+                        chosen.characteristics,
+                        macroPair.recording,
+                        macroPair.cropSize,
+                        macroPair.cameraResolution,
+                        chosen.frameRatePlan.frameRate,
+                        chosen.frameRatePlan.fpsRange,
+                        chosen.regularPair,
+                        resolvedMinZoom,
+                        mainReportedUiMax,
+                        readHardwareMaximumZoomRatio(chosen.characteristics, false),
+                        false,
+                        1f,
+                        true,
+                        true,
+                        nominalMag
+                );
+            }
+        }
+        float mainMinFocusD = readMinFocusDistanceDiopters(mainCandidate.characteristics);
+        boolean mainAfMacro = hasMacroAfMode(mainCandidate.characteristics);
+        if (RoundVideoZoomMath.supportsMainSensorMacroFallback(mainMinFocusD, mainAfMacro)) {
+            OutputPair pair = mainCandidate.frameRatePlan.outputPair;
+            diagnostics.log("main sensor macro fallback detected: id=" + mainCandidate.id
+                    + ", minFocusD=" + mainMinFocusD
+                    + ", afMacro=" + mainAfMacro);
+            return new CameraSelection(
+                    mainCandidate.id,
+                    mainCandidate.id,
+                    null,
+                    RoundVideoSession.CameraFacing.BACK,
+                    mainCandidate.characteristics,
+                    pair.recording,
+                    pair.cropSize,
+                    pair.cameraResolution,
+                    mainCandidate.frameRatePlan.frameRate,
+                    mainCandidate.frameRatePlan.fpsRange,
+                    mainCandidate.regularPair,
+                    resolvedMinZoom,
+                    mainReportedUiMax,
+                    readHardwareMaximumZoomRatio(mainCandidate.characteristics, false),
+                    false,
+                    1f,
+                    true,
+                    false,
+                    1f
+            );
+        }
+        return null;
+    }
+
+    @Nullable
+    private CameraCandidate findMacroCandidate(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> candidates,
+            @NonNull CameraCharacteristics mainRefCharacteristics,
+            @NonNull HashSet<String> excludedIds,
+            boolean requireBackwardCompatible,
+            boolean standaloneDevice
+    ) {
+        String ultraWideId = backUltraWideSelection != null ? backUltraWideSelection.id : null;
+        CameraCandidate best = null;
+        float bestScore = Float.MAX_VALUE;
+        for (int i = 0; i < candidates.size(); i++) {
+            CameraCandidate candidate = candidates.get(i);
+            if (candidate.id.equals(mainCandidate.id)
+                    || candidate.id.equals(ultraWideId)
+                    || excludedIds.contains(candidate.id)) {
+                continue;
+            }
+            if (requireBackwardCompatible && !isBackwardCompatible(candidate.characteristics)) continue;
+            // Skip logical multi-camera wrappers when picking a physical/discrete macro sensor.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Set<String> physIds = candidate.characteristics.getPhysicalCameraIds();
+                if (physIds != null && !physIds.isEmpty()) continue;
+            }
+            Size rec = candidate.regularPair.recording;
+            if (Math.min(rec.getWidth(), rec.getHeight()) < 480) continue;
+            float opticalMag = RoundVideoZoomMath.estimateOpticalMagnificationVsMain(
+                    readPrimaryFocalLengthMm(candidate.characteristics),
+                    readSensorPhysicalMajorAxisMm(candidate.characteristics),
+                    readPrimaryFocalLengthMm(mainRefCharacteristics),
+                    readSensorPhysicalMajorAxisMm(mainRefCharacteristics)
+            );
+            if (!RoundVideoZoomMath.isLikelyDedicatedMacroSensor(
+                    readMinFocusDistanceDiopters(candidate.characteristics),
+                    readActivePixelCount(candidate.characteristics),
+                    hasMacroAfMode(candidate.characteristics),
+                    hasFlashUnit(candidate.characteristics),
+                    opticalMag
+            )) {
+                continue;
+            }
+            float score = scoreMacroCandidateForController(candidate, mainCandidate, standaloneDevice);
+            if (score < bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static float scoreMacroCandidateForController(
+            @NonNull CameraCandidate candidate,
+            @NonNull CameraCandidate mainCandidate,
+            boolean standaloneDevice
+    ) {
+        return RoundVideoZoomMath.scoreMacroCandidate(
+                candidate.frameRatePlan.frameRate == mainCandidate.frameRatePlan.frameRate,
+                readMinFocusDistanceDiopters(candidate.characteristics),
+                hasMacroAfMode(candidate.characteristics),
+                standaloneDevice
+        );
+    }
+
+    @Nullable
+    private static CameraCandidate findUltraWideCandidate(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> candidates,
+            @NonNull CameraCharacteristics mainRefCharacteristics,
+            @NonNull HashSet<String> excludedIds,
+            boolean requireBackwardCompatible
+    ) {
+        CameraCandidate best = null;
+        float bestScore = Float.MAX_VALUE;
+        for (int i = 0; i < candidates.size(); i++) {
+            CameraCandidate candidate = candidates.get(i);
+            if (candidate.id.equals(mainCandidate.id) || excludedIds.contains(candidate.id)) continue;
+            if (requireBackwardCompatible && !isBackwardCompatible(candidate.characteristics)) continue;
+            Size rec = candidate.regularPair.recording;
+            if (Math.min(rec.getWidth(), rec.getHeight()) < 480) continue;
+            float ratio = estimateOpticalWideRatio(candidate.characteristics, mainRefCharacteristics);
+            if (!RoundVideoZoomMath.isValidUltraWideRatio(ratio)) continue;
+            if (RoundVideoZoomMath.isLikelyDedicatedFixedMacroOverUltraWide(
+                    ratio,
+                    readMinFocusDistanceDiopters(candidate.characteristics),
+                    readActivePixelCount(candidate.characteristics),
+                    hasFlashUnit(candidate.characteristics),
+                    hasMacroAfMode(candidate.characteristics)
+            )) {
+                continue;
+            }
+            float fpsPenalty = candidate.frameRatePlan.frameRate == mainCandidate.frameRatePlan.frameRate
+                    ? 0f
+                    : 10f;
+            float score = fpsPenalty + Math.abs(ratio - 0.55f);
+            if (score < bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.P)
+    @NonNull
+    private ArrayList<CameraCandidate> collectPhysicalRearCandidates(
+            @NonNull CameraCandidate mainCandidate
+    ) {
+        Set<String> physIds = mainCandidate.characteristics.getPhysicalCameraIds();
+        if (physIds == null || physIds.isEmpty()) {
+            return new ArrayList<>(0);
+        }
+        ArrayList<CameraCandidate> physicalCandidates = new ArrayList<>(physIds.size());
+        for (String physId : physIds) {
+            if (physId == null || physId.equals(mainCandidate.id)) continue;
+            try {
+                CameraCharacteristics physChars = cameraManager.getCameraCharacteristics(physId);
+                Integer physFacing = physChars.get(CameraCharacteristics.LENS_FACING);
+                if (physFacing == null || physFacing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                StreamConfigurationMap map = physChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                if (map == null) continue;
+                Size[] sizes = map.getOutputSizes(SurfaceTexture.class);
+                if (sizes == null || sizes.length == 0) continue;
+                OutputPair regularPair = chooseOutputPair(
+                        sizes,
+                        sensorAspectRatio(physChars),
+                        outputResolution,
+                        requestedCameraResolution
+                );
+                FrameRatePlan plan = resolveFrameRate(physId, physChars, map, sizes, regularPair);
+                physicalCandidates.add(new CameraCandidate(physId, physChars, sizes, regularPair, plan));
+            } catch (CameraAccessException | RuntimeException e) {
+                diagnostics.log("physical camera candidate skipped: id=" + physId + ", reason=" + e);
+            }
+        }
+        return physicalCandidates;
+    }
+
+    @NonNull
+    private static CameraCharacteristics findMatchingPhysicalMainCharacteristics(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> physicalCandidates
+    ) {
+        CameraCharacteristics mainRef = mainCandidate.characteristics;
+        float targetMainFocal = readPrimaryFocalLengthMm(mainCandidate.characteristics);
+        float bestDiff = Float.MAX_VALUE;
+        for (int i = 0; i < physicalCandidates.size(); i++) {
+            CameraCharacteristics physChars = physicalCandidates.get(i).characteristics;
+            float physFocal = readPrimaryFocalLengthMm(physChars);
+            if (targetMainFocal > 0f && physFocal > 0f) {
+                float diff = Math.abs(physFocal - targetMainFocal);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    mainRef = physChars;
+                }
+            }
+        }
+        return mainRef;
+    }
+
+    @Nullable
+    private static String findMatchingPhysicalMainId(
+            @NonNull CameraCandidate mainCandidate,
+            @NonNull ArrayList<CameraCandidate> physicalCandidates
+    ) {
+        float targetMainFocal = readPrimaryFocalLengthMm(mainCandidate.characteristics);
+        float bestDiff = Float.MAX_VALUE;
+        String bestId = null;
+        for (int i = 0; i < physicalCandidates.size(); i++) {
+            CameraCandidate candidate = physicalCandidates.get(i);
+            float physFocal = readPrimaryFocalLengthMm(candidate.characteristics);
+            if (targetMainFocal > 0f && physFocal > 0f) {
+                float diff = Math.abs(physFocal - targetMainFocal);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestId = candidate.id;
+                }
+            }
+        }
+        return bestId;
+    }
+
+    private static float readMinFocusDistanceDiopters(@NonNull CameraCharacteristics cc) {
+        Float dist = cc.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return dist == null ? 0f : Math.max(0f, dist);
+    }
+
+    private static long readActivePixelCount(@NonNull CameraCharacteristics cc) {
+        Rect activeArray = cc.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (activeArray == null || activeArray.width() <= 0 || activeArray.height() <= 0) {
+            return 0L;
+        }
+        return (long) activeArray.width() * (long) activeArray.height();
+    }
+
+    private static boolean hasMacroAfMode(@Nullable CameraCharacteristics cc) {
+        if (cc == null) return false;
+        int[] modes = cc.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        return contains(modes, android.hardware.camera2.CameraMetadata.CONTROL_AF_MODE_MACRO);
+    }
+
+    private static boolean isBackwardCompatible(@NonNull CameraCharacteristics cc) {
+        int[] caps = cc.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (caps == null) return true;
+        return contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE);
+    }
+
+    private static boolean isAeLockSupported(@Nullable CameraCharacteristics cameraCharacteristics) {
+        return cameraCharacteristics != null
+                && Boolean.TRUE.equals(cameraCharacteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
+    }
+
+    private float readHardwareMaximumZoomRatio(
+            @NonNull CameraCharacteristics cameraCharacteristics,
+            boolean frontFacing
+    ) {
+        Float controlMax = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Range<Float> range = cameraCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (range != null) controlMax = range.getUpper();
+        }
+        Float scalerMax = cameraCharacteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+        return RoundVideoZoomMath.resolveHardwareMaxZoom(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R,
+                controlMax,
+                scalerMax,
+                RoundVideoZoomMath.getMaxZoomRatioForFacing(frontFacing)
+        );
     }
 
     private boolean isTorchAvailable() {
-        return activeFacing == RoundVideoSession.CameraFacing.BACK
-                && characteristics != null
-                && hasFlashUnit(characteristics);
+        if (activeFacing != RoundVideoSession.CameraFacing.BACK) {
+            return false;
+        }
+        if (characteristics != null && hasFlashUnit(characteristics)) {
+            return true;
+        }
+        return activePhysicalCameraId != null
+                && backSelection != null
+                && hasFlashUnit(backSelection.characteristics);
     }
 
     private boolean isCameraTimestampRealtime() {
@@ -2250,9 +3954,21 @@ final class RoundVideoCameraController {
             @NonNull CameraCandidate current,
             @NonNull RoundVideoSession.CameraFacing facing
     ) {
-        return facing == RoundVideoSession.CameraFacing.BACK
-                && hasFlashUnit(candidate.characteristics)
-                && !hasFlashUnit(current.characteristics);
+        if (facing != RoundVideoSession.CameraFacing.BACK) {
+            return false;
+        }
+        boolean candidateFlash = hasFlashUnit(candidate.characteristics);
+        boolean currentFlash = hasFlashUnit(current.characteristics);
+        if (candidateFlash != currentFlash) {
+            return candidateFlash;
+        }
+        float currentFocal = readPrimaryFocalLengthMm(current.characteristics);
+        if ("0".equals(current.id) && currentFocal >= 3.0f) {
+            return false;
+        }
+        float candidateFocal = readPrimaryFocalLengthMm(candidate.characteristics);
+        return currentFocal > 0f && currentFocal < 3.0f
+                && candidateFocal >= 3.0f && candidateFocal <= 10.5f;
     }
 
     private static boolean hasFlashUnit(@NonNull CameraCharacteristics characteristics) {
@@ -2261,20 +3977,417 @@ final class RoundVideoCameraController {
         );
     }
 
+    @NonNull
+    private CameraInfo buildCameraInfo() {
+        float[] evBounds = readExposureEvBounds(characteristics);
+        boolean frontFacing = activeFacing == RoundVideoSession.CameraFacing.FRONT;
+        return new CameraInfo(
+                activeFacing,
+                activeCameraResolution,
+                activeFrameRate,
+                recordingSize,
+                minimumZoomRatio,
+                maximumZoomRatio,
+                RoundVideoZoomMath.getMaxZoomRatioForFacing(frontFacing),
+                hardwareMaximumZoomRatio,
+                isTorchAvailable(),
+                isTapToFocusSupported(characteristics),
+                isExposureSupported(characteristics),
+                evBounds[0],
+                evBounds[1],
+                !frontFacing && backMacroSupported,
+                !frontFacing && activeBackMacro,
+                !frontFacing && backMacroSelection != null && backMacroSelection.macroDedicated
+        );
+    }
+
     private void setContinuousVideoAf(@NonNull CaptureRequest.Builder builder) {
         setContinuousVideoAf(builder, characteristics);
     }
 
-    private static void setContinuousVideoAf(
+    private void setContinuousVideoAf(
             @NonNull CaptureRequest.Builder builder,
             @Nullable CameraCharacteristics cameraCharacteristics
     ) {
         int[] modes = cameraCharacteristics == null
                 ? null
                 : cameraCharacteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-        if (contains(modes, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+        int afMode = RoundVideoFocusMath.chooseContinuousAfMode(modes, activeBackMacro);
+        if (afMode >= 0) {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, afMode);
         }
+    }
+
+    private static boolean isExposureSupported(@Nullable CameraCharacteristics cc) {
+        if (cc == null) return false;
+        Range<Integer> range = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        android.util.Rational step = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+        return range != null && step != null
+                && RoundVideoFocusMath.isExposureCompensationSupported(range.getLower(), range.getUpper(), step.floatValue());
+    }
+
+    @NonNull
+    private static float[] readExposureEvBounds(@Nullable CameraCharacteristics cc) {
+        if (cc == null) return new float[]{0f, 0f};
+        Range<Integer> range = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        android.util.Rational step = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+        if (range == null || step == null) return new float[]{0f, 0f};
+        return RoundVideoFocusMath.computeExposureEvBounds(range.getLower(), range.getUpper(), step.floatValue());
+    }
+
+    private static int clampExposureIndex(int index, @Nullable CameraCharacteristics cc) {
+        if (cc == null) return 0;
+        Range<Integer> range = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        if (range == null) return 0;
+        return Math.max(range.getLower(), Math.min(range.getUpper(), index));
+    }
+
+    private boolean hasActiveManualExposure() {
+        return Math.abs(exposureNormalized) > 0.01f || exposureCompensationIndex != 0;
+    }
+
+    private void resetExposureState(boolean notifyCallback) {
+        Handler handler = cameraHandler;
+        if (handler != null) {
+            handler.removeCallbacks(exposureRelockRunnable);
+        }
+        boolean changed = exposureCompensationIndex != 0
+                || Math.abs(exposureNormalized) > 0.001f
+                || exposureDragging
+                || exposurePendingRelock;
+        exposureNormalized = 0f;
+        exposureCompensationIndex = 0;
+        exposureDragging = false;
+        exposurePendingRelock = false;
+        if (notifyCallback && changed) {
+            callback.onExposureChanged(0f, 0f);
+        }
+    }
+
+    private void applyExposureNormalized(float normalized, boolean userDragging) {
+        CameraCharacteristics cc = characteristics;
+        if (!active || stopping || switchingCamera || !isExposureSupported(cc)) {
+            return;
+        }
+        Range<Integer> range = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+        android.util.Rational step = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+        if (range == null || step == null) return;
+        float stepEv = step.floatValue();
+        int newIndex = RoundVideoFocusMath.normalizedToCompensationIndex(
+                normalized,
+                range.getLower(),
+                range.getUpper(),
+                stepEv
+        );
+        float newEv = RoundVideoFocusMath.compensationIndexToEv(newIndex, stepEv);
+        boolean wasDragging = exposureDragging;
+        exposureNormalized = normalized;
+        exposureCompensationIndex = newIndex;
+        exposureDragging = userDragging;
+
+        Handler handler = cameraHandler;
+        if (handler != null) {
+            handler.removeCallbacks(exposureRelockRunnable);
+            if (userDragging || Math.abs(normalized) > 0.02f) {
+                handler.removeCallbacks(tapFocusResetRunnable);
+            } else if (tapFocusActive && !tapFocusPermanentLock) {
+                handler.postDelayed(tapFocusResetRunnable, TAP_FOCUS_HOLD_TIMEOUT_MS);
+            }
+            if (tapFocusPermanentLock && tapFocusAeLocked && !userDragging && isAeLockSupported(cc)) {
+                exposurePendingRelock = true;
+                handler.postDelayed(exposureRelockRunnable, EXPOSURE_RELOCK_DELAY_MS);
+            } else if (userDragging) {
+                exposurePendingRelock = false;
+            }
+        }
+        if (captureSession != null && (userDragging || wasDragging || exposureCompensationIndex != 0 || Math.abs(normalized) < 0.02f)) {
+            applyRepeatingRequest(true);
+        }
+        callback.onExposureChanged(exposureNormalized, newEv);
+    }
+
+    private void relockExposureIfPending() {
+        exposurePendingRelock = false;
+        if (!active || stopping || switchingCamera || !tapFocusActive
+                || !tapFocusPermanentLock || !tapFocusAeLocked || exposureDragging) {
+            return;
+        }
+        applyRepeatingRequest(true);
+    }
+
+    private void triggerTapToFocus(float nx, float ny, boolean permanentLock) {
+        CameraCaptureSession session = captureSession;
+        CameraDevice device = cameraDevice;
+        Surface surface = recordingSurface;
+        CameraCharacteristics cameraCharacteristics = characteristics;
+        Size streamSize = recordingSize;
+        Handler handler = cameraHandler;
+        if (!active || stopping || switchingCamera
+                || session == null || device == null || surface == null
+                || cameraCharacteristics == null || streamSize == null || handler == null) {
+            return;
+        }
+        if (!isTapToFocusSupported(cameraCharacteristics)) {
+            return;
+        }
+        Rect activeArray = cameraCharacteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (activeArray == null || activeArray.width() <= 0 || activeArray.height() <= 0) {
+            return;
+        }
+        Integer sensorOrientation = cameraCharacteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        int sensorOrientationDegrees = sensorOrientation == null ? 0 : sensorOrientation;
+        int displayRotation = displayRotationDegrees();
+        boolean frontFacing = activeFacing == RoundVideoSession.CameraFacing.FRONT;
+        boolean usesControlZoom = usesControlZoomRatio(cameraCharacteristics);
+        float hwZoom = usesControlZoom
+                ? clamp(lastAppliedHardwareZoomRatio, 0.25f, 20f)
+                : Math.max(1f, lastAppliedHardwareZoomRatio);
+        float digitalZoom = Math.max(1f, computeCurrentDigitalZoomRatio());
+        MeteringRectangle afRect = RoundVideoFocusMath.createMeteringRectangle(
+                nx,
+                ny,
+                displayRotation,
+                sensorOrientationDegrees,
+                frontFacing,
+                streamSize.getWidth(),
+                streamSize.getHeight(),
+                sourceCropSize,
+                activeArray,
+                hwZoom,
+                usesControlZoom,
+                digitalZoom,
+                RoundVideoFocusMath.DEFAULT_AF_BOX_FRACTION
+        );
+        if (afRect == null) {
+            return;
+        }
+        MeteringRectangle[] afRegions = new MeteringRectangle[]{afRect};
+        Integer maxAeRegions = cameraCharacteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+        MeteringRectangle[] aeRegions = null;
+        if (maxAeRegions != null && maxAeRegions > 0) {
+            MeteringRectangle aeRect = RoundVideoFocusMath.createMeteringRectangle(
+                    nx,
+                    ny,
+                    displayRotation,
+                    sensorOrientationDegrees,
+                    frontFacing,
+                    streamSize.getWidth(),
+                    streamSize.getHeight(),
+                    sourceCropSize,
+                    activeArray,
+                    hwZoom,
+                    usesControlZoom,
+                    digitalZoom,
+                    RoundVideoFocusMath.DEFAULT_AE_BOX_FRACTION
+            );
+            if (aeRect != null) {
+                aeRegions = new MeteringRectangle[]{aeRect};
+            }
+        }
+
+        boolean wasActive = tapFocusActive;
+        int generation = ++tapFocusGeneration;
+        handler.removeCallbacks(tapFocusResetRunnable);
+        resetExposureState(true);
+        tapFocusActive = true;
+        tapFocusPermanentLock = permanentLock;
+        tapFocusAeLocked = permanentLock && isAeLockSupported(cameraCharacteristics);
+        tapFocusAfRegions = afRegions;
+        tapFocusAeRegions = aeRegions;
+        tapFocusCompletionPending = true;
+        tapFocusStartFrameNumber = -1L;
+        tapFocusNx = nx;
+        tapFocusNy = ny;
+
+        try {
+            CameraSelection selection = captureSelection();
+            if (wasActive) {
+                submitTapFocusCancelIfPossible();
+            }
+            int tapAfMode = RoundVideoFocusMath.chooseTapAfMode(
+                    cameraCharacteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+                    activeBackMacro
+            );
+            CaptureRequest.Builder focusRepeating = createRepeatingRequestBuilder(
+                    device,
+                    surface,
+                    selection,
+                    true,
+                    false,
+                    torchVerificationPending
+            );
+            focusRepeating.set(CaptureRequest.CONTROL_AF_MODE, tapAfMode);
+            focusRepeating.set(CaptureRequest.CONTROL_AF_REGIONS, afRegions);
+            if (aeRegions != null) {
+                focusRepeating.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions);
+            }
+            if (tapFocusAeLocked) {
+                focusRepeating.set(CaptureRequest.CONTROL_AE_LOCK, Boolean.TRUE);
+            } else if (isAeLockSupported(cameraCharacteristics)) {
+                focusRepeating.set(CaptureRequest.CONTROL_AE_LOCK, Boolean.FALSE);
+            }
+            focusRepeating.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            repeatingBuilder = focusRepeating;
+            submitRepeatingRequest();
+
+            CaptureRequest.Builder triggerBuilder = createRepeatingRequestBuilder(
+                    device,
+                    surface,
+                    selection,
+                    true,
+                    false,
+                    false
+            );
+            triggerBuilder.set(CaptureRequest.CONTROL_AF_MODE, tapAfMode);
+            triggerBuilder.set(CaptureRequest.CONTROL_AF_REGIONS, afRegions);
+            if (aeRegions != null) {
+                triggerBuilder.set(CaptureRequest.CONTROL_AE_REGIONS, aeRegions);
+            }
+            if (tapFocusAeLocked) {
+                triggerBuilder.set(CaptureRequest.CONTROL_AE_LOCK, Boolean.TRUE);
+            }
+            triggerBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+            triggerBuilder.setTag(new TapFocusTriggerTag(generation));
+            session.capture(triggerBuilder.build(), captureCallback, handler);
+            if (!permanentLock) {
+                handler.postDelayed(tapFocusResetRunnable, TAP_FOCUS_HOLD_TIMEOUT_MS);
+            }
+            callback.onFocusLockChanged(permanentLock, nx, ny);
+            diagnostics.log("tap-to-focus triggered: nx=" + nx
+                    + ", ny=" + ny
+                    + ", permanentLock=" + permanentLock
+                    + ", aeLock=" + tapFocusAeLocked
+                    + ", rect=" + afRect.getRect()
+                    + ", generation=" + generation);
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+            diagnostics.log("tap-to-focus request rejected: " + e);
+            resetTapFocusState();
+        }
+    }
+
+    private void resetTapFocusIfCurrent(int generation) {
+        if (!active || stopping || switchingCamera || !tapFocusActive
+                || tapFocusPermanentLock || generation != tapFocusGeneration) {
+            return;
+        }
+        if (exposureDragging) {
+            return;
+        }
+        if (hasActiveManualExposure()) {
+            // Release single-shot AF back to continuous video tracking while preserving
+            // user exposure compensation & AE metering region for the rest of the clip.
+            submitTapFocusCancelIfPossible();
+            tapFocusCompletionPending = false;
+            tapFocusAfRegions = null;
+            applyRepeatingRequest(true);
+            return;
+        }
+        submitTapFocusCancelIfPossible();
+        resetTapFocusState();
+        applyRepeatingRequest();
+    }
+
+    private void resetTapFocusState() {
+        Handler handler = cameraHandler;
+        if (handler != null) {
+            handler.removeCallbacks(tapFocusResetRunnable);
+        }
+        boolean wasPermanentLock = tapFocusPermanentLock;
+        float prevNx = tapFocusNx;
+        float prevNy = tapFocusNy;
+        tapFocusGeneration++;
+        tapFocusActive = false;
+        tapFocusPermanentLock = false;
+        tapFocusAeLocked = false;
+        tapFocusAfRegions = null;
+        tapFocusAeRegions = null;
+        tapFocusCompletionPending = false;
+        tapFocusStartFrameNumber = -1L;
+        if (wasPermanentLock) {
+            callback.onFocusLockChanged(false, prevNx, prevNy);
+        }
+    }
+
+    private void submitTapFocusCancelIfPossible() {
+        CameraCaptureSession session = captureSession;
+        CameraDevice device = cameraDevice;
+        Surface surface = recordingSurface;
+        Handler handler = cameraHandler;
+        if (!active || session == null || device == null || surface == null || handler == null) {
+            return;
+        }
+        try {
+            CaptureRequest.Builder cancelBuilder = createRepeatingRequestBuilder(
+                    device,
+                    surface,
+                    captureSelection(),
+                    true,
+                    false,
+                    false
+            );
+            cancelBuilder.set(
+                    CaptureRequest.CONTROL_AF_MODE,
+                    RoundVideoFocusMath.chooseTapAfMode(
+                            characteristics == null ? null : characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+                            activeBackMacro
+                    )
+            );
+            cancelBuilder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+            if (isAeLockSupported(characteristics)) {
+                cancelBuilder.set(CaptureRequest.CONTROL_AE_LOCK, Boolean.FALSE);
+            }
+            session.capture(cancelBuilder.build(), captureCallback, handler);
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) {
+            diagnostics.log("tap-to-focus cancel failed: " + e);
+        }
+    }
+
+    private void checkTapFocusCompletion(@NonNull TotalCaptureResult result) {
+        if (!active || stopping || switchingCamera || !tapFocusActive || !tapFocusCompletionPending) {
+            return;
+        }
+        long startFrame = tapFocusStartFrameNumber;
+        if (startFrame < 0L || result.getFrameNumber() < startFrame) {
+            return;
+        }
+        Integer afState = result.get(CaptureResult.CONTROL_AF_STATE);
+        if (afState == null) {
+            return;
+        }
+        if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                || afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED) {
+            tapFocusCompletionPending = false;
+            boolean locked = afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED;
+            diagnostics.log("tap-to-focus completed: nx=" + tapFocusNx
+                    + ", ny=" + tapFocusNy
+                    + ", locked=" + locked
+                    + ", permanentLock=" + tapFocusPermanentLock
+                    + ", generation=" + tapFocusGeneration
+                    + ", frame=" + result.getFrameNumber());
+            callback.onTapFocusCompleted(tapFocusNx, tapFocusNy, locked, tapFocusPermanentLock);
+        }
+    }
+
+    private static boolean usesControlZoomRatio(@Nullable CameraCharacteristics cameraCharacteristics) {
+        if (cameraCharacteristics == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return false;
+        }
+        Range<Float> range = cameraCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        return range != null && (range.getUpper() > 1.01f || range.getLower() < 0.98f);
+    }
+
+    private static boolean isTapToFocusSupported(@Nullable CameraCharacteristics cameraCharacteristics) {
+        if (cameraCharacteristics == null) {
+            return false;
+        }
+        int[] afModes = cameraCharacteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        Integer maxAfRegions = cameraCharacteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        Float minFocusDistance = cameraCharacteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return RoundVideoFocusMath.supportsTapToFocus(
+                afModes,
+                maxAfRegions == null ? 0 : maxAfRegions,
+                minFocusDistance
+        );
     }
 
     @NonNull
@@ -2401,6 +4514,13 @@ final class RoundVideoCameraController {
         activeCameraResolution = pair.cameraResolution;
         frontSelection = null;
         backSelection = null;
+        backUltraWideSelection = null;
+        backMacroSelection = null;
+        backMacroSupported = false;
+        activeBackMacro = false;
+        requestedBackMacro = false;
+        activeBackMacroDedicated = false;
+        backLogicalMainPhysicalId = null;
         disableDualActive("frame-rate fallback changed stream configuration", error);
         if (glProcessor != null) {
             glProcessor.stop();
@@ -2540,7 +4660,14 @@ final class RoundVideoCameraController {
 
     private void closeCameraAndSurfaces() {
         cancelCommonStartWait();
+        Handler handler = cameraHandler;
+        if (handler != null) {
+            handler.removeCallbacks(applyZoomRunnable);
+            handler.removeCallbacks(deferredZoomRepeatRunnable);
+        }
         switchingCamera = false;
+        switchingBackLens = false;
+        pendingZoomUpdate = false;
         afterClose = AfterClose.NONE;
         // Opens still in flight are superseded: their devices are closed when they arrive.
         mainOpenRequest = null;
@@ -2580,6 +4707,7 @@ final class RoundVideoCameraController {
     }
 
     private void closeCaptureSession() {
+        resetTapFocusState();
         if (captureSession != null) {
             captureSession.close();
             captureSession = null;
@@ -2918,6 +5046,14 @@ final class RoundVideoCameraController {
             this.recording = recording;
             this.cameraResolution = cameraResolution;
             this.cropSize = cropSize;
+        }
+    }
+
+    private static final class TapFocusTriggerTag {
+        final int generation;
+
+        TapFocusTriggerTag(int generation) {
+            this.generation = generation;
         }
     }
 }

@@ -87,6 +87,14 @@ public final class RoundVideoSession {
         }
     }
 
+    /** Zoom execution strategy for round-video capture. */
+    public enum ZoomMode {
+        /** Uses verified Camera2 hardware zoom with automatic OpenGL fallback when ignored. */
+        AUTO,
+        /** Uses OpenGL texture zoom for >= 1x while keeping 0.5x optical/logical lens support. */
+        GL_ONLY
+    }
+
     /** High-level lifecycle state of the session. */
     public enum State {
         /** The session is configured but has not started. */
@@ -149,6 +157,18 @@ public final class RoundVideoSession {
 
         /** Called when the preview renders the first frame from the switched camera. */
         default void onCameraSwitchFirstFrame() {}
+
+        /** Called after tap-to-focus completes or fails to lock on the active camera sensor. */
+        default void onFocusChanged(float nx, float ny, boolean locked) {}
+
+        /** Called when persistent AE/AF lock is engaged or released. */
+        default void onFocusLockStateChanged(boolean aeAfLocked, float nx, float ny) {}
+
+        /** Called when the effective camera zoom ratio changes from controller state or fallback. */
+        default void onZoomRatioChanged(float zoomRatio) {}
+
+        /** Called when camera exposure compensation changes on the active sensor. */
+        default void onExposureChanged(float normalized, float ev) {}
 
         /** Called after a playable snapshot has been attached to the preview TextureView. */
         default void onPreviewReady(long durationMs, long trimStartMs, long trimEndMs) {}
@@ -219,6 +239,7 @@ public final class RoundVideoSession {
         private int videoBitrate;
         private long maximumDurationMs = DEFAULT_MAXIMUM_DURATION_MS;
         private boolean compositionEnabled = true;
+        private ZoomMode zoomMode = ZoomMode.AUTO;
         private Listener listener;
         private OutputListener outputListener;
         private ScreenFlashController screenFlashController;
@@ -268,6 +289,12 @@ public final class RoundVideoSession {
         /** Enables the circular blur, dimming and Telegram overlays. */
         public @NonNull Builder setCompositionEnabled(boolean enabled) {
             compositionEnabled = enabled;
+            return this;
+        }
+
+        /** Sets the zoom strategy used by the camera controller. */
+        public @NonNull Builder setZoomMode(@NonNull ZoomMode mode) {
+            zoomMode = mode;
             return this;
         }
 
@@ -321,6 +348,10 @@ public final class RoundVideoSession {
         private final boolean cameraSwitching;
         private final boolean flashEnabled;
         private final float zoomProgress;
+        private final float zoomRatio;
+        private final float exposureNormalized;
+        private final float exposureEv;
+        private final boolean macroActive;
 
         private StateInfo(
                 State state,
@@ -332,7 +363,11 @@ public final class RoundVideoSession {
                 boolean previewPlaying,
                 boolean cameraSwitching,
                 boolean flashEnabled,
-                float zoomProgress
+                float zoomProgress,
+                float zoomRatio,
+                float exposureNormalized,
+                float exposureEv,
+                boolean macroActive
         ) {
             this.state = state;
             this.recordedDurationMs = recordedDurationMs;
@@ -344,6 +379,10 @@ public final class RoundVideoSession {
             this.cameraSwitching = cameraSwitching;
             this.flashEnabled = flashEnabled;
             this.zoomProgress = zoomProgress;
+            this.zoomRatio = zoomRatio;
+            this.exposureNormalized = exposureNormalized;
+            this.exposureEv = exposureEv;
+            this.macroActive = macroActive;
         }
 
         /** Returns the high-level lifecycle state. */
@@ -376,6 +415,18 @@ public final class RoundVideoSession {
         /** Returns normalized zoom in the inclusive range from zero to one. */
         public float getZoomProgress() { return zoomProgress; }
 
+        /** Returns the active zoom ratio in [minZoom, 10.0]. */
+        public float getZoomRatio() { return zoomRatio; }
+
+        /** Returns normalized exposure compensation in [-1.0, 1.0]. */
+        public float getExposureNormalized() { return exposureNormalized; }
+
+        /** Returns current exposure compensation in EV stops. */
+        public float getExposureEv() { return exposureEv; }
+
+        /** Returns whether rear macro mode is currently active. */
+        public boolean isMacroActive() { return macroActive; }
+
         /** Returns whether recording can be paused now. */
         public boolean canPauseRecording() { return state == State.RECORDING; }
 
@@ -403,7 +454,16 @@ public final class RoundVideoSession {
         private final FrameRate requestedFrameRate;
         private final FrameRate activeFrameRate;
         private final FlashType flashType;
+        private final float minimumZoomRatio;
+        private final float nativeMaximumZoomRatio;
         private final float maximumZoomRatio;
+        private final boolean tapToFocusSupported;
+        private final boolean exposureSupported;
+        private final float minExposureEv;
+        private final float maxExposureEv;
+        private final boolean macroSupported;
+        private final boolean macroActive;
+        private final boolean macroDedicated;
 
         private CameraCapabilities(
                 CameraFacing requestedFacing,
@@ -413,7 +473,16 @@ public final class RoundVideoSession {
                 FrameRate requestedFrameRate,
                 FrameRate activeFrameRate,
                 FlashType flashType,
-                float maximumZoomRatio
+                float minimumZoomRatio,
+                float nativeMaximumZoomRatio,
+                float maximumZoomRatio,
+                boolean tapToFocusSupported,
+                boolean exposureSupported,
+                float minExposureEv,
+                float maxExposureEv,
+                boolean macroSupported,
+                boolean macroActive,
+                boolean macroDedicated
         ) {
             this.requestedFacing = requestedFacing;
             this.activeFacing = activeFacing;
@@ -422,7 +491,16 @@ public final class RoundVideoSession {
             this.requestedFrameRate = requestedFrameRate;
             this.activeFrameRate = activeFrameRate;
             this.flashType = flashType;
+            this.minimumZoomRatio = minimumZoomRatio;
+            this.nativeMaximumZoomRatio = nativeMaximumZoomRatio;
             this.maximumZoomRatio = maximumZoomRatio;
+            this.tapToFocusSupported = tapToFocusSupported;
+            this.exposureSupported = exposureSupported;
+            this.minExposureEv = minExposureEv;
+            this.maxExposureEv = maxExposureEv;
+            this.macroSupported = macroSupported;
+            this.macroActive = macroActive;
+            this.macroDedicated = macroDedicated;
         }
 
         /** Returns the camera requested for the current or next segment. */
@@ -446,11 +524,44 @@ public final class RoundVideoSession {
         /** Returns the flash implementation available for the configured camera. */
         public @NonNull FlashType getFlashType() { return flashType; }
 
-        /** Returns the maximum zoom ratio exposed by the normalized zoom control. */
+        /** Returns the minimum supported zoom ratio (e.g. 0.5f or 0.6f for ultra-wide, else 1.0f). */
+        public float getMinimumZoomRatio() { return minimumZoomRatio; }
+
+        /** Returns whether an ultra-wide (&lt; 1x) rear module is available. */
+        public boolean hasUltraWide() { return minimumZoomRatio < 0.98f; }
+
+        /** Returns the native Telegram zoom ceiling (up to 4x) supported by the active camera. */
+        public float getNativeMaximumZoomRatio() { return nativeMaximumZoomRatio; }
+
+        /** Returns the maximum zoom ratio exposed by the zoom control (10x with digital GL zoom). */
         public float getMaximumZoomRatio() { return maximumZoomRatio; }
 
-        /** Returns whether the configured camera supports zoom. */
-        public boolean isZoomSupported() { return maximumZoomRatio > 1f; }
+        /** Returns whether the active camera natively supports hardware zoom buttons. */
+        public boolean hasNativeZoom() { return nativeMaximumZoomRatio >= 1.2f || hasUltraWide(); }
+
+        /** Returns whether zoom control is supported (always true with GL extended zoom). */
+        public boolean isZoomSupported() { return maximumZoomRatio > 1f || minimumZoomRatio < 1f; }
+
+        /** Returns whether the active camera supports tap-to-focus metering regions. */
+        public boolean isTapToFocusSupported() { return tapToFocusSupported; }
+
+        /** Returns whether Camera2 EV exposure compensation is supported. */
+        public boolean isExposureSupported() { return exposureSupported; }
+
+        /** Returns minimum UI EV stop (<= 0). */
+        public float getMinExposureEv() { return minExposureEv; }
+
+        /** Returns maximum UI EV stop (>= 0). */
+        public float getMaxExposureEv() { return maxExposureEv; }
+
+        /** Returns whether a rear macro lens or close-focus macro mode is supported. */
+        public boolean isMacroSupported() { return macroSupported; }
+
+        /** Returns whether rear macro mode is currently active. */
+        public boolean isMacroActive() { return macroActive; }
+
+        /** Returns whether macro uses a dedicated physical/discrete lens rather than main AF fallback. */
+        public boolean isMacroDedicated() { return macroDedicated; }
     }
 
     /** Immutable description of the completed output file. */
@@ -517,6 +628,7 @@ public final class RoundVideoSession {
     private final CameraResolution requestedCameraResolution;
     private final FrameRate requestedFrameRate;
     private final boolean compositionEnabled;
+    private final ZoomMode zoomMode;
     private final long maximumDurationMs;
 
     private State state = State.IDLE;
@@ -525,8 +637,20 @@ public final class RoundVideoSession {
     private CameraResolution activeCameraResolution;
     private FrameRate activeFrameRate;
     private FlashType flashType = FlashType.NONE;
-    private float maximumZoomRatio = 1f;
+    private float minimumZoomRatio = 1f;
+    private float nativeMaximumZoomRatio = 1f;
+    private float maximumZoomRatio = RoundVideoCameraController.EXTENDED_MAXIMUM_ZOOM_RATIO;
+    private boolean tapToFocusSupported;
+    private boolean exposureSupported;
+    private float minExposureEv;
+    private float maxExposureEv;
     private float zoomProgress;
+    private float zoomRatio = 1f;
+    private float exposureNormalized;
+    private float exposureEv;
+    private boolean macroSupported;
+    private boolean macroActive;
+    private boolean macroDedicated;
     private boolean flashEnabled;
     private boolean screenFlashEnabled;
     private boolean cameraSwitching;
@@ -584,12 +708,14 @@ public final class RoundVideoSession {
                 ? this.context.getCacheDir()
                 : builder.outputDirectory;
         requestedFacing = builder.initialFacing;
+        maximumZoomRatio = RoundVideoZoomMath.getMaxZoomRatioForFacing(requestedFacing == CameraFacing.FRONT);
         outputResolution = builder.outputResolution;
         videoBitrate = builder.videoBitrate;
         requestedCameraResolution = builder.cameraResolution;
         requestedFrameRate = builder.frameRate;
         maximumDurationMs = builder.maximumDurationMs;
         compositionEnabled = builder.compositionEnabled;
+        zoomMode = builder.zoomMode;
         listener = builder.listener;
         outputListener = builder.outputListener;
         screenFlashController = builder.screenFlashController;
@@ -601,6 +727,7 @@ public final class RoundVideoSession {
                 + ", cameraMode=" + requestedCameraResolution
                 + ", fps=" + requestedFrameRate.getValue()
                 + ", composition=" + compositionEnabled
+                + ", zoomMode=" + zoomMode
                 + ", facing=" + requestedFacing
                 + ", maxDurationMs=" + maximumDurationMs);
         cameraController = new RoundVideoCameraController(
@@ -611,6 +738,7 @@ public final class RoundVideoSession {
                 requestedCameraResolution,
                 requestedFrameRate,
                 compositionEnabled,
+                zoomMode,
                 diagnostics,
                 cameraCallback
         );
@@ -625,6 +753,7 @@ public final class RoundVideoSession {
             diagnostics.log("start requested");
             createOutputGeneration(true);
             setState(State.STARTING);
+            notifyCapabilities();
             cameraController.startSegment(writer, 0, requestedFacing);
             return true;
         } catch (Exception e) {
@@ -734,6 +863,14 @@ public final class RoundVideoSession {
         diagnostics.log("camera facing requested: " + requestedFacing + " -> " + facing
                 + ", state=" + state);
         requestedFacing = facing;
+        minimumZoomRatio = 1f;
+        nativeMaximumZoomRatio = 1f;
+        maximumZoomRatio = RoundVideoZoomMath.getMaxZoomRatioForFacing(facing == CameraFacing.FRONT);
+        if (facing == CameraFacing.FRONT) {
+            macroSupported = false;
+            macroActive = false;
+            macroDedicated = false;
+        }
         if (state == State.RECORDING || state == State.STARTING) {
             disableCameraEffects();
             cameraSwitching = cameraController.setCameraFacing(facing);
@@ -746,10 +883,61 @@ public final class RoundVideoSession {
     /** Applies normalized camera zoom in the inclusive range from zero to one. */
     @MainThread
     public boolean setZoom(float progress) {
+        float clamped = clamp(progress, 0f, 1f);
+        return setZoomRatio(1f + clamped * (maximumZoomRatio - 1f));
+    }
+
+    /** Applies camera + digital GL zoom ratio in the inclusive range [minimumZoomRatio, maxZoomRatio]. */
+    @MainThread
+    public boolean setZoomRatio(float ratio) {
         requireMainThread();
-        if (state != State.RECORDING || cameraSwitching) return false;
-        zoomProgress = clamp(progress, 0f, 1f);
-        return cameraController.setZoom(zoomProgress);
+        if ((state != State.RECORDING && state != State.STARTING && state != State.RESUMING) || cameraSwitching) {
+            return false;
+        }
+        float minZoom = Math.min(1f, minimumZoomRatio);
+        zoomRatio = clamp(ratio, minZoom, maximumZoomRatio);
+        zoomProgress = maximumZoomRatio <= 1f
+                ? 0f
+                : clamp((zoomRatio - 1f) / (maximumZoomRatio - 1f), 0f, 1f);
+        return cameraController.setZoomRatio(zoomRatio);
+    }
+
+    /** Switches the rear camera into or out of macro mode (physical lens or main AF fallback). */
+    @MainThread
+    public boolean setMacroEnabled(boolean enabled) {
+        requireMainThread();
+        if ((state != State.RECORDING && state != State.STARTING && state != State.RESUMING) || cameraSwitching) {
+            return false;
+        }
+        if (enabled && !macroSupported) {
+            return false;
+        }
+        if (macroActive == enabled) {
+            return true;
+        }
+        macroActive = enabled;
+        boolean accepted = cameraController.setMacroEnabled(enabled);
+        if (!accepted) {
+            macroActive = !enabled;
+            return false;
+        }
+        notifyCapabilities();
+        notifyState();
+        return true;
+    }
+
+    /** Adjusts Camera2 AE exposure compensation normalized within [-1f..+1f]. */
+    @MainThread
+    public boolean setExposureNormalized(float normalized, boolean userDragging) {
+        requireMainThread();
+        if (state != State.RECORDING || cameraSwitching || !exposureSupported) {
+            return false;
+        }
+        if (Float.isNaN(normalized) || Float.isInfinite(normalized)) {
+            return false;
+        }
+        float clamped = clamp(normalized, -1f, 1f);
+        return cameraController.setExposureNormalized(clamped, userDragging);
     }
 
     /** Enables the rear torch or requests front-camera screen flash. */
@@ -767,6 +955,46 @@ public final class RoundVideoSession {
         }
         notifyState();
         return true;
+    }
+
+    /** Triggers one-shot Camera2 tap-to-focus and metering at normalized preview coordinates. */
+    @MainThread
+    public boolean focusAtNormalizedPoint(float nx, float ny) {
+        requireMainThread();
+        if (state != State.RECORDING || cameraSwitching || !tapToFocusSupported) {
+            return false;
+        }
+        if (Float.isNaN(nx) || Float.isNaN(ny) || Float.isInfinite(nx) || Float.isInfinite(ny)) {
+            return false;
+        }
+        float clampedX = clamp(nx, 0f, 1f);
+        float clampedY = clamp(ny, 0f, 1f);
+        return cameraController.focusAtNormalizedPoint(clampedX, clampedY);
+    }
+
+    /** Triggers persistent AE/AF lock at normalized preview coordinates until unlocked. */
+    @MainThread
+    public boolean focusAndLockAtNormalizedPoint(float nx, float ny) {
+        requireMainThread();
+        if (state != State.RECORDING || cameraSwitching || !tapToFocusSupported) {
+            return false;
+        }
+        if (Float.isNaN(nx) || Float.isNaN(ny) || Float.isInfinite(nx) || Float.isInfinite(ny)) {
+            return false;
+        }
+        float clampedX = clamp(nx, 0f, 1f);
+        float clampedY = clamp(ny, 0f, 1f);
+        return cameraController.focusAndLockAtNormalizedPoint(clampedX, clampedY);
+    }
+
+    /** Unlocks persistent AE/AF focus back to continuous auto-focus and exposure. */
+    @MainThread
+    public boolean unlockFocus() {
+        requireMainThread();
+        if (state != State.RECORDING || cameraSwitching) {
+            return false;
+        }
+        return cameraController.unlockFocus();
     }
 
     /** Finalizes the selected recording and optionally removes its audio track. */
@@ -926,6 +1154,52 @@ public final class RoundVideoSession {
                 }
 
                 @Override
+                public void onTapFocusCompleted(float nx, float ny, boolean locked, boolean permanentLock) {
+                    mainHandler.post(() -> {
+                        if (state == State.RECORDING && !cameraSwitching) {
+                            listener.onFocusChanged(nx, ny, locked);
+                        }
+                    });
+                }
+
+                @Override
+                public void onFocusLockChanged(boolean permanentLocked, float nx, float ny) {
+                    mainHandler.post(() -> {
+                        if (!isTerminalState()) {
+                            listener.onFocusLockStateChanged(permanentLocked, nx, ny);
+                        }
+                    });
+                }
+
+                @Override
+                public void onZoomRatioCorrected(float effectiveZoomRatio) {
+                    mainHandler.post(() -> {
+                        if (isTerminalState()) return;
+                        float minZoom = Math.min(1f, minimumZoomRatio);
+                        float clamped = clamp(effectiveZoomRatio, minZoom, maximumZoomRatio);
+                        if (Math.abs(zoomRatio - clamped) > 0.005f) {
+                            zoomRatio = clamped;
+                            zoomProgress = maximumZoomRatio <= 1f
+                                    ? 0f
+                                    : clamp((zoomRatio - 1f) / (maximumZoomRatio - 1f), 0f, 1f);
+                            listener.onZoomRatioChanged(zoomRatio);
+                            notifyState();
+                        }
+                    });
+                }
+
+                @Override
+                public void onExposureChanged(float normalized, float ev) {
+                    mainHandler.post(() -> {
+                        if (isTerminalState()) return;
+                        exposureNormalized = normalized;
+                        exposureEv = ev;
+                        listener.onExposureChanged(normalized, ev);
+                        notifyState();
+                    });
+                }
+
+                @Override
                 public void onRecordingStopped() {
                     mainHandler.post(RoundVideoSession.this::handleRecordingStopped);
                 }
@@ -949,10 +1223,28 @@ public final class RoundVideoSession {
         activeFacing = info.facing;
         activeCameraResolution = info.cameraResolution;
         activeFrameRate = info.frameRate;
-        maximumZoomRatio = info.maximumZoomRatio;
+        minimumZoomRatio = info.minimumZoomRatio;
+        nativeMaximumZoomRatio = info.maximumZoomRatio;
+        maximumZoomRatio = Math.max(1f, info.extendedMaximumZoomRatio);
         flashType = info.facing == CameraFacing.FRONT
                 ? screenFlashController == null ? FlashType.NONE : FlashType.SCREEN
                 : info.torchAvailable ? FlashType.TORCH : FlashType.NONE;
+        tapToFocusSupported = info.tapToFocusSupported;
+        exposureSupported = info.exposureSupported;
+        minExposureEv = info.minExposureEv;
+        maxExposureEv = info.maxExposureEv;
+        macroSupported = info.macroSupported;
+        macroActive = info.macroActive;
+        macroDedicated = info.macroDedicated;
+        float minZoom = Math.min(1f, minimumZoomRatio);
+        float clampedZoom = clamp(zoomRatio, minZoom, maximumZoomRatio);
+        if (Math.abs(clampedZoom - zoomRatio) > 0.005f) {
+            zoomRatio = clampedZoom;
+            zoomProgress = maximumZoomRatio <= 1f
+                    ? 0f
+                    : clamp((zoomRatio - 1f) / (maximumZoomRatio - 1f), 0f, 1f);
+            listener.onZoomRatioChanged(zoomRatio);
+        }
         notifyCapabilities();
         diagnostics.log("camera configured: facing=" + info.facing
                 + ", mode=" + info.cameraResolution
@@ -960,6 +1252,10 @@ public final class RoundVideoSession {
                 + ", fps=" + info.frameRate.getValue()
                 + ", maxZoom=" + maximumZoomRatio
                 + ", flash=" + flashType
+                + ", tapFocus=" + tapToFocusSupported
+                + ", macroSupported=" + macroSupported
+                + ", macroActive=" + macroActive
+                + ", macroDedicated=" + macroDedicated
                 + ", switch=" + cameraSwitch);
         if (cameraSwitch || cameraSwitching) {
             cameraSwitching = false;
@@ -1421,7 +1717,11 @@ public final class RoundVideoSession {
                 previewPlaying,
                 cameraSwitching,
                 flashEnabled,
-                zoomProgress
+                zoomProgress,
+                zoomRatio,
+                exposureNormalized,
+                exposureEv,
+                macroActive
         );
     }
 
@@ -1434,15 +1734,30 @@ public final class RoundVideoSession {
                 requestedFrameRate,
                 activeFrameRate,
                 flashType,
-                maximumZoomRatio
+                minimumZoomRatio,
+                nativeMaximumZoomRatio,
+                maximumZoomRatio,
+                tapToFocusSupported,
+                exposureSupported,
+                minExposureEv,
+                maxExposureEv,
+                macroSupported,
+                macroActive,
+                macroDedicated
         ));
     }
 
     private void disableCameraEffects() {
         zoomProgress = 0f;
+        zoomRatio = 1f;
         flashEnabled = false;
-        cameraController.setZoom(0f);
+        exposureNormalized = 0f;
+        exposureEv = 0f;
+        macroActive = false;
+        cameraController.setZoomRatio(1f);
         cameraController.setTorchEnabled(false);
+        cameraController.setExposureNormalized(0f, false);
+        cameraController.setMacroEnabled(false);
         setScreenFlashEnabled(false);
     }
 

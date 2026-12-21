@@ -80,18 +80,22 @@ public class SubscriptionsManager {
     }
 
     public void update(@NonNull String[] defaultUrls, @Nullable Runnable onComplete) {
+        update(defaultUrls, false, onComplete);
+    }
+
+    public void update(@NonNull String[] defaultUrls, boolean force, @Nullable Runnable onComplete) {
         queue.postRunnable(() -> {
             migrateLegacyContent();
             var urls = new LinkedHashSet<String>();
             long now = System.currentTimeMillis();
             for (var metadata : getSubscriptions()) {
-                if (now >= metadata.expires || !getFileForUrl(metadata.url).exists()) {
+                if (force || now >= metadata.expires || !getFileForUrl(metadata.url).exists()) {
                     urls.add(metadata.url);
                 }
             }
             synchronized (lock) {
                 for (var url : defaultUrls) {
-                    if (!prefs.contains(KEY_METADATA + url) && !prefs.contains(KEY_REDIRECT + url)) {
+                    if (force || (!prefs.contains(KEY_METADATA + url) && !prefs.contains(KEY_REDIRECT + url))) {
                         urls.add(url);
                     }
                 }
@@ -103,6 +107,14 @@ public class SubscriptionsManager {
                 onComplete.run();
             }
         });
+    }
+
+    public int getTotalRulesCount() {
+        int total = 0;
+        for (var metadata : getSubscriptions()) {
+            total += Math.max(0, metadata.rulesCount);
+        }
+        return total;
     }
 
     private void migrateLegacyContent() {

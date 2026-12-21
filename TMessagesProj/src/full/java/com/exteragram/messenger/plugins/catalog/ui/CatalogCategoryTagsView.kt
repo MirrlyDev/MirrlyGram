@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.exteragram.messenger.plugins.catalog.PluginCategory
 import org.telegram.messenger.AndroidUtilities
 import org.telegram.messenger.AndroidUtilities.dp
+import org.telegram.messenger.AndroidUtilities.dpf2
 import org.telegram.messenger.LocaleController
 import org.telegram.ui.ActionBar.Theme
 import org.telegram.ui.Components.Text
@@ -34,7 +35,8 @@ import org.telegram.ui.Components.Text
 class CatalogCategoryTagsView(
     context: Context,
     private val resourcesProvider: Theme.ResourcesProvider?,
-) : View(context) {
+) : View(context), Theme.Colorable {
+
     private class Tag(val category: PluginCategory, val text: Text, val icon: Drawable?) {
         var color = 0
         var compact = false
@@ -43,7 +45,12 @@ class CatalogCategoryTagsView(
             get() = if (compact) dp(PADDING_START * 2 + ICON_SIZE) else fullWidth
     }
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpf2(0.8f)
+    }
+    private val edgeFader = org.telegram.ui.MirrlyUiKit.FadingEdgeHelper()
     private var tags: List<Tag> = emptyList()
 
     fun setCategories(categories: List<PluginCategory>) {
@@ -54,7 +61,7 @@ class CatalogCategoryTagsView(
         tags = categories.map { category ->
             Tag(
                 category,
-                Text(LocaleController.getString(category.titleRes).uppercase(), 10f, AndroidUtilities.bold()),
+                Text(LocaleController.getString(category.titleRes), 11f, AndroidUtilities.bold()),
                 ContextCompat.getDrawable(context, category.iconRes)?.mutate(),
             )
         }
@@ -62,7 +69,7 @@ class CatalogCategoryTagsView(
         requestLayout()
     }
 
-    private fun updateColors() {
+    override fun updateColors() {
         for (tag in tags) {
             tag.color = Theme.getColor(tag.category.colorKey, resourcesProvider)
             tag.icon?.colorFilter = PorterDuffColorFilter(tag.color, PorterDuff.Mode.SRC_IN)
@@ -86,16 +93,23 @@ class CatalogCategoryTagsView(
         val isRTL = LocaleController.isRTL
         val height = dp(HEIGHT).toFloat()
         val radius = dp(RADIUS).toFloat()
-        val dark = Theme.isCurrentThemeDark()
-        var x = if (isRTL) measuredWidth.toFloat() else 0f
-        canvas.save()
+        val dark = resourcesProvider?.isDark ?: Theme.isCurrentThemeDark()
+        val overflowing = measuredWidth > 0 && totalWidth() > measuredWidth
+        val layerSave = if (overflowing) {
+            canvas.saveLayer(0f, 0f, measuredWidth.toFloat(), measuredHeight.toFloat(), null)
+        } else {
+            canvas.save()
+        }
         canvas.clipRect(0, 0, measuredWidth, measuredHeight)
+        var x = if (isRTL) measuredWidth.toFloat() else 0f
         for (tag in tags) {
             val width = tag.width
             val left = if (isRTL) x - width else x
-            paint.color = Theme.multAlpha(tag.color, if (dark) .20f else .10f)
-            AndroidUtilities.rectTmp.set(left, 0f, left + width, height)
-            canvas.drawRoundRect(AndroidUtilities.rectTmp, radius, radius, paint)
+            fillPaint.color = Theme.multAlpha(tag.color, if (dark) .18f else .10f)
+            strokePaint.color = Theme.multAlpha(tag.color, if (dark) .28f else .20f)
+            AndroidUtilities.rectTmp.set(left + 0.5f, 0.5f, left + width - 0.5f, height - 0.5f)
+            canvas.drawRoundRect(AndroidUtilities.rectTmp, radius, radius, fillPaint)
+            canvas.drawRoundRect(AndroidUtilities.rectTmp, radius, radius, strokePaint)
 
             val iconCenterX = if (tag.compact) {
                 left + width / 2f
@@ -106,7 +120,12 @@ class CatalogCategoryTagsView(
             }
             tag.icon?.let {
                 val half = dp(ICON_DRAW_SIZE) / 2
-                it.setBounds((iconCenterX - half).toInt(), (height / 2f - half).toInt(), (iconCenterX + half).toInt(), (height / 2f + half).toInt())
+                it.setBounds(
+                    (iconCenterX - half).toInt(),
+                    (height / 2f - half).toInt(),
+                    (iconCenterX + half).toInt(),
+                    (height / 2f + half).toInt()
+                )
                 it.draw(canvas)
             }
             if (!tag.compact) {
@@ -119,16 +138,29 @@ class CatalogCategoryTagsView(
             }
             x = if (isRTL) left - dp(GAP) else left + width + dp(GAP)
         }
-        canvas.restore()
+        if (overflowing) {
+            edgeFader.drawHorizontalEdges(
+                canvas,
+                0f,
+                0f,
+                measuredWidth.toFloat(),
+                measuredHeight.toFloat(),
+                dp(16f).toFloat(),
+                if (isRTL) 1f else 0f,
+                dp(16f).toFloat(),
+                if (isRTL) 0f else 1f
+            )
+        }
+        canvas.restoreToCount(layerSave)
     }
 
     companion object {
-        const val HEIGHT = 18f
-        private const val RADIUS = 5f
-        private const val GAP = 4f
-        private const val PADDING_START = 5f
-        private const val PADDING_END = 6f
-        private const val ICON_SIZE = 11f
-        private const val ICON_DRAW_SIZE = 16f
+        const val HEIGHT = 22f
+        private const val RADIUS = 9f
+        private const val GAP = 6f
+        private const val PADDING_START = 6f
+        private const val PADDING_END = 8f
+        private const val ICON_SIZE = 12f
+        private const val ICON_DRAW_SIZE = 15f
     }
 }

@@ -326,6 +326,8 @@ public class ChatActivityEnterView extends FrameLayout implements
 
         default void didPressSuggestionButton() {}
 
+        default void didPressMirrlyBotPostButton(View anchor) {}
+
         void needStartRecordVideo(int state, boolean notify, int scheduleDate, int scheduleRepeatPeriod, int ttl, long effectId, long stars);
 
         void toggleVideoRecordingPause();
@@ -765,6 +767,8 @@ public class ChatActivityEnterView extends FrameLayout implements
     private ImageView scheduledButton;
     @Nullable
     private ImageView giftButton;
+    @Nullable
+    private ImageView mirrlyBotPostButton;
     private boolean scheduleButtonHidden;
     private AnimatorSet scheduledButtonAnimation;
     @Nullable
@@ -4215,6 +4219,23 @@ public class ChatActivityEnterView extends FrameLayout implements
                         updateFieldHint(true);
                     }
                 });
+
+                mirrlyBotPostButton = new ImageView(context);
+                mirrlyBotPostButton.setImageResource(R.drawable.msg_folders_bots);
+                mirrlyBotPostButton.setScaleType(ImageView.ScaleType.CENTER);
+                ThemeBind.colorFilter(mirrlyBotPostButton, Theme.key_glass_defaultIcon, resourcesProvider, PorterDuff.Mode.MULTIPLY);
+                ThemeBind.selectorBackground(mirrlyBotPostButton, Theme.createSelectorDrawable(getThemedColor(Theme.key_listSelector)), null, ThemeBind.of(Theme.key_listSelector), resourcesProvider);
+                mirrlyBotPostButton.setContentDescription(getString(R.string.MirrlyBotPostComposerDesc));
+                mirrlyBotPostButton.setVisibility(GONE);
+                attachLayout.addView(mirrlyBotPostButton, 0, LayoutHelper.createLinear(DEFAULT_HEIGHT, DEFAULT_HEIGHT));
+                mirrlyBotPostButton.setOnClickListener(v -> {
+                    if (adjustPanLayoutHelper != null && adjustPanLayoutHelper.animationInProgress() || attachLayoutPaddingAlpha == 0f) {
+                        return;
+                    }
+                    if (delegate != null) {
+                        delegate.didPressMirrlyBotPostButton(mirrlyBotPostButton);
+                    }
+                });
             }
 
             attachButton = new ImageView(context) {
@@ -4419,6 +4440,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                                     });
                                     return true;
                                 }
+                                if (maybeConfirmRoundVideoSend(200)) {
+                                    return true;
+                                }
                                 delegate.needStartRecordVideo(1, true, 0, 0, voiceOnce ? 0x7FFFFFFF : 0, effectId, 0);
                                 sendButton.setEffect(effectId = 0);
                             } else {
@@ -4444,6 +4468,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                                     AlertsCreator.ensurePaidMessageConfirmation(currentAccount, dialog_id, 1, payStars -> {
                                         sendMessageInternal(true, 0, 0, payStars, false);
                                     });
+                                    return true;
+                                }
+                                if (maybeConfirmVoiceSend(200)) {
                                     return true;
                                 }
                                 MediaController.getInstance().stopRecording(isInScheduleMode() ? 3 : 1, true, 0, voiceOnce, 0);
@@ -4566,6 +4593,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                                     });
                                     return true;
                                 }
+                                if (maybeConfirmRoundVideoSend(shouldDrawBackground ? 500 : 0)) {
+                                    return true;
+                                }
                                 delegate.needStartRecordVideo(1, true, 0, 0, voiceOnce ? 0x7FFFFFFF : 0, effectId, 0);
                                 sendButton.setEffect(effectId = 0);
                             } else if (dictHoldMode) {
@@ -4587,6 +4617,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                                     AlertsCreator.ensurePaidMessageConfirmation(currentAccount, dialog_id, 1, payStars -> {
                                         sendMessageInternal(true, 0, 0, payStars, false);
                                     });
+                                    return true;
+                                }
+                                if (maybeConfirmVoiceSend(shouldDrawBackground ? 500 : 0)) {
                                     return true;
                                 }
                                 if (recordingAudioVideo && isInScheduleMode()) {
@@ -6365,7 +6398,7 @@ public class ChatActivityEnterView extends FrameLayout implements
         }, 100);
         // [DICTATION] no red lid animation: the strip turns into stardust that streams into the bin (it bounces as the last grains enter), then the bin cross-morphs into the smiley
         try {
-            recordDeleteImageView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(recordDeleteImageView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         } catch (Exception ignore) {}
         if (controlsView != null) controlsView.invalidate();
         // [VOICE-TRASH] the lid opens right away (before the first grains arrive), then the suction progress takes over
@@ -6709,7 +6742,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             }
             if (delegate.getSendAsPeers() != null) {
                 try {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(v, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                 } catch (Exception ignored) {
                 }
                 if (senderSelectPopupWindow != null) {
@@ -6902,7 +6935,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                                                 if (!performedHapticFeedback && value >= endY) {
                                                     performedHapticFeedback = true;
                                                     try {
-                                                        avatar.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                                                        org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(avatar, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                                                     } catch (Exception ignored) {
                                                     }
                                                 }
@@ -7479,7 +7512,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             sendPopupWindow.dimBehind();
             sendButton.invalidate();
             try {
-                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(view, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
             } catch (Exception ignore) {}
 
             return true;
@@ -7777,7 +7810,7 @@ public class ChatActivityEnterView extends FrameLayout implements
         messageSendPreview.show();
 
         try {
-            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+            org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(view, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
         } catch (Exception ignore) {}
 
         return false;
@@ -12033,6 +12066,83 @@ public class ChatActivityEnterView extends FrameLayout implements
         return false;
     }
 
+    private boolean maybeConfirmRoundVideoSend(int finishDelayMs) {
+        if (parentActivity == null || !org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(
+                org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_ROUND_VIDEO,
+                dialog_id,
+                org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())) {
+            return false;
+        }
+        if (slideText != null) {
+            slideText.setEnabled(false);
+        }
+        delegate.toggleVideoRecordingPause();
+        org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                parentActivity,
+                resourcesProvider,
+                R.drawable.outline_attach_camera_24,
+                LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                LocaleController.getString(R.string.MirrlyConfirmRoundMessage),
+                () -> {
+                    delegate.needStartRecordVideo(1, true, 0, 0, voiceOnce ? 0x7FFFFFFF : 0, effectId, 0);
+                    sendButton.setEffect(effectId = 0);
+                    recordingAudioVideo = false;
+                    messageTransitionIsRunning = false;
+                    AndroidUtilities.runOnUIThread(moveToSendStateRunnable = () -> {
+                        moveToSendStateRunnable = null;
+                        updateRecordInterface(RECORD_STATE_SENDING, true);
+                    }, finishDelayMs);
+                },
+                () -> {
+                    delegate.needStartRecordVideo(2, true, 0, 0, voiceOnce ? 0x7FFFFFFF : 0, effectId, 0);
+                    sendButton.setEffect(effectId = 0);
+                    millisecondsRecorded = 0;
+                    recordingAudioVideo = false;
+                    messageTransitionIsRunning = false;
+                    updateRecordInterface(RECORD_STATE_CANCEL_BY_GESTURE, true);
+                }
+        );
+        return true;
+    }
+
+    private boolean maybeConfirmVoiceSend(int finishDelayMs) {
+        if (isInScheduleMode() || parentActivity == null || !org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(
+                org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_VOICE,
+                dialog_id,
+                org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())) {
+            return false;
+        }
+        MediaController.getInstance().toggleRecordingPause(voiceOnce);
+        delegate.needStartRecordAudio(0);
+        if (slideText != null) {
+            slideText.setEnabled(false);
+        }
+        org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                parentActivity,
+                resourcesProvider,
+                R.drawable.msg_voice_unmuted,
+                LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                LocaleController.getString(R.string.MirrlyConfirmVoiceMessage),
+                () -> {
+                    MediaController.getInstance().stopRecording(1, true, 0, voiceOnce, 0);
+                    recordingAudioVideo = false;
+                    messageTransitionIsRunning = false;
+                    AndroidUtilities.runOnUIThread(moveToSendStateRunnable = () -> {
+                        moveToSendStateRunnable = null;
+                        updateRecordInterface(RECORD_STATE_SENDING, true);
+                    }, finishDelayMs);
+                },
+                () -> {
+                    MediaController.getInstance().stopRecording(0, false, 0, voiceOnce, 0);
+                    millisecondsRecorded = 0;
+                    recordingAudioVideo = false;
+                    messageTransitionIsRunning = false;
+                    updateRecordInterface(RECORD_STATE_CANCEL_BY_GESTURE, true);
+                }
+        );
+        return true;
+    }
+
     public static boolean checkPremiumAnimatedEmoji(int currentAccount, long dialogId, BaseFragment parentFragment, FrameLayout container, CharSequence message) {
         if (message == null || parentFragment == null) {
             return false;
@@ -12198,7 +12308,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             if (captionLimitView != null) {
                 AndroidUtilities.shakeViewSpring(captionLimitView, 3.5f);
                 try {
-                    captionLimitView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(captionLimitView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                 } catch (Exception ignored) {
                 }
             }
@@ -12234,7 +12344,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             if (captionLimitView != null) {
                 AndroidUtilities.shakeViewSpring(captionLimitView, 3.5f);
                 try {
-                    captionLimitView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
+                    org.telegram.messenger.mirrly.MirrlyHaptics.performHapticFeedback(captionLimitView, HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING, org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI);
                 } catch (Exception ignored) {}
             }
 
@@ -13390,6 +13500,9 @@ public class ChatActivityEnterView extends FrameLayout implements
                 layoutParams.rightMargin = dp(50);
             }
             if (suggestButtonVisible) {
+                layoutParams.rightMargin += dp(48);
+            }
+            if (mirrlyBotPostButton != null && mirrlyBotPostButton.getVisibility() == VISIBLE) {
                 layoutParams.rightMargin += dp(48);
             }
         } else {
@@ -15232,16 +15345,19 @@ public class ChatActivityEnterView extends FrameLayout implements
         if (view == null || view.getVisibility() != VISIBLE || view.getWidth() <= 0 || view.getHeight() <= 0) {
             return baseIcon;
         }
-        final int color = GlassContrastHelper.estimateIconAdaptiveColor(
+        final int target = GlassContrastHelper.estimateIconAdaptiveColor(
                 view, sampleTarget, glassBgColor, baseIcon,
                 backdropSource, backdropDrawable, viewportW, viewportH, fallbackBgLuma,
                 resourcesProvider, false, liquidShaderActive
         );
-        if (perViewAdaptiveFilters[slot] == null || perViewAdaptiveColors[slot] != color) {
-            perViewAdaptiveColors[slot] = color;
-            perViewAdaptiveFilters[slot] = new PorterDuffColorFilter(color, PorterDuff.Mode.SRC_IN);
-        }
+        final int prev = perViewAdaptiveColors[slot];
+        final int color = prev != 0 ? GlassContrastHelper.stepAdaptiveColor(prev, target, 16L) : target;
+        perViewAdaptiveColors[slot] = color;
+        perViewAdaptiveFilters[slot] = GlassContrastHelper.getCachedSrcInFilter(color);
         view.setColorFilter(perViewAdaptiveFilters[slot]);
+        if (color != target) {
+            view.postInvalidateOnAnimation();
+        }
         if (slot == 9 && view.getDrawable() instanceof CombinedDrawable) {
             Drawable calBg = ((CombinedDrawable) view.getDrawable()).getBackground();
             if (calBg != null) {
@@ -15262,7 +15378,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             boolean liquidShaderActive,
             boolean resetToBase
     ) {
-        if (resetToBase) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()) {
             applyAdaptiveGlassContrast(0f);
             return;
         }
@@ -15279,14 +15395,10 @@ public class ChatActivityEnterView extends FrameLayout implements
                     viewportW, viewportH, fallbackBgLuma, resourcesProvider,
                     false, false, liquidShaderActive, enterAdaptiveBand
             );
-            final float underCenter = GlassContrastHelper.estimateUnderlyingLuminanceInBand(
-                    messageEditText, sampleTarget,
-                    0f, 0f, bandSpan, messageEditText.getHeight(),
-                    backdropSource, backdropDrawable, viewportW, viewportH, fallbackBgLuma, resourcesProvider
-            );
-            final float centerWcag = GlassContrastHelper.computeCompositeWcagLuminance(glassBgColor, underCenter);
-            final int adaptedHint = GlassContrastHelper.resolveAdaptiveColorFromWcag(baseHint, centerWcag, true, false);
-            final int adaptedCursor = GlassContrastHelper.resolveAdaptiveColorFromWcag(baseCursor, centerWcag, false, false);
+            final float centerWcag = enterAdaptiveBand.avgWcagLuma;
+            final int adaptedHint = GlassContrastHelper.resolveAdaptiveColorFromWcag(
+                    baseHint, centerWcag, messageEditText.getHintTextColors() != null ? messageEditText.getCurrentHintTextColor() : 0, true, false);
+            final int adaptedCursor = GlassContrastHelper.resolveAdaptiveColorFromWcag(baseCursor, centerWcag, 0, false, false);
             messageEditText.setTextColor(enterAdaptiveBand.solidColor);
             messageEditText.setHintTextColor(adaptedHint);
             messageEditText.setCursorColor(adaptedCursor);
@@ -15294,30 +15406,27 @@ public class ChatActivityEnterView extends FrameLayout implements
 
             if (enterAdaptiveBand.useGradient && enterAdaptiveBand.gradientWidth > 0) {
                 final int n = GlassContrastHelper.HorizontalAdaptiveBand.SAMPLE_COUNT;
-                boolean changed = enterGradientShader == null || Math.abs(enterGradientWidth - enterAdaptiveBand.gradientWidth) > 2;
+                boolean changed = enterGradientShader == null;
                 if (enterGradientColors == null) {
                     enterGradientColors = new int[n];
                     enterGradientPositions = new float[n];
                     changed = true;
                 }
-                if (!changed) {
-                    for (int i = 0; i < n; i++) {
-                        if (enterGradientColors[i] != enterAdaptiveBand.colors[i]) {
-                            changed = true;
-                            break;
-                        }
-                    }
+                if (!changed && !GlassContrastHelper.areGradientColorsClose(enterGradientColors, enterAdaptiveBand.colors)) {
+                    changed = true;
                 }
+                enterGradientWidth = Math.max(1, enterAdaptiveBand.gradientWidth);
                 if (changed) {
                     System.arraycopy(enterAdaptiveBand.colors, 0, enterGradientColors, 0, n);
                     System.arraycopy(enterAdaptiveBand.positions, 0, enterGradientPositions, 0, n);
-                    enterGradientWidth = Math.max(1, enterAdaptiveBand.gradientWidth);
-                    enterGradientShader = new LinearGradient(0f, 0f, enterGradientWidth, 0f,
+                    enterGradientShader = new LinearGradient(0f, 0f, 1f, 0f,
                             enterGradientColors, enterGradientPositions, Shader.TileMode.CLAMP);
                     if (enterGradientMatrix == null) {
                         enterGradientMatrix = new Matrix();
                     }
                 }
+                enterGradientMatrix.setScale(enterGradientWidth, 1f);
+                enterGradientShader.setLocalMatrix(enterGradientMatrix);
                 messageEditText.getPaint().setShader(enterGradientShader);
             } else if (messageEditText.getPaint().getShader() != null) {
                 messageEditText.getPaint().setShader(null);
@@ -16138,6 +16247,16 @@ public class ChatActivityEnterView extends FrameLayout implements
                 }
                 notifySilentDrawable.setCrossOut(silent, false);
                 notifyButton.setImageDrawable(notifySilentDrawable);
+            }
+            if (mirrlyBotPostButton != null) {
+                boolean showMirrlyBotPost = canWriteToChannel
+                        && ChatObject.isChannelAndNotMegaGroup(currentChat)
+                        && !isInScheduleMode()
+                        && (parentFragment == null || parentFragment.getChatMode() == 0);
+                int bv = showMirrlyBotPost ? VISIBLE : GONE;
+                if (mirrlyBotPostButton.getVisibility() != bv) {
+                    mirrlyBotPostButton.setVisibility(bv);
+                }
             }
             if (attachLayout != null) {
                 updateFieldRight(attachLayout.getVisibility() == VISIBLE ? 1 : 0);
@@ -17478,7 +17597,19 @@ public class ChatActivityEnterView extends FrameLayout implements
                                 delegate.onMessageSend(null, notify, scheduleDate, 0, 0);
                             }
                         };
-                        if (!showConfirmAlert(runnable)) {
+                        if (localSendInterceptor == null
+                                && org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_GIFS, dialog_id, org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())
+                                && parentActivity != null) {
+                            org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                                    parentActivity,
+                                    resourcesProvider,
+                                    R.drawable.msg_gif,
+                                    LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                                    LocaleController.getString(R.string.MirrlyConfirmGifMessage),
+                                    runnable,
+                                    null
+                            );
+                        } else if (!showConfirmAlert(runnable)) {
                             runnable.run();
                         }
                     });
@@ -17756,13 +17887,18 @@ public class ChatActivityEnterView extends FrameLayout implements
                     }
                     MediaDataController.getInstance(currentAccount).addRecentSticker(MediaDataController.TYPE_IMAGE, parent, sticker, (int) (System.currentTimeMillis() / 1000), false);
                 };
-                if (localSendInterceptor == null && org.telegram.messenger.mirrly.MirrlyConfig.confirmMediaSend && parentActivity != null) {
-                    new org.telegram.ui.ActionBar.AlertDialog.Builder(parentActivity, resourcesProvider)
-                            .setTitle(LocaleController.getString(R.string.MirrlyStickerConfirmTitle))
-                            .setMessage(LocaleController.getString(R.string.MirrlyStickerConfirmMessage))
-                            .setPositiveButton(LocaleController.getString(R.string.Send), (d, w) -> runnable.run())
-                            .setNegativeButton(LocaleController.getString(R.string.Cancel), null)
-                            .show();
+                if (localSendInterceptor == null
+                        && org.telegram.messenger.mirrly.MirrlyConfig.shouldConfirmMediaType(org.telegram.messenger.mirrly.MirrlyConfig.CONFIRM_TYPE_STICKERS, dialog_id, org.telegram.messenger.UserConfig.getInstance(currentAccount).getClientUserId())
+                        && parentActivity != null) {
+                    org.telegram.ui.MirrlyUiKit.showMediaSendConfirmation(
+                            parentActivity,
+                            resourcesProvider,
+                            R.drawable.msg_sticker,
+                            LocaleController.getString(R.string.MirrlyStickerConfirmTitle),
+                            LocaleController.getString(R.string.MirrlyStickerConfirmMessage),
+                            runnable,
+                            null
+                    );
                 } else if (!showConfirmAlert(runnable)) {
                     runnable.run();
                 }
@@ -21136,6 +21272,14 @@ public class ChatActivityEnterView extends FrameLayout implements
         }
         updateFieldRight(lastAttachVisible);
         checkSendButton(false);
+    }
+
+    @Override
+    public boolean performHapticFeedback(int feedbackConstant, int flags) {
+        if (org.telegram.messenger.mirrly.MirrlyHaptics.isDisabled(org.telegram.messenger.mirrly.MirrlyConfig.VIB_CAT_UI)) {
+            return false;
+        }
+        return super.performHapticFeedback(feedbackConstant, flags);
     }
 
     public static void disableNewLines(EditText editText) {

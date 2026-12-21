@@ -15,14 +15,15 @@
 package com.exteragram.messenger.plugins.ui
 
 import android.app.Dialog
-import android.content.Context
 import android.content.DialogInterface
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.chaquo.python.PyObject
 import com.exteragram.messenger.plugins.Plugin
 import com.exteragram.messenger.plugins.PluginsConstants
@@ -39,19 +40,20 @@ import com.exteragram.messenger.plugins.models.SwitchSetting
 import com.exteragram.messenger.plugins.models.TextSetting
 import com.exteragram.messenger.plugins.ui.components.PluginEditTextCell
 import com.exteragram.messenger.plugins.ui.components.PluginTranslateButton
-import com.exteragram.messenger.preferences.BasePreferencesActivity
 import com.exteragram.messenger.preferences.utils.SettingsRegistry
 import com.exteragram.messenger.utils.text.LocaleUtils
 import org.telegram.messenger.AndroidUtilities
+import org.telegram.messenger.AndroidUtilities.dp
 import org.telegram.messenger.ApplicationLoader
 import org.telegram.messenger.FileLog
+import org.telegram.messenger.LocaleController
 import org.telegram.messenger.LocaleController.formatString
 import org.telegram.messenger.LocaleController.getString
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.R
-import org.telegram.ui.ActionBar.ActionBarMenu
-import org.telegram.ui.ActionBar.ActionBarMenuItem
 import org.telegram.ui.ActionBar.AlertDialog
+import org.telegram.ui.ActionBar.SimpleActionBarMenu
+import org.telegram.ui.ActionBar.SimpleActionBarMenuItem
 import org.telegram.ui.ActionBar.Theme
 import org.telegram.ui.Cells.NotificationsCheckCell
 import org.telegram.ui.Cells.RadioColorCell
@@ -59,12 +61,15 @@ import org.telegram.ui.Cells.TextCell
 import org.telegram.ui.Cells.TextCheckCell
 import org.telegram.ui.Components.BulletinFactory
 import org.telegram.ui.Components.EditTextBoldCursor
+import org.telegram.ui.Components.ItemOptions
 import org.telegram.ui.Components.LayoutHelper
 import org.telegram.ui.Components.UItem
 import org.telegram.ui.Components.UniversalAdapter
+import org.telegram.ui.MirrlyBaseSettingsFragment
+import org.telegram.ui.MirrlyUiKit
 import java.util.Objects
 
-class PluginSettingsActivity : BasePreferencesActivity,
+class PluginSettingsActivity : MirrlyBaseSettingsFragment,
     NotificationCenter.NotificationCenterDelegate, PluginSettingsTranslation.Listener {
 
     private lateinit var plugin: Plugin
@@ -72,12 +77,12 @@ class PluginSettingsActivity : BasePreferencesActivity,
     private var settingItems: List<SettingItem>? = null
     private var createSubFragmentCallback: PyObject? = null
     private var targetSettingName: String? = null
-    private var resetItem: ActionBarMenuItem? = null
+    private var resetItem: SimpleActionBarMenuItem? = null
     private var targetSettingItemId: Int? = null
     private var settingsLinkPrefix: String? = null
     private val translation by lazy { PluginSettingsTranslation.of(plugin.getId()) }
     private val visibleTexts = LinkedHashSet<String>()
-    private var translateItem: ActionBarMenuItem? = null
+    private var translateItem: SimpleActionBarMenuItem? = null
     private var translateButton: PluginTranslateButton? = null
 
     constructor() : super()
@@ -110,12 +115,50 @@ class PluginSettingsActivity : BasePreferencesActivity,
         this.settingsLinkPrefix = settingsLinkPrefix
     }
 
-    override fun getTitle(): String =
+    fun getTitle(): String =
         translation.text(customTitle ?: plugin.getName()).orEmpty()
+
+    override fun getScreenTitle(): CharSequence = getTitle()
+
+    override fun shouldForceActionBarTitle(): Boolean = true
+
+    override fun setupMenu(menu: SimpleActionBarMenu) {
+        val iconColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider)
+        translateItem = menu.addItemWithWidth(MENU_TRANSLATE, 0, dp(44f)).apply {
+            iconView?.visibility = View.GONE
+            val button = PluginTranslateButton(menu.context, iconColor)
+            addView(button, LayoutHelper.createFrame(24, 24, Gravity.CENTER))
+            translateButton = button
+            contentDescription = button.contentDescription
+            setShown(false, false)
+        }
+
+        if (createSubFragmentCallback == null) {
+            resetItem = menu.addItemWithWidth(MENU_RESET, R.drawable.msg_reset, dp(44f)).apply {
+                contentDescription = getString(R.string.Reset)
+                tag = null
+                setShown(PluginsController.getInstance().hasPluginSettingsPreferences(plugin.getId()), false)
+            }
+        }
+    }
+
+    override fun onMenuItemClick(id: Int) {
+        when (id) {
+            MENU_TRANSLATE -> onTranslateClick()
+            MENU_RESET -> showResetDialog()
+        }
+    }
+
+    override fun onViewCreated(view: View) {
+        super.onViewCreated(view)
+        checkTargetSetting()
+        updateTranslateItem(false)
+    }
 
     override fun onFragmentCreate(): Boolean {
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.pluginSettingsRegistered)
         NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.pluginSettingsUnregistered)
+        NotificationCenter.getGlobalInstance().addObserver(this, NotificationCenter.didSetNewTheme)
         translation.addListener(this)
         translation.resetFailed()
         return super.onFragmentCreate()
@@ -124,6 +167,7 @@ class PluginSettingsActivity : BasePreferencesActivity,
     override fun onFragmentDestroy() {
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.pluginSettingsRegistered)
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.pluginSettingsUnregistered)
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.didSetNewTheme)
         translation.removeListener(this)
         super.onFragmentDestroy()
     }
@@ -149,21 +193,15 @@ class PluginSettingsActivity : BasePreferencesActivity,
 
                         AndroidUtilities.runOnUIThread {
                             settingItems = subSettingsList
-                            listView.adapter?.update(true)
+                            listView?.adapter?.update(true)
                         }
                     }
                 } else {
-                    listView.adapter?.update(true)
-                    resetItem?.let {
-                        AndroidUtilities.updateViewVisibilityAnimated(
-                            it,
-                            PluginsController.getInstance().hasPluginSettingsPreferences(plugin.getId()),
-                            0.5f,
-                            true,
-                            1f,
-                            true
-                        ) { actionBar?.requestLayout() }
-                    }
+                    listView?.adapter?.update(true)
+                    resetItem?.setShown(
+                        PluginsController.getInstance().hasPluginSettingsPreferences(plugin.getId()),
+                        true
+                    )
                 }
             }
 
@@ -173,90 +211,71 @@ class PluginSettingsActivity : BasePreferencesActivity,
                     finishFragment()
                 }
             }
+
+            NotificationCenter.didSetNewTheme -> {
+                val barColor = Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider)
+                translateButton?.setColor(barColor)
+                listView?.let { rv ->
+                    rv.adapter?.updateWithoutNotify()
+                    for (i in 0 until rv.childCount) {
+                        val child = rv.getChildAt(i)
+                        if (child is Theme.Colorable) {
+                            child.updateColors()
+                        }
+                    }
+                    rv.invalidate()
+                }
+                glassEngine.invalidate()
+            }
         }
     }
 
-    override fun createView(context: Context): View {
-        val contentView = super.createView(context)
-
-        val menu: ActionBarMenu = actionBar.createMenu()
-        translateItem = menu.addItem(1, 0).apply {
-            val button = PluginTranslateButton(context, Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourceProvider))
-            addView(button, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT.toFloat()))
-            translateButton = button
-            contentDescription = button.contentDescription
-            AndroidUtilities.updateViewVisibilityAnimated(this, false, 0.5f, false)
-            setOnClickListener { onTranslateClick() }
-        }
-
-        if (createSubFragmentCallback == null) {
-            resetItem = menu.addItem(0, R.drawable.msg_reset).apply {
-                contentDescription = getString(R.string.Reset)
-                AndroidUtilities.updateViewVisibilityAnimated(
-                    this,
-                    PluginsController.getInstance().hasPluginSettingsPreferences(plugin.getId()),
-                    0.5f,
-                    false
-                )
-                tag = null
-                setOnClickListener {
-                    val dialog = AlertDialog.Builder(getContext(), resourceProvider).apply {
-                        setTitle(getString(R.string.ResetSettings))
-                        setMessage(AndroidUtilities.replaceTags(formatString(R.string.ResetPluginSettingsInfo, plugin.getName())))
-                        setPositiveButton(getString(R.string.Reset)) { _, _ ->
-                            fragmentView?.findFocus()?.clearFocus()
-                            AndroidUtilities.updateViewVisibilityAnimated(it, false, 0.5f, true, 1f, true) {
-                                actionBar?.requestLayout()
-                            }
-                            PluginsController.runOnPluginsQueue {
-                                PluginsController.getInstance().clearPluginSettingsPreferences(plugin.getId())
-                                PluginsController.getInstance().loadPluginSettings(plugin.getId())
-                                AndroidUtilities.runOnUIThread {
-                                    BulletinFactory.of(this@PluginSettingsActivity).createSimpleBulletin(
-                                        R.raw.info,
-                                        formatString(R.string.ResetPluginSettings, plugin.getName())
-                                    ).show()
-                                }
-                            }
+    private fun showResetDialog() {
+        val ctx = context ?: return
+        val dialog = AlertDialog.Builder(ctx, resourceProvider).apply {
+            setTitle(getString(R.string.ResetSettings))
+            setMessage(AndroidUtilities.replaceTags(formatString(R.string.ResetPluginSettingsInfo, plugin.getName())))
+            setPositiveButton(getString(R.string.Reset)) { _, _ ->
+                fragmentView?.findFocus()?.clearFocus()
+                resetItem?.setShown(false, true)
+                PluginsController.runOnPluginsQueue {
+                    PluginsController.getInstance().clearPluginSettingsPreferences(plugin.getId())
+                    PluginsController.getInstance().loadPluginSettings(plugin.getId())
+                    AndroidUtilities.runOnUIThread {
+                        if (fragmentView != null) {
+                            BulletinFactory.of(this@PluginSettingsActivity).createSimpleBulletin(
+                                R.raw.info,
+                                formatString(R.string.ResetPluginSettings, plugin.getName())
+                            ).show()
                         }
-                        setNegativeButton(getString(R.string.Cancel), null)
-                    }.create()
-
-                    showDialog(dialog)
-                    (dialog.getButton(DialogInterface.BUTTON_POSITIVE) as? TextView)
-                        ?.setTextColor(Theme.getColor(Theme.key_text_RedBold))
+                    }
                 }
             }
-        }
+            setNegativeButton(getString(R.string.Cancel), null)
+        }.create()
 
-        checkTargetSetting()
-        updateTranslateItem(false)
-        fragmentView = contentView
-        return contentView
+        showDialog(dialog)
+        (dialog.getButton(DialogInterface.BUTTON_POSITIVE) as? TextView)
+            ?.setTextColor(Theme.getColor(Theme.key_text_RedBold, resourceProvider))
     }
 
     override fun onTranslationChanged(failed: Boolean) {
-        listView.adapter?.update(true)
-        actionBar?.setTitle(getTitle())
+        listView?.adapter?.update(true)
+        simpleActionBar?.setTitle(getTitle())
         updateTranslateItem(true)
-        if (failed && isLastFragment)
+        if (failed && isLastFragment) {
             BulletinFactory.of(this).createErrorBulletin(getString(R.string.TranslationFailedAlert2)).show()
+        }
     }
 
     private fun onTranslateClick() {
-        if (!translation.isLoading)
+        if (!translation.isLoading) {
             translation.setEnabled(!translation.enabled)
+        }
     }
 
     private fun updateTranslateItem(animated: Boolean) {
-        AndroidUtilities.updateViewVisibilityAnimated(
-            translateItem,
-            translation.isTranslatable || translation.enabled,
-            0.5f,
-            true,
-            1f,
-            animated
-        ) { actionBar?.requestLayout() }
+        translateItem?.setShown(translation.isTranslatable || translation.enabled, animated)
         translateButton?.let {
             it.setState(
                 when {
@@ -281,6 +300,17 @@ class PluginSettingsActivity : BasePreferencesActivity,
         }
     }
 
+    private fun scrollToItem(itemId: Int) {
+        val rv = listView ?: return
+        val position = rv.findPositionByItemId(itemId)
+        if (position in 0 until (rv.adapter?.itemCount ?: 0)) {
+            (rv.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(position, dp(96f))
+            rv.highlightRow { rv.findPositionByItemId(itemId) }
+        } else {
+            SettingsRegistry.getInstance().onSettingNotFound(this)
+        }
+    }
+
     override fun fillItems(items: ArrayList<UItem>, adapter: UniversalAdapter) {
         val javaSettings = settingItems
             ?: PluginsController.getInstance().getPluginSettingsList(plugin.getId())
@@ -294,8 +324,8 @@ class PluginSettingsActivity : BasePreferencesActivity,
             val iconResId = settingDef.icon
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { iconName ->
-                    val context = ApplicationLoader.applicationContext
-                    context.resources.getIdentifier(iconName, "drawable", context.packageName)
+                    val ctx = ApplicationLoader.applicationContext
+                    ctx.resources.getIdentifier(iconName, "drawable", ctx.packageName)
                 } ?: 0
 
             val item = try {
@@ -527,21 +557,44 @@ class PluginSettingsActivity : BasePreferencesActivity,
         return false
     }
 
+    private fun showCopyLinkOptions(view: View, settingLink: String) {
+        ItemOptions.makeOptions(this, view).apply {
+            add(R.drawable.msg_copy, getString(R.string.CopyLink)) {
+                if (AndroidUtilities.addToClipboard(settingLink)) {
+                    BulletinFactory.of(this@PluginSettingsActivity).createCopyBulletin(getString(R.string.LinkCopied)).show()
+                }
+            }
+            add(R.drawable.msg_share, getString(R.string.ShareLink)) {
+                MirrlyUiKit.showShareLinkAlert(
+                    this@PluginSettingsActivity,
+                    settingLink,
+                    R.string.SettingLinkToSavedMessages,
+                    R.string.SettingLinkToUser,
+                    R.string.SettingLinkToChats
+                )
+            }
+            listView?.let { setScrimViewBackground(it.getClipBackground(view)) }
+            setGravity(if (LocaleController.isRTL) Gravity.LEFT else Gravity.RIGHT)
+            setBlur(true)
+            show()
+        }
+    }
+
     private fun showStringInputDialog(item: UItem, view: View, key: String) {
         val inputSetting = item.settingItem as? InputSetting ?: return
-        if (parentActivity == null) return
+        val ctx = context ?: return
 
         var dialog: AlertDialog? = null
-        val builder = AlertDialog.Builder(context, resourceProvider).apply {
+        val builder = AlertDialog.Builder(ctx, resourceProvider).apply {
             setTitle(item.text)
         }
 
-        val container = LinearLayout(context).apply {
+        val container = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
         }
 
         inputSetting.subtext?.let { subtext ->
-            val textView = TextView(context).apply {
+            val textView = TextView(ctx).apply {
                 setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourceProvider))
                 setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f)
                 text = translation.text(subtext)
@@ -559,7 +612,7 @@ class PluginSettingsActivity : BasePreferencesActivity,
             )
         }
 
-        val editText = EditTextBoldCursor(context).apply {
+        val editText = EditTextBoldCursor(ctx).apply {
             lineYFix = true
             setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18f)
             setText(
@@ -583,13 +636,13 @@ class PluginSettingsActivity : BasePreferencesActivity,
                 Theme.getColor(Theme.key_text_RedRegular, resourceProvider),
             )
             background = null
-            setPadding(0, AndroidUtilities.dp(6f), 0, AndroidUtilities.dp(6f))
+            setPadding(0, dp(6f), 0, dp(6f))
         }
 
         val onDone = {
             val text = editText.text?.toString().orEmpty()
             dialog?.dismiss()
-            (view as TextCell).setValue(text, true)
+            (view as? TextCell)?.setValue(text, true)
             PluginsController.runOnPluginsQueue {
                 PluginsController.getInstance()
                     .setPluginSettingAndTriggerOnChange(plugin.getId(), key, text, inputSetting.onChangeCallback)
@@ -609,7 +662,7 @@ class PluginSettingsActivity : BasePreferencesActivity,
         )
         builder.makeCustomMaxHeight()
         builder.setView(container)
-        builder.setWidth(AndroidUtilities.dp(292f))
+        builder.setWidth(dp(292f))
 
         builder.setPositiveButton(getString(R.string.Done)) { _, _ -> onDone() }
         builder.setNegativeButton(getString(R.string.Cancel)) { dialogInterface, _ -> dialogInterface.dismiss() }
@@ -628,10 +681,10 @@ class PluginSettingsActivity : BasePreferencesActivity,
 
     private fun showSelectorDialog(item: UItem, view: View, key: String) {
         val selectorSetting = item.settingItem as? SelectorSetting ?: return
-        if (parentActivity == null) return
+        val activity = parentActivity ?: return
 
         var dialog: Dialog? = null
-        val linearLayout = LinearLayout(context).apply {
+        val linearLayout = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
         }
         val selectorItems = selectorSetting.items.map { translation.text(it).orEmpty() }
@@ -639,22 +692,22 @@ class PluginSettingsActivity : BasePreferencesActivity,
             .getPluginSettingInt(plugin.getId(), key, selectorSetting.defaultValue)
 
         for (i in selectorItems.indices) {
-            val cell = RadioColorCell(parentActivity).apply {
-                setPadding(AndroidUtilities.dp(4f), 0, AndroidUtilities.dp(4f), 0)
+            val cell = RadioColorCell(activity, resourceProvider).apply {
+                setPadding(dp(4f), 0, dp(4f), 0)
                 setCheckColor(
-                    Theme.getColor(Theme.key_radioBackground),
-                    Theme.getColor(Theme.key_dialogRadioBackgroundChecked)
+                    Theme.getColor(Theme.key_radioBackground, resourceProvider),
+                    Theme.getColor(Theme.key_dialogRadioBackgroundChecked, resourceProvider)
                 )
                 setTextAndValue(selectorItems[i], currentValue == i)
                 background = Theme.createSelectorDrawable(
-                    Theme.getColor(Theme.key_listSelector),
+                    Theme.getColor(Theme.key_listSelector, resourceProvider),
                     Theme.RIPPLE_MASK_ALL
                 )
             }
             linearLayout.addView(cell)
             cell.setOnClickListener {
                 dialog?.dismiss()
-                (view as TextCell).setValue(selectorItems[i], true)
+                (view as? TextCell)?.setValue(selectorItems[i], true)
                 PluginsController.runOnPluginsQueue {
                     PluginsController.getInstance()
                         .setPluginSettingAndTriggerOnChange(plugin.getId(), key, i, selectorSetting.onChangeCallback)
@@ -662,7 +715,7 @@ class PluginSettingsActivity : BasePreferencesActivity,
             }
         }
 
-        dialog = AlertDialog.Builder(parentActivity).apply {
+        dialog = AlertDialog.Builder(activity, resourceProvider).apply {
             setTitle(item.text)
             setView(linearLayout)
             setNegativeButton(getString(R.string.Cancel), null)
@@ -689,8 +742,9 @@ class PluginSettingsActivity : BasePreferencesActivity,
 
     private fun openSubFragmentNative(item: UItem, callback: PyObject) {
         PluginsController.runOnPluginsQueue {
-            if (!PluginsController.getInstance().isPluginActive(plugin))
+            if (!PluginsController.getInstance().isPluginActive(plugin)) {
                 return@runOnPluginsQueue
+            }
 
             val subSettingsList = try {
                 val pySubDefinitions = callback.call() ?: return@runOnPluginsQueue
@@ -722,5 +776,10 @@ class PluginSettingsActivity : BasePreferencesActivity,
                 }
             }
         }
+    }
+
+    companion object {
+        private const val MENU_RESET = 0
+        private const val MENU_TRANSLATE = 1
     }
 }

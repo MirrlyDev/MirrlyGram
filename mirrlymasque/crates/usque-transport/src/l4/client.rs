@@ -353,7 +353,7 @@ impl Supervisor {
         let mut migration: Option<tokio_util::task::AbortOnDropHandle<H3MigrationResult>> = None;
         let mut generation = self.protector.network_generation();
         let mut network = self.protector.subscribe_physical_network();
-        let mut tick = interval(Duration::from_millis(100));
+        let mut tick = interval(Duration::from_millis(1000));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut next_connect = Instant::now();
         let mut retry = 0usize;

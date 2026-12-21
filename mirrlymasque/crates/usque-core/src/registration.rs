@@ -279,8 +279,8 @@ pub struct ConsumerRegistrationClient {
 impl ConsumerRegistrationClient {
     pub fn new() -> Result<Self, RegistrationError> {
         let http = Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(7))
             .build()?;
         let api_root = Url::parse(API_ROOT).map_err(|_| RegistrationError::InvalidApiUrl)?;
         let fallback_api_root =
@@ -552,40 +552,72 @@ impl ConsumerRegistrationClient {
         Request: Serialize + ?Sized,
         Response: DeserializeOwned,
     {
-        let mut request = self
-            .http
-            .request(method, url)
-            .header("User-Agent", "WARP for Android")
-            .header("CF-Client-Version", CF_CLIENT_VERSION)
-            .header("Content-Type", "application/json; charset=UTF-8")
-            .header("Connection", "Keep-Alive")
-            .json(body);
-        match authentication {
-            RequestAuthentication::None => {}
-            RequestAuthentication::Bearer(token) => request = request.bearer_auth(token),
-            RequestAuthentication::AccessAssertion(assertion) => {
-                let assertion = HeaderValue::from_str(assertion)
-                    .map_err(|_| RegistrationError::InvalidZeroTrustCallback)?;
-                request = request.header("CF-Access-Jwt-Assertion", assertion);
+        let backoffs: &[Duration] = if self.fallback_api_root.is_some() {
+            &[
+                Duration::ZERO,
+                Duration::from_millis(300),
+                Duration::from_millis(750),
+            ]
+        } else {
+            &[Duration::ZERO]
+        };
+
+        let mut last_err = None;
+        for delay in backoffs {
+            if !delay.is_zero() {
+                tokio::time::sleep(*delay).await;
             }
+            let mut request = self
+                .http
+                .request(method.clone(), url.clone())
+                .header("User-Agent", "WARP for Android")
+                .header("CF-Client-Version", CF_CLIENT_VERSION)
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .header("Connection", "Keep-Alive")
+                .json(body);
+            match authentication {
+                RequestAuthentication::None => {}
+                RequestAuthentication::Bearer(token) => request = request.bearer_auth(token),
+                RequestAuthentication::AccessAssertion(assertion) => {
+                    let assertion = HeaderValue::from_str(assertion)
+                        .map_err(|_| RegistrationError::InvalidZeroTrustCallback)?;
+                    request = request.header("CF-Access-Jwt-Assertion", assertion);
+                }
+            }
+
+            let response = match self.send(request).await {
+                Ok(resp) => resp,
+                Err(error) => {
+                    last_err = Some(request_error_for_context(error_context, error));
+                    continue;
+                }
+            };
+            let (status, bytes) = match bounded_response(response).await {
+                Ok(pair) => pair,
+                Err(error) => {
+                    last_err = Some(response_error_for_context(error_context, error));
+                    continue;
+                }
+            };
+            if status != StatusCode::OK {
+                let retryable =
+                    status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS;
+                let err = api_error_for_context(error_context, status, &bytes);
+                if retryable {
+                    last_err = Some(err);
+                    continue;
+                }
+                return Err(err);
+            }
+            return serde_json::from_slice(&bytes).map_err(|_| match error_context {
+                ApiErrorContext::Consumer => RegistrationError::InvalidApiResponse,
+                ApiErrorContext::ZeroTrustLogin | ApiErrorContext::ZeroTrustEnrollment => {
+                    RegistrationError::ZeroTrustContractChanged
+                }
+            });
         }
 
-        let response = self
-            .send(request)
-            .await
-            .map_err(|error| request_error_for_context(error_context, error))?;
-        let (status, bytes) = bounded_response(response)
-            .await
-            .map_err(|error| response_error_for_context(error_context, error))?;
-        if status != StatusCode::OK {
-            return Err(api_error_for_context(error_context, status, &bytes));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| match error_context {
-            ApiErrorContext::Consumer => RegistrationError::InvalidApiResponse,
-            ApiErrorContext::ZeroTrustLogin | ApiErrorContext::ZeroTrustEnrollment => {
-                RegistrationError::ZeroTrustContractChanged
-            }
-        })
+        Err(last_err.unwrap_or(RegistrationError::InvalidApiResponse))
     }
 
     async fn send_without_body<Response>(

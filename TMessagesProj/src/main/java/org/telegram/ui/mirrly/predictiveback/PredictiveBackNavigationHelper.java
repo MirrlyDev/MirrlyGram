@@ -5,6 +5,7 @@ import android.view.ViewTreeObserver;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
 import org.telegram.ui.ActionBar.ActionBarLayout;
@@ -23,16 +24,21 @@ public final class PredictiveBackNavigationHelper implements ViewTreeObserver.On
 
     private final LaunchActivity activity;
     private final View decorView;
-    private final OnBackInvokedCallback callback;
+    @Nullable
+    private final OnBackInvokedCallback animatedCallback;
+    private final OnBackInvokedCallback simpleCallback;
     private final BooleanSupplier canUseSystemBack;
+    @Nullable
+    private OnBackInvokedCallback registeredCallback;
     private boolean registered;
     private boolean gestureInProgress;
     private boolean detached;
 
-    public PredictiveBackNavigationHelper(LaunchActivity activity, OnBackInvokedCallback callback, BooleanSupplier isSwitchingAccount) {
+    public PredictiveBackNavigationHelper(LaunchActivity activity, @Nullable OnBackInvokedCallback animatedCallback, OnBackInvokedCallback simpleCallback, BooleanSupplier isSwitchingAccount) {
         this.activity = activity;
         this.decorView = activity.getWindow().getDecorView();
-        this.callback = callback;
+        this.animatedCallback = animatedCallback;
+        this.simpleCallback = simpleCallback;
         this.canUseSystemBack = () -> !isSwitchingAccount.getAsBoolean() && canUseSystemBack(activity);
         decorView.getViewTreeObserver().addOnPreDrawListener(this);
         decorView.getViewTreeObserver().addOnWindowFocusChangeListener(this);
@@ -69,21 +75,27 @@ public final class PredictiveBackNavigationHelper implements ViewTreeObserver.On
         if (!inProgress) decorView.invalidate();
     }
 
-    private void update() {
+    public void update() {
         if (detached || gestureInProgress || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         boolean shouldRegister = !canUseSystemBack.getAsBoolean();
-        if (registered == shouldRegister) {
+        OnBackInvokedCallback desiredCallback = shouldRegister
+                ? ((animatedCallback != null && PredictiveBackAnimationHelper.isEnabled()) ? animatedCallback : simpleCallback)
+                : null;
+        if (registeredCallback == desiredCallback) {
             return;
         }
-        if (shouldRegister) {
-            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
-        } else {
-            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);
+        if (registeredCallback != null) {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(registeredCallback);
+            registeredCallback = null;
         }
-        registered = shouldRegister;
+        if (desiredCallback != null) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, desiredCallback);
+            registeredCallback = desiredCallback;
+        }
+        registered = registeredCallback != null;
     }
 
     @Override
@@ -104,9 +116,10 @@ public final class PredictiveBackNavigationHelper implements ViewTreeObserver.On
             observer.removeOnPreDrawListener(this);
             observer.removeOnWindowFocusChangeListener(this);
         }
-        if (registered) {
-            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(callback);
-            registered = false;
+        if (registeredCallback != null) {
+            activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(registeredCallback);
+            registeredCallback = null;
         }
+        registered = false;
     }
 }

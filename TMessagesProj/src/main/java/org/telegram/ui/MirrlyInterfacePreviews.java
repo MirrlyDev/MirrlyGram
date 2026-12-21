@@ -3,7 +3,9 @@ package org.telegram.ui;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.dpf2;
 
+import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -16,7 +18,9 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import androidx.recyclerview.widget.RecyclerView;
 
 import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
@@ -25,14 +29,17 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.DialogObject;
 import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.MediaDataController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.mirrly.MirrlyBottomBarPluginRegistry;
 import org.telegram.messenger.mirrly.MirrlyConfig;
 import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.tgnet.TLRPC;
@@ -66,61 +73,7 @@ public final class MirrlyInterfacePreviews {
 
     @DrawableRes
     public static int resolveQuickActionIcon(@Nullable String action) {
-        if (action == null) {
-            return R.drawable.msg_saved;
-        }
-        switch (action) {
-            case MirrlyInterfaceConfig.QUICK_SAVED:
-                return R.drawable.msg_saved;
-            case MirrlyInterfaceConfig.QUICK_NOTES:
-                return R.drawable.outline_saved_24;
-            case MirrlyInterfaceConfig.QUICK_DELETED:
-                return R.drawable.msg_delete;
-            case MirrlyInterfaceConfig.QUICK_MIRRLY_SETTINGS:
-                return R.drawable.settings_mirrly;
-            case MirrlyInterfaceConfig.QUICK_CUSTOMIZATION:
-                return R.drawable.msg_customize;
-            case MirrlyInterfaceConfig.QUICK_NETWORK:
-                return R.drawable.mirrly_about_proxy;
-            case MirrlyInterfaceConfig.QUICK_INTERFACE_SETTINGS:
-                return R.drawable.mirrly_settings_interface;
-            case MirrlyInterfaceConfig.QUICK_ARCHIVE:
-                return R.drawable.msg_archive;
-            case MirrlyInterfaceConfig.QUICK_CALLS:
-                return R.drawable.msg_calls;
-            case MirrlyInterfaceConfig.QUICK_CONTACTS:
-                return R.drawable.msg_contacts;
-            case MirrlyInterfaceConfig.QUICK_SETTINGS:
-                return R.drawable.msg_settings;
-            case MirrlyInterfaceConfig.QUICK_PROFILE:
-                return R.drawable.msg_openprofile;
-            case MirrlyInterfaceConfig.QUICK_SEARCH:
-                return R.drawable.msg_search;
-            case MirrlyInterfaceConfig.QUICK_NEW_CHAT:
-                return R.drawable.msg_message;
-            case MirrlyInterfaceConfig.QUICK_NEW_GROUP:
-                return R.drawable.msg_groups;
-            case MirrlyInterfaceConfig.QUICK_NEW_CHANNEL:
-                return R.drawable.msg_channel;
-            case MirrlyInterfaceConfig.QUICK_FOLDERS:
-                return R.drawable.msg_folders;
-            case MirrlyInterfaceConfig.QUICK_PROXY_LIST:
-                return R.drawable.mirrly_about_proxy;
-            case MirrlyInterfaceConfig.QUICK_THEME_TOGGLE:
-                return R.drawable.msg_theme;
-            case MirrlyInterfaceConfig.QUICK_GHOST_TOGGLE:
-                return R.drawable.mirrly_settings_ghost;
-            case MirrlyInterfaceConfig.QUICK_DEVICES:
-                return R.drawable.msg2_devices;
-            case MirrlyInterfaceConfig.QUICK_APPEARANCE:
-                return R.drawable.msg_palette;
-            case MirrlyInterfaceConfig.QUICK_WALLET:
-                return R.drawable.filled_wallet_move;
-            case MirrlyInterfaceConfig.QUICK_CUSTOM_CHAT:
-                return R.drawable.msg_discuss;
-            default:
-                return R.drawable.msg_saved;
-        }
+        return MirrlyQuickActionRouter.resolveIconRes(action);
     }
 
     @NonNull
@@ -251,14 +204,18 @@ public final class MirrlyInterfacePreviews {
         }
     }
 
+    private static final String DRAWER_FALLBACK_CUSTOMIZE = "__mirrly_drawer_fallback_customize";
+
     @DrawableRes
     public static int resolveDrawerItemIcon(@Nullable String id) {
         if (id == null) {
             return R.drawable.msg_settings;
         }
         switch (id) {
+            case DRAWER_FALLBACK_CUSTOMIZE:
+                return R.drawable.mirrly_settings_interface;
             case MirrlyInterfaceConfig.DRAWER_THEME_TOGGLE:
-                return R.drawable.msg_theme;
+                return Theme.isCurrentThemeDark() ? R.drawable.menu_day_mode_24 : R.drawable.menu_night_mode_24;
             case MirrlyInterfaceConfig.DRAWER_GHOST_TOGGLE:
                 return R.drawable.mirrly_settings_ghost;
             case MirrlyInterfaceConfig.DRAWER_ARCHIVE:
@@ -266,13 +223,13 @@ public final class MirrlyInterfacePreviews {
             case MirrlyInterfaceConfig.DRAWER_PROFILE:
                 return R.drawable.msg_openprofile;
             case MirrlyInterfaceConfig.DRAWER_NEW_GROUP:
-                return R.drawable.msg_groups;
+                return R.drawable.outline_groups_24;
             case MirrlyInterfaceConfig.DRAWER_NEW_CHANNEL:
                 return R.drawable.msg_channel;
             case MirrlyInterfaceConfig.DRAWER_SAVED:
-                return R.drawable.msg_saved;
-            case MirrlyInterfaceConfig.DRAWER_MIRRLY_NOTES:
                 return R.drawable.outline_saved_24;
+            case MirrlyInterfaceConfig.DRAWER_MIRRLY_NOTES:
+                return R.drawable.outline_profile_edit_24;
             case MirrlyInterfaceConfig.DRAWER_MIRRLY_DELETED:
                 return R.drawable.msg_delete;
             case MirrlyInterfaceConfig.DRAWER_CONTACTS:
@@ -280,9 +237,9 @@ public final class MirrlyInterfacePreviews {
             case MirrlyInterfaceConfig.DRAWER_CALLS:
                 return R.drawable.msg_calls;
             case MirrlyInterfaceConfig.DRAWER_WALLET_BOTS:
-                return R.drawable.filled_wallet_move;
+                return R.drawable.ic_gram;
             case MirrlyInterfaceConfig.DRAWER_TG_SETTINGS:
-                return R.drawable.msg_settings;
+                return R.drawable.msg_settings_old;
             case MirrlyInterfaceConfig.DRAWER_MIRRLY_SETTINGS:
                 return R.drawable.settings_mirrly;
             case MirrlyInterfaceConfig.DRAWER_SUPPORT:
@@ -300,6 +257,8 @@ public final class MirrlyInterfacePreviews {
             return "";
         }
         switch (id) {
+            case DRAWER_FALLBACK_CUSTOMIZE:
+                return LocaleController.getString(R.string.MirrlyDrawerFallbackCustomize);
             case MirrlyInterfaceConfig.DRAWER_THEME_TOGGLE:
                 return LocaleController.getString(R.string.MirrlyDrawerItemThemeToggle);
             case MirrlyInterfaceConfig.DRAWER_GHOST_TOGGLE:
@@ -541,10 +500,56 @@ public final class MirrlyInterfacePreviews {
         public final boolean showProxyBtn;
         public final boolean showGhostBtn;
         public final boolean showDonateBtn;
+        public final boolean showDownloadsBtn;
         public final boolean showMoreBtn;
         public final boolean showSettingsCircle;
         public final boolean hideFabStories;
         public final boolean hideFabNewChat;
+        public final boolean floatingHeader;
+
+        public HomeSpec(
+                boolean hideStories,
+                boolean hideArchive,
+                boolean showThemeBtn,
+                boolean showProxyBtn,
+                boolean showGhostBtn,
+                boolean showDonateBtn,
+                boolean showDownloadsBtn,
+                boolean showMoreBtn,
+                boolean showSettingsCircle,
+                boolean hideFabStories,
+                boolean hideFabNewChat,
+                boolean floatingHeader
+        ) {
+            this.hideStories = hideStories;
+            this.hideArchive = hideArchive;
+            this.showThemeBtn = showThemeBtn;
+            this.showProxyBtn = showProxyBtn;
+            this.showGhostBtn = showGhostBtn;
+            this.showDonateBtn = showDonateBtn;
+            this.showDownloadsBtn = showDownloadsBtn;
+            this.showMoreBtn = showMoreBtn;
+            this.showSettingsCircle = showSettingsCircle;
+            this.hideFabStories = hideFabStories;
+            this.hideFabNewChat = hideFabNewChat;
+            this.floatingHeader = floatingHeader;
+        }
+
+        public HomeSpec(
+                boolean hideStories,
+                boolean hideArchive,
+                boolean showThemeBtn,
+                boolean showProxyBtn,
+                boolean showGhostBtn,
+                boolean showDonateBtn,
+                boolean showMoreBtn,
+                boolean showSettingsCircle,
+                boolean hideFabStories,
+                boolean hideFabNewChat,
+                boolean floatingHeader
+        ) {
+            this(hideStories, hideArchive, showThemeBtn, showProxyBtn, showGhostBtn, showDonateBtn, false, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat, floatingHeader);
+        }
 
         public HomeSpec(
                 boolean hideStories,
@@ -558,16 +563,7 @@ public final class MirrlyInterfacePreviews {
                 boolean hideFabStories,
                 boolean hideFabNewChat
         ) {
-            this.hideStories = hideStories;
-            this.hideArchive = hideArchive;
-            this.showThemeBtn = showThemeBtn;
-            this.showProxyBtn = showProxyBtn;
-            this.showGhostBtn = showGhostBtn;
-            this.showDonateBtn = showDonateBtn;
-            this.showMoreBtn = showMoreBtn;
-            this.showSettingsCircle = showSettingsCircle;
-            this.hideFabStories = hideFabStories;
-            this.hideFabNewChat = hideFabNewChat;
+            this(hideStories, hideArchive, showThemeBtn, showProxyBtn, showGhostBtn, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat, true);
         }
 
         public HomeSpec(
@@ -581,7 +577,7 @@ public final class MirrlyInterfacePreviews {
                 boolean hideFabStories,
                 boolean hideFabNewChat
         ) {
-            this(hideStories, hideArchive, showThemeBtn, showProxyBtn, true, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat);
+            this(hideStories, hideArchive, showThemeBtn, showProxyBtn, true, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat, true);
         }
 
         public HomeSpec(
@@ -592,7 +588,7 @@ public final class MirrlyInterfacePreviews {
                 boolean hideFabStories,
                 boolean hideFabNewChat
         ) {
-            this(hideStories, hideArchive, showThemeBtn, true, true, true, true, showSettingsCircle, hideFabStories, hideFabNewChat);
+            this(hideStories, hideArchive, showThemeBtn, true, true, true, true, showSettingsCircle, hideFabStories, hideFabNewChat, true);
         }
 
         @Override
@@ -606,15 +602,17 @@ public final class MirrlyInterfacePreviews {
                     && showProxyBtn == that.showProxyBtn
                     && showGhostBtn == that.showGhostBtn
                     && showDonateBtn == that.showDonateBtn
+                    && showDownloadsBtn == that.showDownloadsBtn
                     && showMoreBtn == that.showMoreBtn
                     && showSettingsCircle == that.showSettingsCircle
                     && hideFabStories == that.hideFabStories
-                    && hideFabNewChat == that.hideFabNewChat;
+                    && hideFabNewChat == that.hideFabNewChat
+                    && floatingHeader == that.floatingHeader;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(hideStories, hideArchive, showThemeBtn, showProxyBtn, showGhostBtn, showDonateBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat);
+            return Objects.hash(hideStories, hideArchive, showThemeBtn, showProxyBtn, showGhostBtn, showDonateBtn, showDownloadsBtn, showMoreBtn, showSettingsCircle, hideFabStories, hideFabNewChat, floatingHeader);
         }
     }
 
@@ -652,14 +650,16 @@ public final class MirrlyInterfacePreviews {
         private final AnimatedFloat proxyBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat ghostBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat donateBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
+        private final AnimatedFloat downloadsBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat moreBtnVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat settingsCircleVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat storyFabVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat newChatFabVisibleAnim = new AnimatedFloat(this, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
+        private final AnimatedFloat floatingHeaderAnim = new AnimatedFloat(this, 0, 280, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat previewInvertAnim = new AnimatedFloat(this, 0, 340, CubicBezierInterpolator.EASE_OUT_QUINT);
         private final AnimatedFloat themeSpinAnim = new AnimatedFloat(this, 0, 420, CubicBezierInterpolator.EASE_OUT_QUINT);
 
-        private HomeSpec spec = new HomeSpec(false, false, true, true, true, true, true, false, false, false);
+        private HomeSpec spec = new HomeSpec(false, false, true, true, true, true, true, false, false, false, true);
         private boolean previewMoodInverted = false;
         private int spinCount = 0;
 
@@ -668,6 +668,7 @@ public final class MirrlyInterfacePreviews {
         private Drawable proxyDrawable;
         private Drawable ghostDrawable;
         private Drawable donateDrawable;
+        private Drawable downloadsDrawable;
         private Drawable moreDrawable;
         private Drawable settingsDrawable;
         private Drawable archiveDrawable;
@@ -678,6 +679,10 @@ public final class MirrlyInterfacePreviews {
         public HomeHeaderPreviewCell(@NonNull Context context, @Nullable Theme.ResourcesProvider resourcesProvider) {
             super(context);
             this.resourcesProvider = resourcesProvider;
+            setLayoutParams(new RecyclerView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
             setWillNotDraw(false);
             setPadding(dp(12), dp(8), dp(12), dp(10));
 
@@ -701,6 +706,7 @@ public final class MirrlyInterfacePreviews {
 
             storyFabVisibleAnim.force(1f);
             newChatFabVisibleAnim.force(1f);
+            floatingHeaderAnim.force(1f);
             previewInvertAnim.force(0f);
             themeSpinAnim.force(0f);
             updateColors();
@@ -722,10 +728,12 @@ public final class MirrlyInterfacePreviews {
             proxyBtnVisibleAnim.set(nextSpec.showProxyBtn ? 1f : 0f, !anim);
             ghostBtnVisibleAnim.set(nextSpec.showGhostBtn ? 1f : 0f, !anim);
             donateBtnVisibleAnim.set(nextSpec.showDonateBtn ? 1f : 0f, !anim);
+            downloadsBtnVisibleAnim.set(nextSpec.showDownloadsBtn ? 1f : 0f, !anim);
             moreBtnVisibleAnim.set(nextSpec.showMoreBtn ? 1f : 0f, !anim);
             settingsCircleVisibleAnim.set(nextSpec.showSettingsCircle ? 1f : 0f, !anim);
             storyFabVisibleAnim.set(nextSpec.hideFabStories ? 0f : 1f, !anim);
             newChatFabVisibleAnim.set(nextSpec.hideFabNewChat ? 0f : 1f, !anim);
+            floatingHeaderAnim.set(nextSpec.floatingHeader ? 1f : 0f, !anim);
             invalidate();
         }
 
@@ -736,10 +744,12 @@ public final class MirrlyInterfacePreviews {
                     || proxyBtnVisibleAnim.isInProgress()
                     || ghostBtnVisibleAnim.isInProgress()
                     || donateBtnVisibleAnim.isInProgress()
+                    || downloadsBtnVisibleAnim.isInProgress()
                     || moreBtnVisibleAnim.isInProgress()
                     || settingsCircleVisibleAnim.isInProgress()
                     || storyFabVisibleAnim.isInProgress()
                     || newChatFabVisibleAnim.isInProgress()
+                    || floatingHeaderAnim.isInProgress()
                     || previewInvertAnim.isInProgress()
                     || themeSpinAnim.isInProgress();
         }
@@ -755,6 +765,7 @@ public final class MirrlyInterfacePreviews {
             proxyDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_about_proxy, iconColor);
             ghostDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_settings_ghost, iconColor);
             donateDrawable = loadTintedDrawable(ctx, R.drawable.mirrly_about_support, iconColor);
+            downloadsDrawable = loadTintedDrawable(ctx, R.drawable.msg_download, iconColor);
             moreDrawable = loadTintedDrawable(ctx, R.drawable.ic_ab_other, iconColor);
             settingsDrawable = loadTintedDrawable(ctx, R.drawable.msg_settings, iconColor);
             archiveDrawable = loadTintedDrawable(ctx, R.drawable.chats_archive, Color.WHITE);
@@ -804,7 +815,7 @@ public final class MirrlyInterfacePreviews {
         @Override
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int w = MeasureSpec.getSize(widthMeasureSpec);
-            setMeasuredDimension(w, dp(236));
+            setMeasuredDimension(w, dp(220));
         }
 
         @Override
@@ -823,8 +834,10 @@ public final class MirrlyInterfacePreviews {
             float proxyF = proxyBtnVisibleAnim.set(spec.showProxyBtn ? 1f : 0f);
             float ghostF = ghostBtnVisibleAnim.set(spec.showGhostBtn ? 1f : 0f);
             float donateF = donateBtnVisibleAnim.set(spec.showDonateBtn ? 1f : 0f);
+            float downloadsF = downloadsBtnVisibleAnim.set(spec.showDownloadsBtn ? 1f : 0f);
             float moreF = moreBtnVisibleAnim.set(spec.showMoreBtn ? 1f : 0f);
             float settingsF = settingsCircleVisibleAnim.set(spec.showSettingsCircle ? 1f : 0f);
+            float floatingF = floatingHeaderAnim.set(spec.floatingHeader ? 1f : 0f);
             float invertF = previewInvertAnim.set(previewMoodInverted ? 1f : 0f);
             float spinF = themeSpinAnim.set(spinCount);
 
@@ -862,27 +875,44 @@ public final class MirrlyInterfacePreviews {
             float circleSize = dp(28);
             float circleGap = dp(5);
 
+            float classicF = 1f - floatingF;
+            if (classicF > 0.01f) {
+                float classicBottom = barTop + barH + dp(6);
+                headerGlassPaint.setColor(ColorUtils.setAlphaComponent(screenBg, Math.round(240 * classicF)));
+                canvas.drawRect(frameRect.left, frameRect.top, frameRect.right, classicBottom, headerGlassPaint);
+                dividerPaint.setColor(ColorUtils.setAlphaComponent(Theme.getColor(Theme.key_divider, resourcesProvider), Math.round(0x88 * classicF)));
+                canvas.drawLine(frameRect.left, classicBottom, frameRect.right, classicBottom, dividerPaint);
+            }
+
             int pillFill = resolveCardGlassFill(effectiveDark, screenBg);
             int pillRim = resolveCardRimColor(effectiveDark);
-            headerGlassPaint.setColor(pillFill);
-            headerRimPaint.setColor(pillRim);
 
-            // Logo pill
+            // Logo pill (glass pill in floating mode, left-aligned title in classic mode)
             String appTitle = LocaleController.getString(R.string.AppName);
             titlePaint.setTextSize(dp(13.5f));
             titlePaint.setColor(fgColor);
             float titleW = Math.min(dp(106), titlePaint.measureText(appTitle) + dp(20));
             float logoLeft = rtl ? (frameRect.right - dp(10) - titleW) : (frameRect.left + dp(10));
             pillRect.set(logoLeft, barTop + (barH - circleSize) * 0.5f, logoLeft + titleW, barTop + (barH + circleSize) * 0.5f);
-            canvas.drawRoundRect(pillRect, circleSize * 0.5f, circleSize * 0.5f, headerGlassPaint);
-            canvas.drawRoundRect(pillRect, circleSize * 0.5f, circleSize * 0.5f, headerRimPaint);
+            if (floatingF > 0.01f) {
+                headerGlassPaint.setColor(ColorUtils.setAlphaComponent(pillFill, Math.round(Color.alpha(pillFill) * floatingF)));
+                headerRimPaint.setColor(ColorUtils.setAlphaComponent(pillRim, Math.round(Color.alpha(pillRim) * floatingF)));
+                canvas.drawRoundRect(pillRect, circleSize * 0.5f, circleSize * 0.5f, headerGlassPaint);
+                canvas.drawRoundRect(pillRect, circleSize * 0.5f, circleSize * 0.5f, headerRimPaint);
+            }
+            headerGlassPaint.setColor(pillFill);
+            headerRimPaint.setColor(pillRim);
             CharSequence clippedLogo = TextUtils.ellipsize(appTitle, titlePaint, pillRect.width() - dp(12), TextUtils.TruncateAt.END);
             float logoTextW = titlePaint.measureText(clippedLogo, 0, clippedLogo.length());
-            canvas.drawText(clippedLogo, 0, clippedLogo.length(), pillRect.centerX() - logoTextW * 0.5f, pillRect.centerY() + dp(4.5f), titlePaint);
+            float classicTextX = rtl ? (pillRect.right - dp(4) - logoTextW) : (pillRect.left + dp(4));
+            float floatingTextX = pillRect.centerX() - logoTextW * 0.5f;
+            float logoTextX = AndroidUtilities.lerp(classicTextX, floatingTextX, floatingF);
+            canvas.drawText(clippedLogo, 0, clippedLogo.length(), logoTextX, pillRect.centerY() + dp(4.5f), titlePaint);
 
-            // Action circles in order: [Theme] [Proxy] [Ghost] [Donate] [More] [Settings]
-            float[] circleWeights = new float[]{themeF, proxyF, ghostF, donateF, moreF, settingsF};
+            // Action circles in order: [Downloads] [Theme] [Proxy] [Ghost] [Donate] [More] [Settings]
+            float[] circleWeights = new float[]{downloadsF, themeF, proxyF, ghostF, donateF, moreF, settingsF};
             Drawable[] circleIcons = new Drawable[]{
+                    downloadsDrawable,
                     (effectiveDark ^ previewMoodInverted) ? sunDrawable : moonDrawable,
                     proxyDrawable,
                     ghostDrawable,
@@ -890,8 +920,11 @@ public final class MirrlyInterfacePreviews {
                     moreDrawable,
                     settingsDrawable
             };
-            float totalActiveCircles = themeF + proxyF + ghostF + donateF + moreF + settingsF;
-            if (totalActiveCircles > 4.5f) {
+            float totalActiveCircles = downloadsF + themeF + proxyF + ghostF + donateF + moreF + settingsF;
+            if (totalActiveCircles > 5.5f) {
+                circleSize = dp(23f);
+                circleGap = dp(2.8f);
+            } else if (totalActiveCircles > 4.5f) {
                 circleSize = dp(25.5f);
                 circleGap = dp(3.5f);
             }
@@ -908,8 +941,8 @@ public final class MirrlyInterfacePreviews {
                     }
                     float stepW = (circleSize + circleGap) * f;
                     float cx = cursor - circleSize * 0.5f * f;
-                    drawMiniHeaderCircle(canvas, cx, cy, circleSize * 0.5f * f, circleIcons[i], f, i == 0 ? spinF * 180f : 0f);
-                    if (i == 0 && f > 0.5f) {
+                    drawMiniHeaderCircle(canvas, cx, cy, circleSize * 0.5f * f, circleIcons[i], f, floatingF, i == 1 ? spinF * 180f : 0f);
+                    if (i == 1 && f > 0.5f) {
                         themeCircleHitRect.set(cx - dp(18), cy - dp(18), cx + dp(18), cy + dp(18));
                     }
                     cursor -= stepW;
@@ -922,8 +955,8 @@ public final class MirrlyInterfacePreviews {
                     }
                     float stepW = (circleSize + circleGap) * f;
                     float cx = cursor + circleSize * 0.5f * f;
-                    drawMiniHeaderCircle(canvas, cx, cy, circleSize * 0.5f * f, circleIcons[i], f, i == 0 ? spinF * 180f : 0f);
-                    if (i == 0 && f > 0.5f) {
+                    drawMiniHeaderCircle(canvas, cx, cy, circleSize * 0.5f * f, circleIcons[i], f, floatingF, i == 1 ? spinF * 180f : 0f);
+                    if (i == 1 && f > 0.5f) {
                         themeCircleHitRect.set(cx - dp(18), cy - dp(18), cx + dp(18), cy + dp(18));
                     }
                     cursor += stepW;
@@ -1027,6 +1060,31 @@ public final class MirrlyInterfacePreviews {
                     mutedColor,
                     1f
             );
+            contentY += dp(46);
+
+            // Sample chat 3 when Stories/Archive are hidden so bottom of preview never shows empty dead space
+            float remainingH = frameRect.bottom - dp(6) - contentY;
+            if (remainingH > dp(12)) {
+                float extraAlpha = Math.min(1f, Math.max(0f, remainingH / dp(38)));
+                drawMiniDialogRow(
+                        canvas,
+                        frameRect.left,
+                        frameRect.right,
+                        contentY,
+                        dp(46),
+                        rtl,
+                        0xFF5A8DEE,
+                        null,
+                        "M",
+                        LocaleController.getString(R.string.MirrlyQuickNameSaved),
+                        LocaleController.getString(R.string.MirrlyQuickNameMirrlySettings),
+                        "10:42",
+                        0,
+                        fgColor,
+                        mutedColor,
+                        extraAlpha
+                );
+            }
 
             // Bottom-right floating action buttons (Create Story + New Chat)
             float storyFabF = storyFabVisibleAnim.set(spec.hideFabStories ? 0f : 1f);
@@ -1066,20 +1124,22 @@ public final class MirrlyInterfacePreviews {
             canvas.drawRoundRect(frameRect, corner, corner, frameRimPaint);
         }
 
-        private void drawMiniHeaderCircle(Canvas canvas, float cx, float cy, float r, @Nullable Drawable icon, float alphaFactor, float rotationDeg) {
+        private void drawMiniHeaderCircle(Canvas canvas, float cx, float cy, float r, @Nullable Drawable icon, float alphaFactor, float glassFactor, float rotationDeg) {
             if (r <= 1f) {
                 return;
             }
-            int fillAlpha = Math.round(Color.alpha(headerGlassPaint.getColor()) * alphaFactor);
-            int origFill = headerGlassPaint.getColor();
-            headerGlassPaint.setAlpha(fillAlpha);
-            canvas.drawCircle(cx, cy, r, headerGlassPaint);
-            headerGlassPaint.setColor(origFill);
+            if (glassFactor > 0.01f) {
+                int fillAlpha = Math.round(Color.alpha(headerGlassPaint.getColor()) * alphaFactor * glassFactor);
+                int origFill = headerGlassPaint.getColor();
+                headerGlassPaint.setAlpha(fillAlpha);
+                canvas.drawCircle(cx, cy, r, headerGlassPaint);
+                headerGlassPaint.setColor(origFill);
 
-            int origRim = headerRimPaint.getColor();
-            headerRimPaint.setAlpha(Math.round(Color.alpha(origRim) * alphaFactor));
-            canvas.drawCircle(cx, cy, r, headerRimPaint);
-            headerRimPaint.setColor(origRim);
+                int origRim = headerRimPaint.getColor();
+                headerRimPaint.setAlpha(Math.round(Color.alpha(origRim) * alphaFactor * glassFactor));
+                canvas.drawCircle(cx, cy, r, headerRimPaint);
+                headerRimPaint.setColor(origRim);
+            }
 
             if (icon != null) {
                 canvas.save();
@@ -1223,9 +1283,11 @@ public final class MirrlyInterfacePreviews {
         public final String[] slotActions;
         public final long[] slotChatIds;
         public final String[] slotChatTitles;
+        public final boolean newsTabShown;
         public final boolean showCallsTab;
         public final boolean showTopSettingsFallback;
         public final boolean showMoreProfileFallback;
+        public final ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> pluginTabs;
 
         public BottomBarSpec(
                 int currentAccount,
@@ -1235,9 +1297,11 @@ public final class MirrlyInterfacePreviews {
                 String[] slotActions,
                 long[] slotChatIds,
                 String[] slotChatTitles,
+                boolean newsTabShown,
                 boolean showCallsTab,
                 boolean showTopSettingsFallback,
-                boolean showMoreProfileFallback
+                boolean showMoreProfileFallback,
+                @Nullable ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> pluginTabs
         ) {
             this.currentAccount = currentAccount;
             this.collapseMode = collapseMode;
@@ -1246,9 +1310,11 @@ public final class MirrlyInterfacePreviews {
             this.slotActions = slotActions;
             this.slotChatIds = slotChatIds;
             this.slotChatTitles = slotChatTitles;
+            this.newsTabShown = newsTabShown;
             this.showCallsTab = showCallsTab;
             this.showTopSettingsFallback = showTopSettingsFallback;
             this.showMoreProfileFallback = showMoreProfileFallback;
+            this.pluginTabs = pluginTabs != null ? pluginTabs : new ArrayList<>();
         }
 
         public static BottomBarSpec capture(int currentAccount) {
@@ -1262,7 +1328,17 @@ public final class MirrlyInterfacePreviews {
                 chatIds[i] = MirrlyInterfaceConfig.getSlotCustomChatId(i);
                 chatTitles[i] = MirrlyInterfaceConfig.getSlotCustomChatTitle(i);
             }
-            boolean showCalls = UserConfig.getInstance(currentAccount).showCallsTab;
+            ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> activePlugins = new ArrayList<>();
+            ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> detected = MirrlyBottomBarPluginRegistry.getDetectedPluginTabs(false);
+            for (int i = 0; i < detected.size(); i++) {
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab tab = detected.get(i);
+                if (tab.attachedInBar && tab.pluginRequestedVisible) {
+                    activePlugins.add(tab);
+                }
+            }
+            final MessagesController mc = MessagesController.getInstance(currentAccount);
+            final boolean newsTabShown = mc.newsFeedAllowed();
+            final boolean showCalls = mc.callsTabShown();
             return new BottomBarSpec(
                     currentAccount,
                     MirrlyInterfaceConfig.getBottomBarCollapseMode(),
@@ -1271,13 +1347,15 @@ public final class MirrlyInterfacePreviews {
                     actions,
                     chatIds,
                     chatTitles,
+                    newsTabShown,
                     showCalls,
                     MirrlyInterfaceConfig.shouldShowTopSettingsCircle(showCalls),
-                    MirrlyInterfaceConfig.shouldShowProfileInMoreMenuFallback()
+                    MirrlyInterfaceConfig.shouldShowProfileInMoreMenuFallback(),
+                    activePlugins
             );
         }
 
-        public int getVisibleCount() {
+        public int getNativeVisibleCount() {
             int count = 0;
             for (int m : slotModes) {
                 if (m != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN) {
@@ -1287,13 +1365,62 @@ public final class MirrlyInterfacePreviews {
             return count;
         }
 
+        public int getBarPluginVisibleCount() {
+            int count = 0;
+            for (int i = 0; i < pluginTabs.size(); i++) {
+                if (pluginTabs.get(i).mode == MirrlyInterfaceConfig.PLUGIN_MODE_BAR) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public int getCircleOnlyPluginCount() {
+            int count = 0;
+            for (int i = 0; i < pluginTabs.size(); i++) {
+                if (pluginTabs.get(i).mode == MirrlyInterfaceConfig.PLUGIN_MODE_CIRCLE_ONLY) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public boolean isAllHidden() {
+            return getNativeVisibleCount() == 0
+                    && getBarPluginVisibleCount() == 0
+                    && getCircleOnlyPluginCount() == 0;
+        }
+
         public boolean isCollapsedDefault() {
-            int visible = getVisibleCount();
-            if (visible <= 0) {
+            if (isAllHidden()) {
                 return false;
             }
+            int barCount = getNativeVisibleCount() + getBarPluginVisibleCount();
+            if (barCount == 0 && getCircleOnlyPluginCount() > 0) {
+                return true;
+            }
             return collapseMode == MirrlyInterfaceConfig.COLLAPSE_ALWAYS
-                    || (collapseMode == MirrlyInterfaceConfig.COLLAPSE_AUTO && visible <= 2);
+                    || (collapseMode == MirrlyInterfaceConfig.COLLAPSE_AUTO && barCount <= 2);
+        }
+
+        public boolean hasInlinePluginCircle() {
+            if (isAllHidden() || isCollapsedDefault()) {
+                return false;
+            }
+            int barCount = getNativeVisibleCount() + getBarPluginVisibleCount();
+            return barCount > 0 && getCircleOnlyPluginCount() > 0;
+        }
+
+        public int getVisibleCount() {
+            int barCount = getNativeVisibleCount() + getBarPluginVisibleCount();
+            if (barCount == 0 && getCircleOnlyPluginCount() > 0) {
+                return 1;
+            }
+            return barCount + (hasInlinePluginCircle() ? 1 : 0);
+        }
+
+        public int getExpandedVisibleCount() {
+            return getNativeVisibleCount() + getBarPluginVisibleCount() + getCircleOnlyPluginCount();
         }
 
         @Override
@@ -1301,21 +1428,38 @@ public final class MirrlyInterfacePreviews {
             if (this == o) return true;
             if (!(o instanceof BottomBarSpec)) return false;
             BottomBarSpec that = (BottomBarSpec) o;
-            return currentAccount == that.currentAccount
-                    && collapseMode == that.collapseMode
-                    && alignment == that.alignment
-                    && showCallsTab == that.showCallsTab
-                    && showTopSettingsFallback == that.showTopSettingsFallback
-                    && showMoreProfileFallback == that.showMoreProfileFallback
-                    && Arrays.equals(slotModes, that.slotModes)
-                    && Arrays.equals(slotActions, that.slotActions)
-                    && Arrays.equals(slotChatIds, that.slotChatIds)
-                    && Arrays.equals(slotChatTitles, that.slotChatTitles);
+            if (currentAccount != that.currentAccount
+                    || collapseMode != that.collapseMode
+                    || alignment != that.alignment
+                    || newsTabShown != that.newsTabShown
+                    || showCallsTab != that.showCallsTab
+                    || showTopSettingsFallback != that.showTopSettingsFallback
+                    || showMoreProfileFallback != that.showMoreProfileFallback
+                    || !Arrays.equals(slotModes, that.slotModes)
+                    || !Arrays.equals(slotActions, that.slotActions)
+                    || !Arrays.equals(slotChatIds, that.slotChatIds)
+                    || !Arrays.equals(slotChatTitles, that.slotChatTitles)
+                    || pluginTabs.size() != that.pluginTabs.size()) {
+                return false;
+            }
+            for (int i = 0; i < pluginTabs.size(); i++) {
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab a = pluginTabs.get(i);
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab b = that.pluginTabs.get(i);
+                if (!TextUtils.equals(a.key, b.key)
+                        || !TextUtils.equals(a.label, b.label)
+                        || a.iconRes != b.iconRes
+                        || a.tabAnimation != b.tabAnimation
+                        || a.mode != b.mode
+                        || a.pluginRequestedVisible != b.pluginRequestedVisible) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(
+            int h = Objects.hash(
                     currentAccount,
                     collapseMode,
                     alignment,
@@ -1323,10 +1467,17 @@ public final class MirrlyInterfacePreviews {
                     Arrays.hashCode(slotActions),
                     Arrays.hashCode(slotChatIds),
                     Arrays.hashCode(slotChatTitles),
+                    newsTabShown,
                     showCallsTab,
                     showTopSettingsFallback,
-                    showMoreProfileFallback
+                    showMoreProfileFallback,
+                    pluginTabs.size()
             );
+            for (int i = 0; i < pluginTabs.size(); i++) {
+                MirrlyBottomBarPluginRegistry.DetectedPluginTab p = pluginTabs.get(i);
+                h = 31 * h + Objects.hash(p.key, p.label, p.iconRes, p.tabAnimation, p.mode, p.pluginRequestedVisible);
+            }
+            return h;
         }
     }
 
@@ -1422,7 +1573,10 @@ public final class MirrlyInterfacePreviews {
             barVisibleAnim.set(nextVis > 0 ? 1f : 0f, !anim);
             boolean collapsed = nextSpec.isCollapsedDefault() && !previewExpanded;
             collapseAnim.set(collapsed ? 1f : 0f, !anim);
-            pillWidthAnim.set(computeTargetPillWidthPx(nextVis, collapsed), !anim);
+            int pillCount = previewExpanded && nextSpec.isCollapsedDefault()
+                    ? nextSpec.getExpandedVisibleCount()
+                    : nextVis;
+            pillWidthAnim.set(computeTargetPillWidthPx(pillCount, collapsed), !anim);
             pillAlignAnim.set(alignmentToFraction(nextSpec.alignment), !anim);
             invalidate();
         }
@@ -1434,11 +1588,18 @@ public final class MirrlyInterfacePreviews {
                     || pillAlignAnim.isInProgress();
         }
 
-        private float computeTargetPillWidthPx(int visibleCount, boolean collapsed) {
-            if (visibleCount <= 0) {
-                return dp(52);
+        public void getPreviewFrameRect(@NonNull RectF out) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) {
+                out.setEmpty();
+                return;
             }
-            if (collapsed) {
+            out.set(getPaddingLeft(), getPaddingTop(), w - getPaddingRight(), h - getPaddingBottom());
+        }
+
+        private float computeTargetPillWidthPx(int visibleCount, boolean collapsed) {
+            if (visibleCount <= 0 || collapsed) {
                 return dp(52);
             }
             switch (visibleCount) {
@@ -1449,8 +1610,9 @@ public final class MirrlyInterfacePreviews {
                 case 3:
                     return dp(228);
                 case 4:
-                default:
                     return dp(292);
+                default:
+                    return dp(292 + Math.min(3, visibleCount - 4) * 32);
             }
         }
 
@@ -1469,7 +1631,8 @@ public final class MirrlyInterfacePreviews {
                     boolean anim = SharedConfig.animationsEnabled();
                     boolean collapsed = spec.isCollapsedDefault() && !previewExpanded;
                     collapseAnim.set(collapsed ? 1f : 0f, !anim);
-                    pillWidthAnim.set(computeTargetPillWidthPx(spec.getVisibleCount(), collapsed), !anim);
+                    int pillCount = previewExpanded ? spec.getExpandedVisibleCount() : spec.getVisibleCount();
+                    pillWidthAnim.set(computeTargetPillWidthPx(pillCount, collapsed), !anim);
                     invalidate();
                     return true;
                 }
@@ -1555,7 +1718,9 @@ public final class MirrlyInterfacePreviews {
                 drawMiniStatusChip(canvas, chipCursor, chipY, rtl, label, cardBg, accent, textPrimary, isDark);
             }
 
-            int visibleCount = spec.getVisibleCount();
+            int visibleCount = previewExpanded && spec.isCollapsedDefault()
+                    ? spec.getExpandedVisibleCount()
+                    : spec.getVisibleCount();
             float barVisF = barVisibleAnim.set(visibleCount > 0 ? 1f : 0f);
             float collF = collapseAnim.set((spec.isCollapsedDefault() && !previewExpanded) ? 1f : 0f);
             float targetW = computeTargetPillWidthPx(visibleCount, spec.isCollapsedDefault() && !previewExpanded);
@@ -1597,42 +1762,67 @@ public final class MirrlyInterfacePreviews {
                 canvas.drawRoundRect(pillRect, r, r, pillBgPaint);
                 canvas.drawRoundRect(pillRect, r, r, pillRimPaint);
 
-                // Collect visible slots
+                // Collect visible native slots and active plugin tabs
                 ArrayList<Integer> visibleSlots = new ArrayList<>(4);
                 for (int i = 0; i < MirrlyInterfaceConfig.SLOT_COUNT; i++) {
                     if (spec.slotModes[i] != MirrlyInterfaceConfig.SLOT_MODE_HIDDEN) {
                         visibleSlots.add(i);
                     }
                 }
+                boolean includeCirclePluginsInPill = spec.isCollapsedDefault();
+                ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> visiblePlugins = new ArrayList<>();
+                ArrayList<MirrlyBottomBarPluginRegistry.DetectedPluginTab> circleOnlyPlugins = new ArrayList<>();
+                for (int i = 0; i < spec.pluginTabs.size(); i++) {
+                    MirrlyBottomBarPluginRegistry.DetectedPluginTab pt = spec.pluginTabs.get(i);
+                    if (pt.mode == MirrlyInterfaceConfig.PLUGIN_MODE_BAR) {
+                        visiblePlugins.add(pt);
+                    } else if (pt.mode == MirrlyInterfaceConfig.PLUGIN_MODE_CIRCLE_ONLY) {
+                        circleOnlyPlugins.add(pt);
+                        if (includeCirclePluginsInPill) {
+                            visiblePlugins.add(pt);
+                        }
+                    }
+                }
+                boolean drawInlineCircleBtn = !includeCirclePluginsInPill && spec.hasInlinePluginCircle();
 
-                if (collF >= 0.5f && !visibleSlots.isEmpty()) {
+                if (collF >= 0.5f && (!visibleSlots.isEmpty() || !visiblePlugins.isEmpty() || !circleOnlyPlugins.isEmpty())) {
                     // Single centered collapsed circle representation
                     float alphaMul = Math.min(1f, (collF - 0.5f) * 2f) * barVisF;
-                    int primarySlot = visibleSlots.contains(MirrlyInterfaceConfig.SLOT_CHATS) ? MirrlyInterfaceConfig.SLOT_CHATS : visibleSlots.get(0);
-                    Drawable icon = iconCache.get(getContext(), resolveSlotPreviewIcon(primarySlot), accent);
-                    drawCenteredDrawable(canvas, icon, pillRect.centerX(), pillRect.centerY(), dp(22), Math.round(255 * alphaMul));
+                    if (!visibleSlots.isEmpty()) {
+                        int primarySlot = visibleSlots.contains(MirrlyInterfaceConfig.SLOT_CHATS) ? MirrlyInterfaceConfig.SLOT_CHATS : visibleSlots.get(0);
+                        Drawable icon = iconCache.get(getContext(), resolveSlotPreviewIcon(primarySlot), accent);
+                        drawCenteredDrawable(canvas, icon, pillRect.centerX(), pillRect.centerY(), dp(22), Math.round(255 * alphaMul));
 
-                    // Unread dot badge
-                    float bx = pillRect.centerX() + dp(11);
-                    float by = pillRect.centerY() - dp(10);
-                    badgePaint.setColor(ColorUtils.setAlphaComponent(accent, Math.round(255 * alphaMul)));
-                    canvas.drawCircle(bx, by, dp(7.5f), badgePaint);
-                    badgeTextPaint.setAlpha(Math.round(255 * alphaMul));
-                    canvas.drawText("3", bx, by + dp(3.3f), badgeTextPaint);
-                } else if (!visibleSlots.isEmpty()) {
+                        // Unread dot badge
+                        float bx = pillRect.centerX() + dp(11);
+                        float by = pillRect.centerY() - dp(10);
+                        badgePaint.setColor(ColorUtils.setAlphaComponent(accent, Math.round(255 * alphaMul)));
+                        canvas.drawCircle(bx, by, dp(7.5f), badgePaint);
+                        badgeTextPaint.setAlpha(Math.round(255 * alphaMul));
+                        canvas.drawText("3", bx, by + dp(3.3f), badgeTextPaint);
+                    } else {
+                        MirrlyBottomBarPluginRegistry.DetectedPluginTab primaryPlugin = !circleOnlyPlugins.isEmpty()
+                                ? circleOnlyPlugins.get(0)
+                                : visiblePlugins.get(0);
+                        Drawable icon = resolvePluginPreviewDrawable(primaryPlugin, accent);
+                        drawCenteredDrawable(canvas, icon, pillRect.centerX(), pillRect.centerY(), dp(22), Math.round(255 * alphaMul));
+                    }
+                } else if (!visibleSlots.isEmpty() || !visiblePlugins.isEmpty() || drawInlineCircleBtn) {
                     float alphaMul = Math.min(1f, (1f - collF) * 2f) * barVisF;
-                    int n = visibleSlots.size();
+                    int n = visibleSlots.size() + visiblePlugins.size() + (drawInlineCircleBtn ? 1 : 0);
                     float innerPad = dp(4);
-                    float slotW = (pillRect.width() - innerPad * 2f) / n;
-                    int activeIdx = 0;
-                    for (int k = 0; k < n; k++) {
-                        if (spec.slotModes[visibleSlots.get(k)] == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
+                    float slotW = (pillRect.width() - innerPad * 2f) / Math.max(1, n);
+                    int activeIdx = -1;
+                    for (int k = 0; k < visibleSlots.size(); k++) {
+                        int s = visibleSlots.get(k);
+                        if (s == MirrlyInterfaceConfig.SLOT_CHATS
+                                && spec.slotModes[s] == MirrlyInterfaceConfig.SLOT_MODE_DEFAULT) {
                             activeIdx = k;
                             break;
                         }
                     }
 
-                    for (int k = 0; k < n; k++) {
+                    for (int k = 0; k < visibleSlots.size(); k++) {
                         int slot = visibleSlots.get(k);
                         int visualPos = rtl ? (n - 1 - k) : k;
                         float sLeft = pillRect.left + innerPad + visualPos * slotW;
@@ -1651,6 +1841,35 @@ public final class MirrlyInterfacePreviews {
                         labelPaint.setColor(ColorUtils.setAlphaComponent(fg, Math.round(255 * alphaMul)));
                         CharSequence clipped = TextUtils.ellipsize(shortLabel, labelPaint, Math.max(dp(18), slotW - dp(6)), TextUtils.TruncateAt.END);
                         canvas.drawText(clipped, 0, clipped.length(), (sLeft + sRight) * 0.5f, pillRect.bottom - dp(9), labelPaint);
+                    }
+
+                    int offsetIdx = visibleSlots.size();
+                    for (int p = 0; p < visiblePlugins.size(); p++) {
+                        MirrlyBottomBarPluginRegistry.DetectedPluginTab pt = visiblePlugins.get(p);
+                        int logicalPos = offsetIdx + p;
+                        int visualPos = rtl ? (n - 1 - logicalPos) : logicalPos;
+                        float sLeft = pillRect.left + innerPad + visualPos * slotW;
+                        float sRight = sLeft + slotW;
+                        Drawable icon = resolvePluginPreviewDrawable(pt, textPrimary);
+                        drawCenteredDrawable(canvas, icon, (sLeft + sRight) * 0.5f, pillRect.top + dp(18), dp(19), Math.round(255 * alphaMul));
+
+                        labelPaint.setColor(ColorUtils.setAlphaComponent(textPrimary, Math.round(255 * alphaMul)));
+                        CharSequence clipped = TextUtils.ellipsize(pt.label, labelPaint, Math.max(dp(18), slotW - dp(6)), TextUtils.TruncateAt.END);
+                        canvas.drawText(clipped, 0, clipped.length(), (sLeft + sRight) * 0.5f, pillRect.bottom - dp(9), labelPaint);
+                    }
+
+                    if (drawInlineCircleBtn) {
+                        int logicalPos = offsetIdx + visiblePlugins.size();
+                        int visualPos = rtl ? (n - 1 - logicalPos) : logicalPos;
+                        float sLeft = pillRect.left + innerPad + visualPos * slotW;
+                        float sRight = sLeft + slotW;
+                        Drawable icon;
+                        if (circleOnlyPlugins.size() == 1) {
+                            icon = resolvePluginPreviewDrawable(circleOnlyPlugins.get(0), textPrimary);
+                        } else {
+                            icon = iconCache.get(getContext(), R.drawable.msg_plugins, textPrimary);
+                        }
+                        drawCenteredDrawable(canvas, icon, (sLeft + sRight) * 0.5f, pillRect.centerY(), dp(20), Math.round(255 * alphaMul));
                     }
                 }
                 canvas.restore();
@@ -1686,6 +1905,25 @@ public final class MirrlyInterfacePreviews {
             return rtl ? (right + dp(6)) : (left - dp(6));
         }
 
+        @Nullable
+        private Drawable resolvePluginPreviewDrawable(@NonNull MirrlyBottomBarPluginRegistry.DetectedPluginTab pt, int tintColor) {
+            if (pt.iconRes != 0) {
+                Drawable d = iconCache.get(getContext(), pt.iconRes, tintColor);
+                if (d != null) {
+                    return d;
+                }
+            }
+            if (pt.iconDrawableState != null) {
+                Drawable d = MirrlyBottomBarPluginRegistry.buildPreviewDrawable(getContext(), pt);
+                if (d != null) {
+                    d.setColorFilter(new PorterDuffColorFilter(tintColor, PorterDuff.Mode.SRC_IN));
+                    return d;
+                }
+            }
+            int fallbackRes = MirrlyBottomBarPluginRegistry.resolveSettingsIconRes(pt);
+            return iconCache.get(getContext(), fallbackRes, tintColor);
+        }
+
         @DrawableRes
         private int resolveSlotPreviewIcon(int slot) {
             if (spec.slotModes[slot] == MirrlyInterfaceConfig.SLOT_MODE_CUSTOM) {
@@ -1693,9 +1931,9 @@ public final class MirrlyInterfacePreviews {
             }
             switch (slot) {
                 case MirrlyInterfaceConfig.SLOT_CHATS:
-                    return R.drawable.filled_chatlist2;
+                    return R.drawable.mirrly_settings_chats;
                 case MirrlyInterfaceConfig.SLOT_CONTACTS:
-                    return R.drawable.msg_contacts;
+                    return spec.newsTabShown ? R.drawable.tabs_news_24 : R.drawable.msg_contacts;
                 case MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS:
                     return spec.showCallsTab ? R.drawable.msg_calls : R.drawable.msg_settings;
                 case MirrlyInterfaceConfig.SLOT_PROFILE:
@@ -1712,7 +1950,7 @@ public final class MirrlyInterfacePreviews {
                 case MirrlyInterfaceConfig.SLOT_CHATS:
                     return LocaleController.getString(R.string.MirrlyInterfaceSlotChats);
                 case MirrlyInterfaceConfig.SLOT_CONTACTS:
-                    return LocaleController.getString(R.string.MirrlyInterfaceSlotContacts);
+                    return LocaleController.getString(spec.newsTabShown ? R.string.NewsTitle : R.string.MirrlyInterfaceSlotContacts);
                 case MirrlyInterfaceConfig.SLOT_SETTINGS_OR_CALLS:
                     return LocaleController.getString(spec.showCallsTab ? R.string.MirrlyQuickShortCalls : R.string.MirrlyQuickShortSettings);
                 case MirrlyInterfaceConfig.SLOT_PROFILE:
@@ -1773,25 +2011,71 @@ public final class MirrlyInterfacePreviews {
         public final ArrayList<String> visibleItems;
         public final boolean archiveAuto;
         public final boolean profileAuto;
+        public final boolean isDarkTheme;
 
         public DrawerSpec(ArrayList<String> visibleItems, boolean archiveAuto, boolean profileAuto) {
+            this(visibleItems, archiveAuto, profileAuto, Theme.isCurrentThemeDark());
+        }
+
+        public DrawerSpec(ArrayList<String> visibleItems, boolean archiveAuto, boolean profileAuto, boolean isDarkTheme) {
             this.visibleItems = visibleItems;
             this.archiveAuto = archiveAuto;
             this.profileAuto = profileAuto;
+            this.isDarkTheme = isDarkTheme;
         }
 
         public static DrawerSpec capture() {
-            ArrayList<String> order = MirrlyInterfaceConfig.getDrawerMenuOrder();
-            ArrayList<String> visible = new ArrayList<>();
+            return capture(UserConfig.selectedAccount);
+        }
+
+        public static DrawerSpec capture(int currentAccount) {
+            final MessagesController mc = MessagesController.getInstance(currentAccount);
+            final ArrayList<String> order = MirrlyInterfaceConfig.getDrawerMenuOrder();
+            final ArrayList<String> visible = new ArrayList<>();
             for (String id : order) {
-                if (MirrlyInterfaceConfig.isDrawerItemVisible(id)) {
-                    visible.add(id);
+                if (!MirrlyInterfaceConfig.isDrawerItemVisible(id)) {
+                    continue;
                 }
+                if (MirrlyInterfaceConfig.DRAWER_PROXY.equals(id)) {
+                    boolean proxyVisible = false;
+                    if (ApplicationLoader.applicationContext != null) {
+                        final SharedPreferences preferences = ApplicationLoader.applicationContext
+                                .getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
+                        final String proxyAddress = preferences.getString("proxy_ip", "");
+                        final boolean proxyEnabled = preferences.getBoolean("proxy_enabled", false);
+                        proxyVisible = (proxyEnabled && !TextUtils.isEmpty(proxyAddress))
+                                || (mc.blockedCountry && !SharedConfig.proxyList.isEmpty());
+                    }
+                    if (!proxyVisible) {
+                        continue;
+                    }
+                } else if (MirrlyInterfaceConfig.DRAWER_WALLET_BOTS.equals(id)) {
+                    boolean hasWalletOrSideBot = mc.config.walletAvailable.get();
+                    if (!hasWalletOrSideBot) {
+                        final TLRPC.TL_attachMenuBots menuBots = MediaDataController.getInstance(currentAccount).getAttachMenuBots();
+                        if (menuBots != null && menuBots.bots != null) {
+                            for (TLRPC.TL_attachMenuBot attachMenuBot : menuBots.bots) {
+                                if (attachMenuBot != null && attachMenuBot.show_in_side_menu) {
+                                    hasWalletOrSideBot = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!hasWalletOrSideBot) {
+                        continue;
+                    }
+                }
+                visible.add(id);
+            }
+            if (visible.isEmpty()) {
+                visible.add(DRAWER_FALLBACK_CUSTOMIZE);
             }
             return new DrawerSpec(
                     visible,
                     MirrlyInterfaceConfig.isDrawerItemAutoEnabled(MirrlyInterfaceConfig.DRAWER_ARCHIVE),
-                    MirrlyInterfaceConfig.isDrawerItemAutoEnabled(MirrlyInterfaceConfig.DRAWER_PROFILE)
+                    MirrlyInterfaceConfig.isDrawerItemAutoEnabled(MirrlyInterfaceConfig.DRAWER_PROFILE),
+                    Theme.isCurrentThemeDark()
             );
         }
 
@@ -1802,12 +2086,13 @@ public final class MirrlyInterfacePreviews {
             DrawerSpec that = (DrawerSpec) o;
             return archiveAuto == that.archiveAuto
                     && profileAuto == that.profileAuto
+                    && isDarkTheme == that.isDarkTheme
                     && Objects.equals(visibleItems, that.visibleItems);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(visibleItems, archiveAuto, profileAuto);
+            return Objects.hash(visibleItems, archiveAuto, profileAuto, isDarkTheme);
         }
     }
 

@@ -850,7 +850,7 @@ public class SimpleActionBar extends FrameLayout implements FactorAnimator.Targe
             boolean liquidShaderActive,
             boolean resetToBase
     ) {
-        if (resetToBase) {
+        if (resetToBase || !org.telegram.messenger.mirrly.GlassContrastConfig.isEnabled()) {
             applyAdaptiveGlassContrast(0f);
             return;
         }
