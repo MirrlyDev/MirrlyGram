@@ -55,6 +55,7 @@ public class MirrlyAutoPilotActivity extends MirrlyBaseSettingsFragment implemen
 
     private boolean polling = false;
     private String lastJson = "";
+    private String lastAppliedTerminalKey = "";
 
     private final Runnable ticker = new Runnable() {
         @Override
@@ -66,7 +67,11 @@ public class MirrlyAutoPilotActivity extends MirrlyBaseSettingsFragment implemen
             boolean changed = !TextUtils.equals(fresh, lastJson);
             if (changed) {
                 lastJson = fresh;
-                MirrlyConfig.applyCalibratedProfileJson(fresh);
+                String terminalKey = MirrlyEngineController.extractTerminalCalibrationKey(fresh);
+                if (terminalKey != null && !TextUtils.equals(terminalKey, lastAppliedTerminalKey)) {
+                    lastAppliedTerminalKey = terminalKey;
+                    MirrlyConfig.applyCalibratedProfileJson(fresh, false);
+                }
                 refreshAll(true);
             }
             boolean running = fresh != null && fresh.contains("\"state\":\"running\"");

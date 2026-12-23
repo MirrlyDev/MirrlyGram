@@ -110,7 +110,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
     private static final int ID_ECO_ENGINE = 36;
     private static final int ID_ECO_PORTAL = 37;
 
-    private static final String URL_MIRRLYDEV_PORTAL = "https://joycecurcirt539-dot.github.io/Mirrly-TG-Proxy-Web/";
+    private static final String URL_MIRRLYDEV_PORTAL = "https://mirrlydev.github.io/Mirrly-TG-Proxy-Web/";
 
     private static final String CRYPTO_ADDR_TON = "UQB7l819Ov3h35PGVn2O35xiDZhMSenXbTVyDFYmA22OOOiN";
     private static final String CRYPTO_ADDR_TRON = "TJM5rwzE3YDn6txr9mA85BkVpoaQ1gNHdX";
@@ -277,12 +277,12 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
     }
 
     private enum EcosystemProject {
-        ZAPRET(ID_ECO_ZAPRET, "Zapret Mirrly GUI", "Windows", 0xFF38BDF8, R.drawable.mirrly_app_zapret, R.string.MirrlyEcoDescZapret, "https://github.com/joycecurcirt539-dot/zapret-mirrly-gui/releases/latest", true),
-        PROXY(ID_ECO_PROXY, "Mirrly Proxy", "Windows", 0xFF00C853, R.drawable.mirrly_app_proxy, R.string.MirrlyEcoDescProxy, "https://github.com/joycecurcirt539-dot/Mirrly-Proxy/releases/latest", true),
-        TGPROXY(ID_ECO_TGPROXY, "Mirrly TG Proxy", "Android", 0xFF26A5E4, R.drawable.mirrly_app_tgproxy, R.string.MirrlyEcoDescTgProxy, "https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy/releases/latest", false),
-        MIRRLY(ID_ECO_MIRRLY, "Mirrly", "Windows", 0xFF60A5FA, R.drawable.mirrly_app_mirrly, R.string.MirrlyEcoDescMirrly, "https://github.com/joycecurcirt539-dot/Mirrly/releases/latest", true),
-        BENCH(ID_ECO_BENCH, "MirrlyBench", "Android · PC", 0xFFF59E0B, R.drawable.mirrly_app_bench, R.string.MirrlyEcoDescBench, "https://github.com/joycecurcirt539-dot/MirrlyBench/releases/latest", true),
-        ENGINE(ID_ECO_ENGINE, "mirrlyengine", "Rust · 5 OS", 0xFFDEA584, R.drawable.mirrly_app_engine, R.string.MirrlyEcoDescEngine, "https://github.com/joycecurcirt539-dot/mirrlyengine", false);
+        ZAPRET(ID_ECO_ZAPRET, "Zapret Mirrly GUI", "Windows", 0xFF38BDF8, R.drawable.mirrly_app_zapret, R.string.MirrlyEcoDescZapret, "https://github.com/MirrlyDev/zapret-mirrly-gui/releases/latest", true),
+        PROXY(ID_ECO_PROXY, "Mirrly Proxy", "Windows", 0xFF00C853, R.drawable.mirrly_app_proxy, R.string.MirrlyEcoDescProxy, "https://github.com/MirrlyDev/Mirrly-Proxy/releases/latest", true),
+        TGPROXY(ID_ECO_TGPROXY, "Mirrly TG Proxy", "Android", 0xFF26A5E4, R.drawable.mirrly_app_tgproxy, R.string.MirrlyEcoDescTgProxy, "https://github.com/MirrlyDev/Mirrly-TG-Proxy/releases/latest", false),
+        MIRRLY(ID_ECO_MIRRLY, "Mirrly", "Windows", 0xFF60A5FA, R.drawable.mirrly_app_mirrly, R.string.MirrlyEcoDescMirrly, "https://github.com/MirrlyDev/Mirrly/releases/latest", true),
+        BENCH(ID_ECO_BENCH, "MirrlyBench", "Android · PC", 0xFFF59E0B, R.drawable.mirrly_app_bench, R.string.MirrlyEcoDescBench, "https://github.com/MirrlyDev/MirrlyBench/releases/latest", true),
+        ENGINE(ID_ECO_ENGINE, "mirrlyengine", "Rust · 5 OS", 0xFFDEA584, R.drawable.mirrly_app_engine, R.string.MirrlyEcoDescEngine, "https://github.com/MirrlyDev/mirrlyengine", false);
 
         final int id;
         final String title;
@@ -779,8 +779,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 0xFF0284C7,
                 R.drawable.msg_openin,
                 LocaleController.getString(R.string.MirrlyEcoPortalTitle),
-                LocaleController.getString(R.string.MirrlyEcoPortalSub),
-                "Web"
+                LocaleController.getString(R.string.MirrlyEcoPortalSub)
         ));
         items.add(UItem.asShadow(null));
     }
@@ -813,8 +812,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 0xFF5B4CE6,
                 R.drawable.mirrly_about_settings,
                 LocaleController.getString(R.string.MirrlyAboutOpenEngineSettings),
-                LocaleController.getString(R.string.MirrlyAboutOpenEngineSettingsSub),
-                snapshot.getShortBadge()
+                LocaleController.getString(R.string.MirrlyAboutOpenEngineSettingsSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_CLIENT_REPO,
@@ -822,18 +820,17 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 IconBackgroundColors.BLUE_DEEP.bottom,
                 R.drawable.mirrly_about_source,
                 LocaleController.getString(R.string.MirrlyAboutClientRepoTitle),
-                LocaleController.getString(R.string.MirrlyAboutClientRepoSub),
-                "GitHub"
+                LocaleController.getString(R.string.MirrlyAboutClientRepoSub)
         ));
         MirrlyUpdateManager updateManager = MirrlyUpdateManager.getInstance();
         ReleaseInfo cachedUpdate = updateManager.getCachedReleaseInfo();
-        String updateBadge;
+        String updateSub;
         if (updateManager.isChecking()) {
-            updateBadge = LocaleController.getString(R.string.MirrlyUpdateCheckingBadge);
+            updateSub = LocaleController.getString(R.string.MirrlyUpdateCheckingBadge);
         } else if (cachedUpdate != null && cachedUpdate.isUpdateAvailable) {
-            updateBadge = LocaleController.formatString(R.string.MirrlyUpdateRowAvailableBadge, cachedUpdate.versionName);
+            updateSub = LocaleController.formatString(R.string.MirrlyUpdateRowAvailableBadge, cachedUpdate.versionName);
         } else {
-            updateBadge = MirrlyUpdateManager.getCurrentVersionName(getParentActivity());
+            updateSub = LocaleController.getString(R.string.MirrlyUpdateRowSub);
         }
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CHECK_UPDATES,
@@ -841,8 +838,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 IconBackgroundColors.BLUE.bottom,
                 R.drawable.msg_retry,
                 LocaleController.getString(R.string.MirrlyUpdateRowTitle),
-                LocaleController.getString(R.string.MirrlyUpdateRowSub),
-                updateBadge
+                updateSub
         ));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_AUTO_CHECK_UPDATES,
@@ -859,8 +855,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 IconBackgroundColors.CYAN.bottom,
                 R.drawable.mirrly_about_proxy,
                 LocaleController.getString(R.string.MirrlyAboutProxyRepoTitle),
-                LocaleController.getString(R.string.MirrlyAboutProxyRepoSub),
-                "GitHub"
+                LocaleController.getString(R.string.MirrlyAboutProxyRepoSub)
         ));
         items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyAboutProxyDesc)));
 
@@ -871,8 +866,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 IconBackgroundColors.BLUE_LIGHT.bottom,
                 R.drawable.mirrly_about_channel,
                 LocaleController.getString(R.string.MirrlyAboutChannelTitle),
-                LocaleController.getString(R.string.MirrlyAboutChannelSub),
-                "@WhyOKyHb"
+                LocaleController.getString(R.string.MirrlyAboutChannelSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_DEV_INFO,
@@ -880,8 +874,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 0xFF3E4C5A,
                 R.drawable.mirrly_about_github,
                 LocaleController.getString(R.string.MirrlyAboutDevTitle),
-                LocaleController.getString(R.string.MirrlyAboutDevSub),
-                "GitHub"
+                LocaleController.getString(R.string.MirrlyAboutDevSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_LICENSE,
@@ -889,8 +882,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 IconBackgroundColors.GREEN.bottom,
                 R.drawable.mirrly_about_license,
                 LocaleController.getString(R.string.MirrlyAboutLicenseTitle),
-                LocaleController.getString(R.string.MirrlyAboutLicenseSub),
-                "GPLv3"
+                LocaleController.getString(R.string.MirrlyAboutLicenseSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_JUMP_SUPPORT,
@@ -906,8 +898,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                 0xFFD32F2F,
                 R.drawable.mirrly_settings_bug,
                 LocaleController.getString(R.string.MirrlyHubFeedbackTitle),
-                LocaleController.getString(R.string.MirrlyAboutFeedbackSub),
-                "GitHub"
+                LocaleController.getString(R.string.MirrlyAboutFeedbackSub)
         ));
         org.telegram.messenger.mirrly.crash.MirrlyCrashReport lastCrash =
                 org.telegram.messenger.mirrly.crash.MirrlyCrashReportManager.getLastCrash(getParentActivity());
@@ -918,8 +909,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
                     0xFFE64A19,
                     R.drawable.mirrly_settings_bug,
                     LocaleController.getString(R.string.MirrlyCrashLastReportTitle),
-                    lastCrash.getShortExceptionClass(),
-                    "Log"
+                    lastCrash.getShortExceptionClass()
             ));
         }
         items.add(SettingsActivity.SettingCell.Factory.of(
@@ -1577,7 +1567,7 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
         public void updateColors() {
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
             descView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            domainView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider));
+            domainView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             iconBackground.setDrawBorder(resourcesProvider != null ? resourcesProvider.isDark() : Theme.isCurrentThemeDark());
         }
 
@@ -1585,7 +1575,6 @@ public class MirrlyAboutActivity extends BaseFragment implements NotificationCen
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteBlueText4);
         }
 
         @Override

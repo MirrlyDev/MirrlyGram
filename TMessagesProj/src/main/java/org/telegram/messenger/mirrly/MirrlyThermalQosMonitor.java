@@ -259,6 +259,7 @@ public final class MirrlyThermalQosMonitor {
         MirrlyConfig.deviceTempTenthsC = tempTenthsC;
         MirrlyConfig.currentDrawMa = dischargeMa;
         MirrlyConfig.heatRateTenthsPerMin = res.heatRateTenthsPerMin;
+        MirrlyConfig.deviceIsCharging = isCharging;
         MirrlyEngineController.applyBatteryQoSAndTelemetry(
                 effectiveLevel,
                 thermalStatus,

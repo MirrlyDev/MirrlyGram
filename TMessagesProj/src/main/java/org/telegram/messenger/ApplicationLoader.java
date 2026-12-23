@@ -8,6 +8,7 @@
 
 package org.telegram.messenger;
 
+import org.telegram.messenger.simbinding.SimBindController;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Application;
@@ -305,8 +306,10 @@ public class ApplicationLoader extends Application {
         BillingController.getInstance().startConnection();
         // HTML widgets: the isolated engine's process up front, after the app's own start, so that a widget's first
         // frame does not wait for it.
-        AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(
-                () -> org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext)), 3000);
+        AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(() -> {
+            org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext);
+            org.telegram.ui.Dictation.DictationLid.ensureOnStartup(applicationContext);
+        }), 3000);
     }
 
     public ApplicationLoader() {
@@ -401,6 +404,7 @@ public class ApplicationLoader extends Application {
                     org.telegram.messenger.mirrly.MirrlyEngineController.notifyScreenWake();
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(true);
                     org.telegram.messenger.mirrly.masque.MasqueProxyController.onAppForegroundChanged(true);
+                    SimBindController.onAppForeground();
                     AndroidUtilities.runOnUIThread(() -> {
                         ApplicationLoader.startPushService();
                         org.telegram.messenger.voip.VoIPService voip = org.telegram.messenger.voip.VoIPService.getSharedInstance();
@@ -413,8 +417,10 @@ public class ApplicationLoader extends Application {
 
             @Override
             public void onActivityStopped(Activity activity) {
+                final boolean wasInBackground = isBackground();
                 super.onActivityStopped(activity);
-                if (isBackground()) {
+                if (!wasInBackground && isBackground()) {
+                    SimBindController.onAppBackground();
                     org.telegram.messenger.mirrly.MirrlyPowerTelemetry.onAppForegroundChanged(false);
                     org.telegram.messenger.mirrly.masque.MasqueProxyController.onAppForegroundChanged(false);
                     org.telegram.messenger.mirrly.MirrlyPushKeepAliveController.onAppEnteredBackground(applicationContext);
@@ -489,6 +495,10 @@ public class ApplicationLoader extends Application {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        // The widget engine's isolated process skips the client's start in onCreate, and so does every callback after it.
+        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
+            return;
+        }
         try {
             LocaleController.getInstance().onDeviceConfigurationChange(newConfig);
             AndroidUtilities.checkDisplaySize(applicationContext, newConfig);
@@ -538,33 +548,20 @@ public class ApplicationLoader extends Application {
                 }
                 currentNetworkInfo = connectivityManager.getActiveNetworkInfo();
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    if (networkCallback == null) {
-                        networkCallback = new ConnectivityManager.NetworkCallback() {
-                            @Override
-                            public void onAvailable(@NonNull Network network) {
-                                lastKnownNetworkType = -1;
-                                scheduleNetworkStateRefresh();
-                            }
-
-                            @Override
-                            public void onLost(@NonNull Network network) {
-                                lastKnownNetworkType = -1;
-                                scheduleNetworkStateRefresh();
-                            }
-
-                            @Override
-                            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
-                                lastKnownNetworkType = -1;
-                                scheduleNetworkStateRefresh();
-                            }
-                        };
-                        connectivityManager.registerDefaultNetworkCallback(networkCallback);
-                    }
+                    org.telegram.messenger.mirrly.MirrlyEngineController.ensureNetworkObserver(applicationContext);
                 }
             } catch (Throwable ignore) {
 
             }
         }
+    }
+
+    public static boolean isApplicationInited() {
+        return applicationInited;
+    }
+
+    public static void invalidateNetworkTypeCache() {
+        lastKnownNetworkType = -1;
     }
 
     private static final Runnable networkStateRefreshRunnable = () -> {

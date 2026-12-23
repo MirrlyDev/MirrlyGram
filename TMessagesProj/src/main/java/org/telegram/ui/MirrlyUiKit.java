@@ -2503,7 +2503,7 @@ public final class MirrlyUiKit {
             titleView = new TextView(context);
             titleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
             titleView.setSingleLine(false);
-            titleView.setMaxLines(3);
+            titleView.setMaxLines(2);
             titleView.setLineSpacing(dp(1), 1.0f);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
             titleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
@@ -2512,7 +2512,7 @@ public final class MirrlyUiKit {
 
             subtitleView = new TextView(context);
             subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13);
-            subtitleView.setMaxLines(4);
+            subtitleView.setMaxLines(2);
             subtitleView.setLineSpacing(dp(1), 1.0f);
             subtitleView.setEllipsize(TextUtils.TruncateAt.END);
             subtitleView.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
@@ -2523,7 +2523,7 @@ public final class MirrlyUiKit {
             valueView = new AnimatedTextView(context, true, true, !LocaleController.isRTL);
             valueView.adaptWidth = true;
             valueView.setAnimationProperties(0.45f, 0, 260, CubicBezierInterpolator.EASE_OUT_QUINT);
-            valueView.setTextSize(dp(15.5f));
+            valueView.setTextSize(dp(13.5f));
             valueView.setGravity((LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL);
             valueView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(valueView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 24));
@@ -2590,7 +2590,7 @@ public final class MirrlyUiKit {
                     : (isAccent ? Theme.key_windowBackgroundWhiteBlueIcon : Theme.key_windowBackgroundWhiteGrayIcon);
             titleView.setTextColor(Theme.getColor(titleKey, resourcesProvider));
             subtitleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
-            valueView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider));
+            valueView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             iconView.setColorFilter(new PorterDuffColorFilter(Theme.getColor(iconKey, resourcesProvider), PorterDuff.Mode.SRC_IN));
             invalidate();
         }
@@ -2599,7 +2599,6 @@ public final class MirrlyUiKit {
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
-            colors.add(Theme.key_windowBackgroundWhiteValueText);
             colors.add(Theme.key_windowBackgroundWhiteGrayIcon);
             colors.add(Theme.key_windowBackgroundWhiteBlueText4);
             colors.add(Theme.key_windowBackgroundWhiteBlueIcon);
@@ -2631,7 +2630,7 @@ public final class MirrlyUiKit {
                 CharSequence titleText = titleView.getText();
                 float titleDesired = TextUtils.isEmpty(titleText) ? 0f
                         : titleView.getPaint().measureText(titleText, 0, titleText.length());
-                int baseValMaxW = Math.max(dp(44), Math.round(innerW * 0.44f));
+                int baseValMaxW = Math.max(dp(44), Math.round(innerW * 0.34f));
                 int availByTitle = Math.max(0, innerW - (int) Math.ceil(titleDesired) - dp(12));
                 int maxValW = Math.min(innerW, Math.max(baseValMaxW, availByTitle));
                 valueView.setMaxWidth(maxValW);
@@ -3353,7 +3352,7 @@ public final class MirrlyUiKit {
         AnimatedTextView valView = new AnimatedTextView(context, false, true, true);
         valView.setTextSize(dp(14));
         valView.setTypeface(AndroidUtilities.bold());
-        valView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText4, resourcesProvider));
+        valView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
         valView.setGravity((LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL);
         valView.setAnimationProperties(0.35f, 0L, 180L, CubicBezierInterpolator.EASE_OUT_QUINT);
         valView.setText(initialValue, false);

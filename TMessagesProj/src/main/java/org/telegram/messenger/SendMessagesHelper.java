@@ -3507,7 +3507,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                     }
                     uploadedDocument.mime_type = document.mime_type;
                     uploadedDocument.attributes = document.attributes;
-                    if (!messageObject.isGif() && (videoEditedInfo == null || !videoEditedInfo.muted)) {
+                    if (!messageObject.isGif() && !MessageObject.isRoundVideoDocument(document) && (videoEditedInfo == null || !videoEditedInfo.muted && !videoEditedInfo.roundVideo)) {
                         uploadedDocument.nosound_video = true;
                         if (BuildVars.DEBUG_VERSION) {
                             FileLog.d("nosound_video = true");
@@ -5082,7 +5082,8 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         newMsg = new TLRPC.TL_message();
                     }
                     if (DialogObject.isChatDialog(peer)) {
-                        if (!canSendStickers) {
+                        boolean isRoundDoc = MessageObject.isRoundVideoDocument(document) || (videoEditedInfo != null && videoEditedInfo.roundVideo);
+                        if (!canSendStickers && !isRoundDoc) {
                             for (int a = 0, N = document.attributes.size(); a < N; a++) {
                                 if (document.attributes.get(a) instanceof TLRPC.TL_documentAttributeAnimated) {
                                     document.attributes.remove(a);
@@ -5332,7 +5333,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 newMsg.reply_to.flags |= 16;
                 newMsg.reply_to.reply_to_msg_id = replyToMsg.getId();
-                if (replyToTopMsg != null && (replyToTopMsg != replyToMsg || ephemeralReceiverBotId != 0) && replyToTopMsg.getId() != 1) {
+                // bot forums need top_msg_id even for messages sent straight into the topic, or the server drops them into "All"
+                final boolean botForumTopic = replyToTopMsg != null && replyToTopMsg == replyToMsg && replyToTopMsg.isTopicMainMessage && BotForumHelper.isBotForum(currentAccount, peer);
+                if (replyToTopMsg != null && (replyToTopMsg != replyToMsg || ephemeralReceiverBotId != 0 || botForumTopic) && replyToTopMsg.getId() != 1) {
                     newMsg.reply_to.reply_to_top_id = replyToTopMsg.getId();
                     newMsg.reply_to.flags |= 2;
                     if (replyToTopMsg.isTopicMainMessage) {
@@ -5916,7 +5919,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             uploadedDocument.flags |= 128;
                             uploadedDocument.video_timestamp = (int) (sendMessageParams.livePhotoTimestamp / 1000.0);
                         }
-                        if (forceNoSoundVideo || !MessageObject.isRoundVideoDocument(document) && (videoEditedInfo == null || !videoEditedInfo.muted && !videoEditedInfo.roundVideo)) {
+                        if ((forceNoSoundVideo || videoEditedInfo == null || !videoEditedInfo.muted && !videoEditedInfo.roundVideo) && !MessageObject.isRoundVideoDocument(document) && (videoEditedInfo == null || !videoEditedInfo.roundVideo)) {
                             uploadedDocument.nosound_video = true;
                             if (BuildVars.DEBUG_VERSION) {
                                 FileLog.d("nosound_video = true");
@@ -10651,6 +10654,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         }
                     }
                 } else if (result.content != null) {
+                    if (!ImageLoader.isHttpUrl(result.content.url)) {
+                        return;
+                    }
                     String ext = ImageLoader.getHttpUrlExtension(result.content.url, null);
                     if (TextUtils.isEmpty(ext)) {
                         ext = FileLoader.getExtensionByMimeType(result.content.mime_type);
@@ -11645,10 +11651,11 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             long startTime = 0;
                             boolean muted = false;
 
+                            boolean isMediaRound = videoEditedInfo != null && videoEditedInfo.roundVideo;
                             originalPath += temp.length() + "_" + temp.lastModified();
                             if (videoEditedInfo != null) {
                                 muted = videoEditedInfo.muted;
-                                originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "");
+                                originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "") + (isMediaRound ? "_round" : "");
                                 if (videoEditedInfo.resultWidth != videoEditedInfo.originalWidth) {
                                     originalPath += "_" + videoEditedInfo.resultWidth;
                                 }
@@ -11656,12 +11663,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             }
                             TLRPC.TL_document document = null;
                             String parentObject = null;
-                            boolean forceCleanDirectVideo = !info.isLivePhoto && info.path != null
+                            boolean forceCleanDirectVideo = !info.isLivePhoto && !isMediaRound && info.path != null
                                     && (videoEditedInfo == null || !videoEditedInfo.needConvert())
                                     && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaRuleEnabled(org.telegram.messenger.mirrly.MirrlyConfig.CLEAN_META_VIDEO);
-                            boolean bypassSentVideoCache = (forceCleanDirectVideo || info.isLivePhoto)
+                            boolean bypassSentVideoCache = isMediaRound || ((forceCleanDirectVideo || info.isLivePhoto)
                                     && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaFingerprintsEnabled()
-                                    && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaBypassSentCache();
+                                    && org.telegram.messenger.mirrly.MirrlyConfig.isCleanMediaBypassSentCache());
                             if (!isEncrypted && info.ttl == 0 && !forceDisableCheckSentMedia && !bypassSentVideoCache && (videoEditedInfo == null || videoEditedInfo.filterState == null && videoEditedInfo.paintPath == null && videoEditedInfo.mediaEntities == null && videoEditedInfo.cropState == null)) {
                                 Object[] sentData = accountInstance.getMessagesStorage().getSentFile(originalPath, !isEncrypted ? MessagesStorage.SENT_FILE_TYPE_VIDEO : MessagesStorage.SENT_FILE_TYPE_VIDEO_ENCRYPTED);
                                 if (sentData != null && sentData[0] instanceof TLRPC.TL_document) {
@@ -11787,14 +11794,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                     attributeVideo = new TLRPC.TL_documentAttributeVideo();
                                     attributeVideo.supports_streaming = true;
                                 }
+                                attributeVideo.round_message = isMediaRound;
                                 document.attributes.add(attributeVideo);
                                 if (videoEditedInfo != null && (videoEditedInfo.needConvert() || !info.isVideo)) {
-                                    if (info.isVideo && videoEditedInfo.muted) {
+                                    if (!isMediaRound && info.isVideo && videoEditedInfo.muted) {
                                         fillVideoAttribute(info.path, attributeVideo, videoEditedInfo);
                                         videoEditedInfo.originalWidth = attributeVideo.w;
                                         videoEditedInfo.originalHeight = attributeVideo.h;
                                     } else {
-                                        attributeVideo.duration = (int) (videoEditedInfo.estimatedDuration / 1000);
+                                        attributeVideo.duration = videoEditedInfo.estimatedDuration / 1000.0;
                                     }
                                     int w, h;
                                     int rotation = videoEditedInfo.rotationValue;
@@ -11812,12 +11820,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                                         attributeVideo.w = w;
                                         attributeVideo.h = h;
                                     }
+                                    if (isMediaRound) {
+                                        ensureRoundVideoAttributeInvariants(attributeVideo, videoEditedInfo);
+                                    }
                                     document.size = videoEditedInfo.estimatedSize;
                                 } else {
                                     if (temp.exists()) {
                                         document.size = (int) temp.length();
                                     }
                                     fillVideoAttribute(info.path, attributeVideo, null);
+                                    if (isMediaRound) {
+                                        ensureRoundVideoAttributeInvariants(attributeVideo, videoEditedInfo);
+                                    }
                                 }
                             } else if (!document.thumbs.isEmpty()) {
                                 if (info.thumbPath != null) {
@@ -11849,7 +11863,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             if (cover == null && info.coverPhoto != null) {
                                 cover = new ImageLoader.PhotoSizeFromPhoto(info.coverPhoto);
                             }
-                            if (videoEditedInfo != null && videoEditedInfo.muted) {
+                            if (!isMediaRound && videoEditedInfo != null && videoEditedInfo.muted) {
                                 boolean found = false;
                                 for (int b = 0, N = document.attributes.size(); b < N; b++) {
                                     if (document.attributes.get(b) instanceof TLRPC.TL_documentAttributeAnimated) {
@@ -12282,6 +12296,34 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
 
+    private static void ensureRoundVideoAttributeInvariants(TLRPC.TL_documentAttributeVideo attributeVideo, VideoEditedInfo videoEditedInfo) {
+        if (attributeVideo == null) {
+            return;
+        }
+        attributeVideo.round_message = true;
+        int fallbackSize = org.telegram.messenger.mirrly.MirrlyRoundVideoMath.DEFAULT_OUTPUT_SIZE;
+        long fallbackDurationMs = 0L;
+        if (videoEditedInfo != null) {
+            if (videoEditedInfo.resultWidth > 0 && videoEditedInfo.resultHeight > 0) {
+                fallbackSize = Math.min(videoEditedInfo.resultWidth, videoEditedInfo.resultHeight);
+            } else if (videoEditedInfo.resultWidth > 0) {
+                fallbackSize = videoEditedInfo.resultWidth;
+            }
+            fallbackDurationMs = videoEditedInfo.estimatedDuration;
+        }
+        org.telegram.messenger.mirrly.MirrlyRoundVideoMath.NormalizedAttrs norm =
+                org.telegram.messenger.mirrly.MirrlyRoundVideoMath.normalizeRoundVideoAttributes(
+                        attributeVideo.w,
+                        attributeVideo.h,
+                        attributeVideo.duration,
+                        fallbackSize,
+                        fallbackDurationMs
+                );
+        attributeVideo.w = norm.width;
+        attributeVideo.h = norm.height;
+        attributeVideo.duration = norm.durationSec;
+    }
+
     public static void fillVideoAttribute(String videoPath, TLRPC.TL_documentAttributeVideo attributeVideo, VideoEditedInfo videoEditedInfo) {
         boolean infoObtained = false;
 
@@ -12527,17 +12569,15 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
                 originalPath += temp.length() + "_" + temp.lastModified();
                 if (videoEditedInfo != null) {
-                    if (!isRound) {
-                        originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "");
-                        if (videoEditedInfo.resultWidth != videoEditedInfo.originalWidth) {
-                            originalPath += "_" + videoEditedInfo.resultWidth;
-                        }
+                    originalPath += videoEditedInfo.estimatedDuration + "_" + videoEditedInfo.startTime + "_" + videoEditedInfo.endTime + (videoEditedInfo.muted ? "_m" : "") + (isRound ? "_round" : "");
+                    if (videoEditedInfo.resultWidth != videoEditedInfo.originalWidth) {
+                        originalPath += "_" + videoEditedInfo.resultWidth;
                     }
                     startTime = videoEditedInfo.startTime >= 0 ? videoEditedInfo.startTime : 0;
                 }
                 TLRPC.TL_document document = null;
                 String parentObject = null;
-                if (!isEncrypted && ttl == 0 && (videoEditedInfo == null || videoEditedInfo.filterState == null && videoEditedInfo.paintPath == null && videoEditedInfo.mediaEntities == null && videoEditedInfo.cropState == null)) {
+                if (!isRound && !isEncrypted && ttl == 0 && (videoEditedInfo == null || videoEditedInfo.filterState == null && videoEditedInfo.paintPath == null && videoEditedInfo.mediaEntities == null && videoEditedInfo.cropState == null)) {
                     Object[] sentData = accountInstance.getMessagesStorage().getSentFile(originalPath, !isEncrypted ? MessagesStorage.SENT_FILE_TYPE_VIDEO : MessagesStorage.SENT_FILE_TYPE_VIDEO_ENCRYPTED);
                     if (sentData != null && sentData[0] instanceof TLRPC.TL_document) {
                         document = (TLRPC.TL_document) sentData[0];
@@ -12599,9 +12639,12 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                         attributeVideo.w = videoEditedInfo.resultWidth;
                         attributeVideo.h = videoEditedInfo.resultHeight;
                         attributeVideo.duration = videoEditedInfo.estimatedDuration / 1000.0;
+                        if (isRound) {
+                            ensureRoundVideoAttributeInvariants(attributeVideo, videoEditedInfo);
+                        }
                         document.size = videoEditedInfo.estimatedSize;
                     } else if (videoEditedInfo != null && videoEditedInfo.needConvert()) {
-                        if (videoEditedInfo.muted) {
+                        if (!isRound && videoEditedInfo.muted) {
                             document.attributes.add(new TLRPC.TL_documentAttributeAnimated());
                             fillVideoAttribute(videoPath, attributeVideo, videoEditedInfo);
                             videoEditedInfo.originalWidth = attributeVideo.w;
@@ -12626,12 +12669,18 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                             attributeVideo.w = w;
                             attributeVideo.h = h;
                         }
+                        if (isRound) {
+                            ensureRoundVideoAttributeInvariants(attributeVideo, videoEditedInfo);
+                        }
                         document.size = videoEditedInfo.estimatedSize;
                     } else {
                         if (temp.exists()) {
                             document.size = (int) temp.length();
                         }
                         fillVideoAttribute(videoPath, attributeVideo, null);
+                        if (isRound) {
+                            ensureRoundVideoAttributeInvariants(attributeVideo, videoEditedInfo);
+                        }
                     }
                 } else if (document.thumbs.isEmpty()) {
                     if (videoEditedInfo != null && videoEditedInfo.notReadyYet) {

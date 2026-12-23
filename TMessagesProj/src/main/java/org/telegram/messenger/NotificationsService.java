@@ -17,7 +17,9 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.text.TextUtils;
 
 import androidx.core.app.NotificationCompat;
@@ -31,47 +33,101 @@ import org.telegram.ui.LaunchActivity;
 public class NotificationsService extends Service {
 
     private static volatile boolean runningInForeground = false;
+    private static volatile boolean stoppingExplicitly = false;
+
+    private final Handler stopHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingStopRunnable;
+    private boolean instanceForeground = false;
+    private boolean explicitStop = false;
+    private int lastStartId = 0;
 
     public static boolean isRunningInForeground() {
         return runningInForeground;
     }
 
+    public static boolean isStoppingExplicitly() {
+        return stoppingExplicitly;
+    }
+
+    private static void loadMirrlyConfigSafe() {
+        try {
+            MirrlyConfig.load();
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private void cancelPendingStop() {
+        if (pendingStopRunnable != null) {
+            stopHandler.removeCallbacks(pendingStopRunnable);
+            pendingStopRunnable = null;
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        instanceForeground = false;
+        explicitStop = false;
+        stoppingExplicitly = false;
+        loadMirrlyConfigSafe();
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
         boolean pushEnabled = preferences.getBoolean("pushService", true);
         if (pushEnabled && MirrlyConfig.getPushServiceMode() == MirrlyConfig.PUSH_MODE_FOREGROUND) {
-            ensureForegroundOnce();
+            ensureForeground(true);
         }
-        ApplicationLoader.postInitApplication();
-        MirrlyEngineController.ensureStarted();
+        try {
+            ApplicationLoader.postInitApplication();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        try {
+            MirrlyEngineController.ensureStarted();
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        cancelPendingStop();
+        lastStartId = startId;
+        loadMirrlyConfigSafe();
+
         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
         boolean pushEnabled = preferences.getBoolean("pushService", true);
         boolean stealthMode = MirrlyConfig.getPushServiceMode() == MirrlyConfig.PUSH_MODE_BACKGROUND_STEALTH;
+        boolean startedAsFgs = intent != null && intent.getBooleanExtra("mirrly_fgs", false);
 
         if (!pushEnabled || stealthMode) {
-            if (!pushEnabled) {
-                MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, false);
+            explicitStop = true;
+            stoppingExplicitly = true;
+            MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, pushEnabled);
+            // Android 8–11 requires startForeground() after every startForegroundService(),
+            // even when stopping immediately due to stealth/disabled mode or queued intents.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && (!instanceForeground || startedAsFgs)) {
+                ensureForeground(true);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && instanceForeground) {
+                final int stopTargetId = startId;
+                pendingStopRunnable = () -> {
+                    pendingStopRunnable = null;
+                    if (lastStartId != stopTargetId) {
+                        return;
+                    }
+                    stopForegroundSafe();
+                    stopSelf(stopTargetId);
+                };
+                stopHandler.post(pendingStopRunnable);
             } else {
-                MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, true);
+                stopForegroundSafe();
+                stopSelf(startId);
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    && !runningInForeground
-                    && intent != null
-                    && intent.getBooleanExtra("mirrly_fgs", false)) {
-                ensureForegroundOnce();
-            }
-            stopForegroundSafe();
-            stopSelf();
             return START_NOT_STICKY;
         }
 
-        ensureForegroundOnce();
+        explicitStop = false;
+        stoppingExplicitly = false;
+        ensureForeground(!instanceForeground || startedAsFgs);
         MirrlyPushKeepAliveController.performKeepAliveTick(this, "service", null);
         return START_STICKY;
     }
@@ -93,13 +149,18 @@ public class NotificationsService extends Service {
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
+        cancelPendingStop();
         stopForegroundSafe();
-        scheduleRestartIfEnabled();
+        if (!explicitStop) {
+            scheduleRestartIfEnabled();
+        }
+        super.onDestroy();
     }
 
     private void stopForegroundSafe() {
+        instanceForeground = false;
         runningInForeground = false;
+        stoppingExplicitly = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -111,7 +172,11 @@ public class NotificationsService extends Service {
     }
 
     private void scheduleRestartIfEnabled() {
+        if (explicitStop) {
+            return;
+        }
         try {
+            loadMirrlyConfigSafe();
             SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
             if (preferences.getBoolean("pushService", true)) {
                 MirrlyPushKeepAliveController.scheduleKeepAliveAlarm(this, true);
@@ -239,19 +304,52 @@ public class NotificationsService extends Service {
                 .build();
     }
 
-    private void ensureForegroundOnce() {
-        if (runningInForeground) {
+    private static Notification buildFallbackNotification(Context ctx) {
+        return new NotificationCompat.Builder(ctx, MirrlyPushKeepAliveController.SERVICE_CHANNEL_ID)
+                .setSmallIcon(R.drawable.notification)
+                .setContentTitle("Mirrlygram")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setSilent(true)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build();
+    }
+
+    private void ensureForeground(boolean force) {
+        if (instanceForeground && !force) {
             return;
         }
         try {
             MirrlyPushKeepAliveController.ensureServiceNotificationChannel(this);
-            Notification notification = buildForegroundNotification(this);
-
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        Notification notification;
+        try {
+            notification = buildForegroundNotification(this);
+        } catch (Throwable t) {
+            FileLog.e(t);
+            notification = buildFallbackNotification(this);
+        }
+        try {
             if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
+                try {
+                    startForeground(
+                            MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
+                    );
+                } catch (Throwable typeError) {
+                    FileLog.e(typeError);
+                    startForeground(MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID, notification);
+                }
             } else {
                 startForeground(MirrlyPushKeepAliveController.FOREGROUND_NOTIFICATION_ID, notification);
             }
+            instanceForeground = true;
             runningInForeground = true;
         } catch (Throwable t) {
             FileLog.e(t);

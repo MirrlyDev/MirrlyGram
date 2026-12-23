@@ -27,6 +27,45 @@ public final class MirrlyNetworkCapabilityPolicy {
         return sdkInt < Build.VERSION_CODES.P || isVpn || hasNotSuspended;
     }
 
+    public static boolean isEffectivelyValidated(boolean hasInternet, boolean hasValidated, boolean isVpn) {
+        return hasInternet && (isVpn || hasValidated);
+    }
+
+    public static boolean isUsableInternet(
+            int sdkInt,
+            boolean hasInternet,
+            boolean hasValidated,
+            boolean hasNotSuspended,
+            boolean isVpn
+    ) {
+        return isEffectivelyValidated(hasInternet, hasValidated, isVpn)
+                && isEffectivelyNotSuspended(sdkInt, hasNotSuspended, isVpn);
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    public static boolean isEffectivelyValidated(int sdkInt, @Nullable NetworkCapabilities caps) {
+        if (caps == null || sdkInt < Build.VERSION_CODES.M) {
+            return false;
+        }
+        boolean hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        boolean hasValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        return isEffectivelyValidated(hasInternet, hasValidated, isVpn);
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    public static boolean isUsableInternet(int sdkInt, @Nullable NetworkCapabilities caps) {
+        if (caps == null || sdkInt < Build.VERSION_CODES.M) {
+            return false;
+        }
+        boolean hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        boolean hasValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+        boolean isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        boolean hasNotSuspended = sdkInt < Build.VERSION_CODES.P
+                || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
+        return isUsableInternet(sdkInt, hasInternet, hasValidated, hasNotSuspended, isVpn);
+    }
+
     public static int evaluateTransportMask(
             int sdkInt,
             boolean hasInternet,

@@ -84,6 +84,7 @@ public final class MirrlyNetworkIdentityHelper {
         boolean isWifi = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         boolean isCellular = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
         boolean isEthernet = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        boolean isVpn = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
 
         String ssid = "";
         String bssid = "";
@@ -159,10 +160,103 @@ public final class MirrlyNetworkIdentityHelper {
             }
         }
 
-        String transport = isWifi ? "wifi" : (isCellular ? "cell" : (isEthernet ? "eth" : "net"));
+        String transport = isVpn ? "vpn" : (isWifi ? "wifi" : (isCellular ? "cell" : (isEthernet ? "eth" : "net")));
         String key = buildNetworkFingerprintKey(transport, ssid, bssid, gateways, dnsServers, prefixes, operator);
         boolean exactWifi = "wifi".equals(transport) && (!ssid.isEmpty() || !bssid.isEmpty());
         return new Identity(key, transport, isWifi, hasLoc, exactWifi);
+    }
+
+    @NonNull
+    public static String describeSanitizedCapabilities(@Nullable Context context) {
+        if (context == null) {
+            return "context=null";
+        }
+        try {
+            Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return "cm=null";
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                return "legacy_api=" + Build.VERSION.SDK_INT;
+            }
+            Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return "activeNetwork=none";
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            LinkProperties lp = cm.getLinkProperties(active);
+            boolean hasV4 = false;
+            boolean hasV6 = false;
+            int dnsCount = 0;
+            boolean hasDefaultRoute = false;
+            int mtu = 0;
+            if (lp != null) {
+                dnsCount = lp.getDnsServers().size();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    mtu = lp.getMtu();
+                }
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    InetAddress addr = la != null ? la.getAddress() : null;
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        hasV4 = true;
+                    } else if (addr instanceof Inet6Address && !addr.isLinkLocalAddress() && !addr.isLoopbackAddress()) {
+                        hasV6 = true;
+                    }
+                }
+                for (RouteInfo r : lp.getRoutes()) {
+                    if (r != null && r.isDefaultRoute()) {
+                        hasDefaultRoute = true;
+                        break;
+                    }
+                }
+            }
+            if (caps == null) {
+                return "caps=null hasV4=" + hasV4 + " hasV6=" + hasV6 + " dnsCount=" + dnsCount;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("transports=");
+            boolean any = false;
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                sb.append("VPN"); any = true;
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                if (any) sb.append('+');
+                sb.append("WIFI"); any = true;
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                if (any) sb.append('+');
+                sb.append("CELL"); any = true;
+            }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                if (any) sb.append('+');
+                sb.append("ETH"); any = true;
+            }
+            if (!any) {
+                sb.append("OTHER");
+            }
+            sb.append(" internet=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET));
+            sb.append(" validated=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+            sb.append(" notVpn=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN));
+            sb.append(" notMetered=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                sb.append(" notSuspended=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED));
+                sb.append(" notRoaming=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING));
+                sb.append(" notCongested=").append(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED));
+            }
+            sb.append(" downKbps=").append(Math.max(0, caps.getLinkDownstreamBandwidthKbps()));
+            sb.append(" upKbps=").append(Math.max(0, caps.getLinkUpstreamBandwidthKbps()));
+            sb.append(" hasV4=").append(hasV4);
+            sb.append(" hasV6=").append(hasV6);
+            sb.append(" defaultRoute=").append(hasDefaultRoute);
+            sb.append(" dnsCount=").append(dnsCount);
+            if (mtu > 0) {
+                sb.append(" mtu=").append(mtu);
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "cap_err=" + t.getClass().getSimpleName();
+        }
     }
 
     public static String sanitizeWifiToken(@Nullable String raw) {
@@ -200,6 +294,13 @@ public final class MirrlyNetworkIdentityHelper {
             String raw = "wifi|ssid=" + cleanSsid + "|bssid=" + cleanBssid;
             return "wifi:" + sha256Short(raw);
         }
+        if ("vpn".equals(normTransport)) {
+            StringBuilder vpnSb = new StringBuilder("vpn");
+            vpnSb.append("|gw=").append(joinCsv(gateways));
+            vpnSb.append("|dns=").append(joinCsv(dnsServers));
+            vpnSb.append("|pfx=").append(joinCsv(ipPrefixes));
+            return "vpn:" + sha256Short(vpnSb.toString());
+        }
         StringBuilder sb = new StringBuilder();
         sb.append(normTransport);
         sb.append("|op=").append(cellularOperator == null ? "" : cellularOperator.trim());
@@ -208,6 +309,29 @@ public final class MirrlyNetworkIdentityHelper {
         sb.append("|pfx=").append(joinCsv(ipPrefixes));
         String prefix = "wifi".equals(normTransport) ? "wifi-fb" : normTransport;
         return prefix + ":" + sha256Short(sb.toString());
+    }
+
+    /**
+     * Detects transient SSID/BSSID visibility flickers on the exact same Android {@link Network}
+     * handle (e.g., {@code wifi:<hash>} <-> {@code wifi-fb:<hash>}) so they do not trigger false
+     * interface handovers or duplicate calibration restarts.
+     */
+    public static boolean isWifiFallbackFlipSameHandle(
+            long prevHandle,
+            long newHandle,
+            int prevMask,
+            int newMask,
+            @Nullable String prevKey,
+            @Nullable String newKey
+    ) {
+        if (prevHandle == Long.MIN_VALUE || prevHandle == 0L || prevHandle != newHandle || prevMask != newMask) {
+            return false;
+        }
+        if (prevKey == null || newKey == null) {
+            return false;
+        }
+        return (prevKey.startsWith("wifi:") && newKey.startsWith("wifi-fb:"))
+                || (prevKey.startsWith("wifi-fb:") && newKey.startsWith("wifi:"));
     }
 
     private static String joinCsv(@Nullable List<String> items) {

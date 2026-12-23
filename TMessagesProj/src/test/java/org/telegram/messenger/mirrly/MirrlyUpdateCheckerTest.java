@@ -106,7 +106,7 @@ public class MirrlyUpdateCheckerTest {
     public void parseReleaseJsonSelectsCompatibleArchAndExcludesDebug() throws Exception {
         String json = "{"
                 + "\"tag_name\":\"v13.4.1\","
-                + "\"html_url\":\"https://github.com/joycecurcirt539-dot/MirrlyGram/releases/tag/v13.4.1\","
+                + "\"html_url\":\"https://github.com/MirrlyDev/MirrlyGram/releases/tag/v13.4.1\","
                 + "\"body\":\"Краткое описание релиза.\\n\\n---\\n## 1. Контрольные отпечатки SHA-256 и VirusTotal\\n* **MirrlyGram-13.4.1-arm64-v8a-release.apk**\\n  * **SHA-256**: `" + SAMPLE_ARM64_SHA + "`\\n  * **VirusTotal**: https://www.virustotal.com/gui/file/" + SAMPLE_ARM64_SHA.toLowerCase() + " (0/65)\\n* **SHA-256 подписи (Release)**: `" + MirrlyUpdateModels.OFFICIAL_RELEASE_CERT_COLON + "`\\n\\n---\\n## 3. Ключевые изменения\\n* Улучшена стабильность\","
                 + "\"assets\":["
                 + "  {\"name\":\"MirrlyGram-13.4.1-arm64-v8a-debug.apk\",\"browser_download_url\":\"https://example.com/debug.apk\",\"size\":100},"
@@ -170,7 +170,7 @@ public class MirrlyUpdateCheckerTest {
                 + "\"body\":\"Тестовый релиз.\","
                 + "\"assets\":["
                 + "  {\"name\":\"MirrlyGram-13.4.0-arm64-v8a-release.apk\",\"browser_download_url\":\"http://insecure.example.com/a.apk\",\"size\":1000},"
-                + "  {\"name\":\"MirrlyGram-13.4.0-universal-release.apk\",\"browser_download_url\":\"https://github.com/joycecurcirt539-dot/MirrlyGram/releases/download/v13.4.0/u.apk\",\"size\":2000}"
+                + "  {\"name\":\"MirrlyGram-13.4.0-universal-release.apk\",\"browser_download_url\":\"https://github.com/MirrlyDev/MirrlyGram/releases/download/v13.4.0/u.apk\",\"size\":2000}"
                 + "]}";
 
         ReleaseInfo upToDate = MirrlyUpdateChecker.parseReleaseJson(

@@ -26,11 +26,11 @@ public final class MirrlyFeedbackHelper {
     public static final int TYPE_BUG = 0;
     public static final int TYPE_FEATURE = 1;
 
-    public static final String URL_CLIENT_REPO = "https://github.com/joycecurcirt539-dot/MirrlyGram";
+    public static final String URL_CLIENT_REPO = "https://github.com/MirrlyDev/MirrlyGram";
     public static final String URL_ISSUES_NEW = URL_CLIENT_REPO + "/issues/new";
     public static final String URL_ISSUES_CHOOSE = URL_CLIENT_REPO + "/issues/new/choose";
     public static final String URL_ISSUES_LIST = URL_CLIENT_REPO + "/issues";
-    public static final String URL_PROXY_REPO = "https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy";
+    public static final String URL_PROXY_REPO = "https://github.com/MirrlyDev/Mirrly-TG-Proxy";
     public static final String URL_TG_CHANNEL = "https://t.me/WhyOKyHb";
     public static final String URL_GITHUB_PROFILE = "https://github.com/joycecurcirt539-dot";
     public static final String URL_GPL_V3 = "https://www.gnu.org/licenses/gpl-3.0.html";
@@ -151,15 +151,14 @@ public final class MirrlyFeedbackHelper {
 
         String autoPilotState = apMode == 1 ? "Full Auto" : (apMode == 2 ? "Emergency Rescue" : "Manual / Off");
 
-        String masqueState;
-        if (MirrlyConfig.isMasqueBypassedBySystemVpn()) {
-            masqueState = "Bypassed (System VPN)";
-        } else if (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()) {
-            masqueState = "Disabled";
-        } else {
-            MasqueNativeEngine.EngineStatus st = MasqueNativeEngine.getStatus();
-            masqueState = st.isReady() ? ("Ready (" + st.transport + ")") : "Standby";
-        }
+        String masqueState = formatMasqueState(
+                MirrlyConfig.isMasqueBypassedBySystemVpn(),
+                MirrlyConfig.isVoipProxyEnabled() || MirrlyConfig.isMiniAppsProxyEnabled(),
+                (MirrlyConfig.isMasqueBypassedBySystemVpn()
+                        || (!MirrlyConfig.isVoipProxyEnabled() && !MirrlyConfig.isMiniAppsProxyEnabled()))
+                        ? null
+                        : MasqueNativeEngine.getStatus()
+        );
 
         boolean batteryUnrestricted = MirrlyPushKeepAliveController.isIgnoringBatteryOptimizations(ctx);
         String release = !TextUtils.isEmpty(Build.VERSION.RELEASE) ? Build.VERSION.RELEASE : String.valueOf(Build.VERSION.SDK_INT);
@@ -176,6 +175,36 @@ public final class MirrlyFeedbackHelper {
                 masqueState,
                 batteryUnrestricted
         );
+    }
+
+    static String formatMasqueState(
+            boolean bypassedBySystemVpn,
+            boolean featureEnabled,
+            @Nullable MasqueNativeEngine.EngineStatus st
+    ) {
+        if (bypassedBySystemVpn) {
+            return "Bypassed (System VPN)";
+        }
+        if (!featureEnabled) {
+            return "Disabled";
+        }
+        if (st == null) {
+            return "Standby";
+        }
+        if (st.isReady()) {
+            return "Ready (" + st.transport + ")";
+        }
+        String phase = st.phase != null ? st.phase.trim() : "";
+        if (phase.isEmpty()
+                || "disconnected".equalsIgnoreCase(phase)
+                || "stopped".equalsIgnoreCase(phase)
+                || "idle".equalsIgnoreCase(phase)) {
+            return "Standby";
+        }
+        if ("error".equalsIgnoreCase(phase) && !TextUtils.isEmpty(st.errorCode)) {
+            return "Error (" + sanitizeSingleLine(st.errorCode, 24) + ")";
+        }
+        return "Pending (" + sanitizeSingleLine(phase, 24) + ")";
     }
 
     @NonNull

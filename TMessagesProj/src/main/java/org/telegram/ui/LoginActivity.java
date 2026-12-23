@@ -8,6 +8,7 @@
 
 package org.telegram.ui;
 
+import org.telegram.messenger.simbinding.SimBindController;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.replaceArrows;
 import static org.telegram.messenger.AndroidUtilities.replaceSingleTag;
@@ -1719,6 +1720,7 @@ public class LoginActivity extends BaseFragment implements NotificationCenter.No
             MessagesController.getInstance(currentAccount).checkPromoInfo(true);
         }
         ConnectionsManager.getInstance(currentAccount).updateDcSettings();
+        SimBindController.getInstance(currentAccount).onLogin();
         MessagesController.getInstance(currentAccount).loadAppConfig();
         if (!isBot) {
             MessagesController.getInstance(currentAccount).loadWebBrowserConfig();

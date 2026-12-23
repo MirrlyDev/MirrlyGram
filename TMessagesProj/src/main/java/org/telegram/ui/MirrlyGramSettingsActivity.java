@@ -241,6 +241,8 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 8, SearchTarget.ACTION_NOTES_CHAT, 0xFF8E5AE2, 0xFF6337B5, R.drawable.outline_saved_24, R.string.MirrlyVaultOpenNotesChat, R.string.MirrlyHubNotesTitle, R.string.MirrlySettingsSearchKwNotesChat, "notes chat"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 89, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyHubChatsTitle, R.string.MirrlyHubHeaderMessaging, R.string.MirrlySettingsSearchKwChats, "chats behavior confirm stickers round camera sound tags"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 10, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyChatsConfirmMedia, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwConfirmStickers, "stickers gif voice round attach confirm send"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 125, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_forward, R.string.MirrlyForwardWithoutAuthor, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwForward, "forward author sender drop quote caption multi select hide пересылка автор"));
+        searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 126, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.msg_select, R.string.MirrlyForwardOpenMultiSelect, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwForward, "forward multi select chats list пересылка несколько чатов"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 11, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyRoundStartCameraRow, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwBackCamera, "camera round video fps bitrate 480p 360p front back"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 98, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyRoundZoomPillToggle, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwBackCamera, "round video zoom bar pill 1x 1.5x 2x 3x pinch"));
         searchTargets.add(new SearchTarget(ID_SEARCH_BASE + 15, SearchTarget.ACTION_CHATS, IconBackgroundColors.ORANGE.top, IconBackgroundColors.ORANGE.bottom, R.drawable.mirrly_settings_chats, R.string.MirrlyChatsSendSound, R.string.MirrlyHubChatsTitle, R.string.MirrlySettingsSearchKwChatSounds, "sound send message volume stream cooldown mute"));
@@ -529,8 +531,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF0284C7,
                 R.drawable.msg_openin,
                 LocaleController.getString(R.string.MirrlyHubEcosystemTitle),
-                LocaleController.getString(R.string.MirrlyHubEcosystemSub),
-                "PC · Android"
+                LocaleController.getString(R.string.MirrlyHubEcosystemSub)
         ));
         items.add(UItem.asShadow(null));
 
@@ -541,8 +542,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.CYAN.bottom,
                 R.drawable.mirrly_settings_engine,
                 LocaleController.getString(R.string.MirrlyHubNetworkTitle),
-                LocaleController.getString(R.string.MirrlyHubNetworkSub),
-                snapshot.getShortBadge()
+                LocaleController.getString(R.string.MirrlyHubNetworkSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_VPN,
@@ -550,18 +550,16 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF148554,
                 R.drawable.outline_shield_check,
                 LocaleController.getString(R.string.MirrlyHubVpnTitle),
-                LocaleController.getString(R.string.MirrlyHubVpnSub),
-                MirrlyVpnSettingsActivity.getShortHubBadge()
+                LocaleController.getString(R.string.MirrlyHubVpnSub)
         ));
-        if (!org.telegram.messenger.mirrly.MirrlyConfig.isAutoPilotActive()) {
+        if (!org.telegram.messenger.mirrly.MirrlyConfig.isFullAutoPilot()) {
             items.add(SettingsActivity.SettingCell.Factory.of(
                     ID_CAT_MEDIA,
                     IconBackgroundColors.BLUE_ALT.top,
                     IconBackgroundColors.BLUE_ALT.bottom,
                     R.drawable.settings_data,
                     LocaleController.getString(R.string.MirrlyHubMediaTitle),
-                    LocaleController.getString(R.string.MirrlyHubMediaSub),
-                    MirrlyMediaRescueActivity.getShortHubBadge()
+                    LocaleController.getString(R.string.MirrlyHubMediaSub)
             ));
         }
         items.add(UItem.asShadow(null));
@@ -573,8 +571,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF3B4982,
                 R.drawable.mirrly_settings_ghost,
                 LocaleController.getString(R.string.MirrlyHubGhostTitle),
-                LocaleController.getString(R.string.MirrlyHubGhostSub),
-                MirrlyGhostConfig.getHubShortBadge(currentAccount)
+                LocaleController.getString(R.string.MirrlyHubGhostSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_PROFILE,
@@ -582,8 +579,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.GREEN.bottom,
                 R.drawable.mirrly_settings_phone,
                 LocaleController.getString(R.string.MirrlyHubProfileTitle),
-                LocaleController.getString(R.string.MirrlyHubProfileSub),
-                formatProfileBadge()
+                LocaleController.getString(R.string.MirrlyHubProfileSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_PRIVACY,
@@ -602,8 +598,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.PURPLE.bottom,
                 R.drawable.mirrly_settings_vault,
                 LocaleController.getString(R.string.MirrlyHubVaultTitle),
-                LocaleController.getString(R.string.MirrlyHubVaultSub),
-                formatVaultBadge()
+                LocaleController.getString(R.string.MirrlyHubVaultSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_NOTES,
@@ -611,8 +606,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF6337B5,
                 R.drawable.outline_saved_24,
                 LocaleController.getString(R.string.MirrlyHubNotesTitle),
-                LocaleController.getString(R.string.MirrlyHubNotesSub),
-                formatNotesBadge()
+                LocaleController.getString(R.string.MirrlyHubNotesSub)
         ));
         items.add(UItem.asShadow(null));
 
@@ -631,8 +625,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF2374E1,
                 R.drawable.mirrly_settings_folders,
                 LocaleController.getString(R.string.MirrlyHubFoldersTitle),
-                LocaleController.getString(R.string.MirrlyHubFoldersSub),
-                MirrlyFoldersConfig.getShortHubBadge(currentAccount)
+                LocaleController.getString(R.string.MirrlyHubFoldersSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_CALLS,
@@ -640,8 +633,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.GREEN.bottom,
                 R.drawable.settings_calls,
                 LocaleController.getString(R.string.MirrlyHubCallsTitle),
-                LocaleController.getString(R.string.MirrlyHubCallsSub),
-                MirrlyCallsSettingsActivity.getShortHubBadge()
+                LocaleController.getString(R.string.MirrlyHubCallsSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_TRANSLATOR,
@@ -649,8 +641,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF13899E,
                 R.drawable.msg_translate,
                 LocaleController.getString(R.string.MirrlyHubTranslatorTitle),
-                LocaleController.getString(R.string.MirrlyHubTranslatorSub),
-                org.telegram.messenger.mirrly.MirrlyTranslatorEngine.getProviderShortName(MirrlyConfig.getTranslatorProvider())
+                LocaleController.getString(R.string.MirrlyHubTranslatorSub)
         ));
         items.add(UItem.asShadow(null));
 
@@ -680,8 +671,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.RED.bottom,
                 R.drawable.settings_sounds,
                 LocaleController.getString(R.string.MirrlyHubNotificationsTitle),
-                LocaleController.getString(R.string.MirrlyHubNotificationsSub),
-                MirrlyNotificationsSettingsActivity.getShortHubBadge()
+                LocaleController.getString(R.string.MirrlyHubNotificationsSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_CAT_POWER,
@@ -689,8 +679,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.ORANGE_DEEP.bottom,
                 R.drawable.settings_power,
                 LocaleController.getString(R.string.MirrlyHubPowerTitle),
-                LocaleController.getString(R.string.MirrlyHubPowerSub),
-                org.telegram.messenger.mirrly.MirrlyPowerTelemetry.getHubShortBadge()
+                LocaleController.getString(R.string.MirrlyHubPowerSub)
         ));
         items.add(UItem.asShadow(null));
 
@@ -701,8 +690,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFFD32F2F,
                 R.drawable.mirrly_settings_bug,
                 LocaleController.getString(R.string.MirrlyHubFeedbackTitle),
-                LocaleController.getString(R.string.MirrlyHubFeedbackSub),
-                "GitHub"
+                LocaleController.getString(R.string.MirrlyHubFeedbackSub)
         ));
         items.add(SettingsActivity.SettingCell.Factory.of(
                 ID_OPEN_ONBOARDING,
@@ -718,8 +706,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 IconBackgroundColors.BLUE.bottom,
                 R.drawable.mirrly_settings_plugins,
                 LocaleController.getString(R.string.Plugins),
-                LocaleController.getString(R.string.MirrlyHubPluginsSub),
-                formatPluginsBadge()
+                LocaleController.getString(R.string.MirrlyHubPluginsSub)
         ));
         items.add(MirrlyUiKit.SupportBannerCell.Factory.of(
                 ID_OPEN_SUPPORT,
@@ -735,8 +722,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 0xFF5B4CE6,
                 R.drawable.settings_mirrly,
                 LocaleController.getString(R.string.MirrlyHubAboutTitle),
-                LocaleController.getString(R.string.MirrlyHubAboutSub),
-                BuildVars.BUILD_VERSION_STRING
+                LocaleController.getString(R.string.MirrlyHubAboutSub)
         ));
     }
 
@@ -966,7 +952,7 @@ public class MirrlyGramSettingsActivity extends MirrlyBaseSettingsFragment imple
                 presentFragment(new com.exteragram.messenger.plugins.ui.PluginsActivity());
                 break;
             case SearchTarget.ACTION_MEDIA_RESCUE:
-                if (org.telegram.messenger.mirrly.MirrlyConfig.isAutoPilotActive()) {
+                if (org.telegram.messenger.mirrly.MirrlyConfig.isFullAutoPilot()) {
                     presentFragment(new MirrlyAutoPilotActivity());
                     BulletinFactory.of(this).createSimpleBulletin(
                             R.raw.info,

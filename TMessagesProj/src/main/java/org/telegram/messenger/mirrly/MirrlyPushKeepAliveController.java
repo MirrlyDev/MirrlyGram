@@ -98,64 +98,48 @@ public final class MirrlyPushKeepAliveController {
         }
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                if (cm != null) {
-                    cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
-                        @Override
-                        public void onAvailable(@NonNull Network network) {
-                            handleNetworkChange(appCtx, network, null);
-                        }
-
-                        @Override
-                        public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
-                            handleNetworkChange(appCtx, network, caps);
-                        }
-
-                        @Override
-                        public void onLost(@NonNull Network network) {
-                            lastNetworkSignature = 0L;
-                            MirrlyEngineController.notifyNetworkState();
-                        }
-                    });
-                }
-            } catch (Throwable t) {
-                FileLog.e(t);
-            }
+            MirrlyEngineController.ensureNetworkObserver(appCtx);
         }
     }
 
-    private static void handleNetworkChange(@NonNull Context appCtx, @NonNull Network network, @Nullable NetworkCapabilities caps) {
+    static void onValidatedNetworkChangedFromObserver(
+            @NonNull Context appCtx,
+            @NonNull Network network,
+            @NonNull NetworkCapabilities caps,
+            boolean isInitial,
+            boolean interfaceChanged
+    ) {
         try {
-            ConnectivityManager cm = (ConnectivityManager) appCtx.getSystemService(Context.CONNECTIVITY_SERVICE);
-            NetworkCapabilities effectiveCaps = caps != null ? caps : (cm != null ? cm.getNetworkCapabilities(network) : null);
-            int transportMask = MirrlyNetworkCapabilityPolicy.evaluateTransportMask(Build.VERSION.SDK_INT, effectiveCaps);
+            int transportMask = MirrlyNetworkCapabilityPolicy.evaluateTransportMask(Build.VERSION.SDK_INT, caps);
             boolean hasInternet = (transportMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) != 0;
-
             long netHandle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? network.getNetworkHandle() : network.hashCode();
             long sig = (netHandle << 4) | (transportMask & 0xFL);
             long prev = lastNetworkSignature;
-            if (sig == prev) {
+            if (!interfaceChanged && sig == prev) {
                 return;
             }
             lastNetworkSignature = sig;
-            MirrlyEngineController.notifyNetworkState();
+            ApplicationLoader.invalidateNetworkTypeCache();
 
             boolean pushEnabled = MessagesController.getGlobalNotificationsSettings().getBoolean("pushService", true);
             if (!pushEnabled) {
                 return;
             }
-            // Re-align alarm interval immediately when switching between Wi-Fi and Cellular
             scheduleKeepAliveAlarm(appCtx, true);
             NotificationsService.refreshForegroundNotification(appCtx);
 
-            if (hasInternet && prev != Long.MIN_VALUE && ApplicationLoader.mainInterfacePaused && MirrlyConfig.isPushReconnectOnHandover()) {
+            if (hasInternet && !isInitial && prev != Long.MIN_VALUE && ApplicationLoader.mainInterfacePaused && MirrlyConfig.isPushReconnectOnHandover()) {
                 Utilities.globalQueue.cancelRunnable(handoverRunnable);
                 Utilities.globalQueue.postRunnable(handoverRunnable, HANDOVER_DEBOUNCE_MS);
             }
         } catch (Throwable t) {
             FileLog.e(t);
         }
+    }
+
+    static void onNetworkLostFromObserver() {
+        lastNetworkSignature = 0L;
+        ApplicationLoader.invalidateNetworkTypeCache();
     }
 
     public static void onAppEnteredBackground(@Nullable Context context) {
@@ -183,6 +167,10 @@ public final class MirrlyPushKeepAliveController {
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         init(appCtx);
 
+        try {
+            MirrlyConfig.load();
+        } catch (Throwable ignore) {
+        }
         SharedPreferences prefs = MessagesController.getGlobalNotificationsSettings();
         boolean pushEnabled = prefs.getBoolean("pushService", true);
         Intent serviceIntent = new Intent(appCtx, NotificationsService.class);
@@ -212,6 +200,10 @@ public final class MirrlyPushKeepAliveController {
         }
 
         // PUSH_MODE_FOREGROUND: start or refresh ForegroundService with Android 12+ fallback safety
+        if (NotificationsService.isRunningInForeground() && !NotificationsService.isStoppingExplicitly()) {
+            NotificationsService.refreshForegroundNotification(appCtx);
+            return;
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 serviceIntent.putExtra("mirrly_fgs", true);
@@ -300,6 +292,10 @@ public final class MirrlyPushKeepAliveController {
         final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         init(appCtx);
 
+        try {
+            MirrlyConfig.load();
+        } catch (Throwable ignore) {
+        }
         SharedPreferences prefs = MessagesController.getGlobalNotificationsSettings();
         if (!prefs.getBoolean("pushService", true)) {
             scheduleKeepAliveAlarm(appCtx, false);

@@ -113,19 +113,19 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 )
         ));
 
-        boolean autoPilotActive = MirrlyConfig.isAutoPilotActive();
+        boolean fullAutoPilot = MirrlyConfig.isFullAutoPilot();
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyAutoPilotHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_AUTO_PILOT_ENABLED,
                 R.drawable.outline_shield_check,
                 LocaleController.getString(R.string.MirrlyAutoPilotToggle),
-                autoPilotActive
+                MirrlyConfig.isAutoPilotActive()
         ));
         items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                 ID_AUTO_PILOT_DETAILS,
                 R.drawable.msg_speed,
                 LocaleController.getString(R.string.MirrlyNetworkOpenAutoPilotLink),
-                MirrlyConfig.autoPilotMode == 2 ? MirrlyAutoPilotActivity.getShortHubBadge() : formatAutoPilotShortBadge()
+                null
         ).accent());
         items.add(UItem.asShadow(LocaleController.getString(
                 MirrlyConfig.autoPilotMode == 2 ? R.string.MirrlyAutoPilotModeRescueHint : R.string.MirrlyAutoPilotHint
@@ -144,7 +144,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                         this::handleTransportSelected
                 )
         ));
-        if (!autoPilotActive) {
+        if (!fullAutoPilot) {
             items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyNetworkFlowsealPerDcHeader)));
             items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                     ID_FLOWSEAL_PER_DC,
@@ -173,12 +173,12 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 LocaleController.getString(R.string.MirrlyNetworkProxyList),
                 null
         ));
-        if (!autoPilotActive) {
+        if (!fullAutoPilot) {
             items.add(MirrlyUiKit.ValueRowCell.Factory.of(
                     ID_OPEN_MEDIA_RESCUE,
                     R.drawable.msg_media,
                     LocaleController.getString(R.string.MirrlyMediaTitle),
-                    MirrlyMediaRescueActivity.getShortHubBadge()
+                    null
             ));
         }
         items.add(MirrlyUiKit.ValueRowCell.Factory.of(
@@ -229,7 +229,7 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 break;
 
             case ID_FLOWSEAL_PER_DC: {
-                if (MirrlyConfig.isAutoPilotActive()) {
+                if (MirrlyConfig.isFullAutoPilot()) {
                     BulletinFactory.of(this).createSimpleBulletin(
                             R.raw.info,
                             LocaleController.getString(R.string.MirrlyAutoPilotManualLockedToast)
@@ -278,29 +278,6 @@ public class MirrlyNetworkSettingsActivity extends MirrlyBaseSettingsFragment im
                 presentFragment(new MirrlyEngineBenchmarkActivity());
                 break;
         }
-    }
-
-    private String formatAutoPilotShortBadge() {
-        String json = MirrlyEngineController.getAutoCalibrationStatusJson();
-        if (json == null || json.isEmpty()) {
-            return LocaleController.getString(R.string.MirrlyAutoPilotStatusIdle);
-        }
-        try {
-            org.json.JSONObject obj = new org.json.JSONObject(json);
-            String state = obj.optString("state", "idle");
-            int pct = obj.optInt("progress_percent", 0);
-            if ("running".equals(state)) {
-                return LocaleController.formatString(R.string.MirrlyAutoPilotStatusRunning, pct);
-            } else if ("cached_ready".equals(state)) {
-                return LocaleController.getString(R.string.MirrlyAutoPilotStatusCached);
-            } else if ("timed_out_partial_started".equals(state)) {
-                return LocaleController.getString(R.string.MirrlyAutoPilotStatusTimeout);
-            } else if ("completed".equals(state)) {
-                return LocaleController.getString(R.string.MirrlyAutoPilotStatusDone);
-            }
-        } catch (Throwable ignore) {
-        }
-        return LocaleController.getString(R.string.MirrlyAutoPilotStatusIdle);
     }
 
     private void refreshAll(boolean animated) {

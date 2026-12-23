@@ -1,6 +1,7 @@
 package org.telegram.messenger.mirrly;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -148,6 +149,21 @@ public class MirrlyAutoPilotPolicyTest {
             MirrlyConfig.qosLevel = prevLevel;
             MirrlyConfig.autoPilotDiagnosisCode = prevDiag;
             MirrlyConfig.tspu16kbDetected = prevTspu;
+        }
+    }
+
+    @Test
+    public void fullAutoPilotDiffersFromEmergencyRescueMode() {
+        int prevMode = MirrlyConfig.autoPilotMode;
+        try {
+            MirrlyConfig.autoPilotMode = 0;
+            assertFalse(MirrlyConfig.isFullAutoPilot());
+            MirrlyConfig.autoPilotMode = 1;
+            assertTrue(MirrlyConfig.isFullAutoPilot());
+            MirrlyConfig.autoPilotMode = 2;
+            assertFalse(MirrlyConfig.isFullAutoPilot());
+        } finally {
+            MirrlyConfig.autoPilotMode = prevMode;
         }
     }
 }

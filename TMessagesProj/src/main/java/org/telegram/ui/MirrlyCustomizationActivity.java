@@ -2162,7 +2162,7 @@ public class MirrlyCustomizationActivity extends BaseFragment implements Notific
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_windowBackgroundWhite);
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteValueText);
+            colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_windowBackgroundWhiteGrayText);
             colors.add(Theme.key_windowBackgroundWhiteBlueText4);
         }
@@ -2869,7 +2869,7 @@ public class MirrlyCustomizationActivity extends BaseFragment implements Notific
             valueText.setTextSize(dp(14));
             valueText.setTypeface(AndroidUtilities.bold());
             valueText.setGravity(LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT);
-            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider));
+            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             valueText.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(valueText, LayoutHelper.createFrame(
                     66, 22,
@@ -3191,7 +3191,7 @@ public class MirrlyCustomizationActivity extends BaseFragment implements Notific
                 sizeBar.setOuterColor(outer);
             }
             titleView.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText, resourcesProvider));
-            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider), false);
+            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider), false);
             sizeBar.invalidate();
             invalidate();
         }
@@ -3200,7 +3200,7 @@ public class MirrlyCustomizationActivity extends BaseFragment implements Notific
         public void addColorKeys(HashSet<Integer> colors) {
             colors.add(Theme.key_player_progress);
             colors.add(Theme.key_windowBackgroundWhiteBlackText);
-            colors.add(Theme.key_windowBackgroundWhiteValueText);
+            colors.add(Theme.key_windowBackgroundWhiteGrayText);
         }
 
         public static class Factory extends UItem.UItemFactory<StudioSliderCell> {

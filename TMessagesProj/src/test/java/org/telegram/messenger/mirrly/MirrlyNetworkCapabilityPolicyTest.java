@@ -92,4 +92,17 @@ public class MirrlyNetworkCapabilityPolicyTest {
                 mask
         );
     }
+
+    @Test
+    public void unvalidatedPhysicalNetworkIsRejectedButExternalVpnIsAllowed() {
+        assertFalse(MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(true, false, false));
+        assertTrue(MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(true, true, false));
+        assertTrue(MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(true, false, true));
+        assertFalse(MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(false, true, true));
+
+        assertFalse(MirrlyNetworkCapabilityPolicy.isUsableInternet(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, true, false, true, false));
+        assertFalse(MirrlyNetworkCapabilityPolicy.isUsableInternet(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, true, true, false, false));
+        assertTrue(MirrlyNetworkCapabilityPolicy.isUsableInternet(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, true, true, true, false));
+        assertTrue(MirrlyNetworkCapabilityPolicy.isUsableInternet(Build.VERSION_CODES.UPSIDE_DOWN_CAKE, true, false, false, true));
+    }
 }

@@ -579,6 +579,89 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private int messagesCount;
     private int hasPoll;
     private boolean hasInvoice;
+    private boolean forwardHasCaption;
+    private boolean forwardHideAuthor;
+    private boolean forwardHideCaption;
+    private boolean forwardOptionsOverridden;
+    private boolean forwardMultiSelectMode;
+    private ActionBarMenuItem forwardOptionsItem;
+    private ActionBarMenuItem forwardMultiSelectItem;
+
+    public boolean getForwardHideAuthor() {
+        return forwardHideAuthor;
+    }
+
+    public boolean getForwardHideCaption() {
+        return forwardHideCaption;
+    }
+
+    public boolean isForwardOptionsOverridden() {
+        return forwardOptionsOverridden;
+    }
+
+    public boolean isForwardMultiSelectActive() {
+        return forwardMultiSelectMode;
+    }
+
+    private void updateForwardActionBarUi() {
+        if (forwardMultiSelectItem != null) {
+            int tint = forwardMultiSelectMode
+                    ? getThemedColor(Theme.key_windowBackgroundWhiteBlueText)
+                    : getThemedColor(Theme.key_actionBarDefaultIcon);
+            forwardMultiSelectItem.setIconColor(tint);
+        }
+        if (forwardOptionsItem != null) {
+            int tint = forwardHideAuthor
+                    ? getThemedColor(Theme.key_windowBackgroundWhiteBlueText)
+                    : getThemedColor(Theme.key_actionBarDefaultIcon);
+            forwardOptionsItem.setIconColor(tint);
+        }
+        if (onlySelect && initialDialogsType == DIALOGS_TYPE_FORWARD && selectAlertString == null && !isQuote && !isReplyTo && selectedDialogs.isEmpty()) {
+            actionBar.setTitle(getString(R.string.ForwardTo));
+        }
+    }
+
+    private void showForwardOptionsMenu(View anchor) {
+        if (anchor == null || getParentActivity() == null) {
+            return;
+        }
+        ItemOptions opts = ItemOptions.makeOptions(this, anchor);
+        opts.addChecked(
+                forwardHideAuthor,
+                LocaleController.getString(R.string.MirrlyForwardHideAuthor),
+                () -> {
+                    org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags next =
+                            org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.toggleHideAuthor(forwardHideAuthor, forwardHideCaption);
+                    forwardHideAuthor = next.hideAuthor;
+                    forwardHideCaption = next.hideCaption;
+                    forwardOptionsOverridden = true;
+                    updateForwardActionBarUi();
+                }
+        );
+        if (forwardHasCaption) {
+            opts.addChecked(
+                    forwardHideCaption,
+                    LocaleController.getString(R.string.HideCaption),
+                    () -> {
+                        org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags next =
+                                org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.toggleHideCaption(forwardHideAuthor, forwardHideCaption);
+                        forwardHideAuthor = next.hideAuthor;
+                        forwardHideCaption = next.hideCaption;
+                        forwardOptionsOverridden = true;
+                        updateForwardActionBarUi();
+                    }
+            );
+        }
+        opts.addChecked(
+                forwardMultiSelectMode,
+                LocaleController.getString(R.string.MirrlyForwardSelectMultipleChats),
+                () -> {
+                    forwardMultiSelectMode = !forwardMultiSelectMode;
+                    updateForwardActionBarUi();
+                }
+        );
+        opts.show();
+    }
 
     private PacmanAnimation pacmanAnimation;
 
@@ -723,6 +806,57 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private int folderId;
 
     private DialogsActivity parentForwardDialogFragment;
+    private boolean inheritedForwardOptionsFromParent;
+    private boolean closeParentForwardOnFinish;
+
+    private void shareForwardStateFrom(DialogsActivity parent) {
+        this.selectedDialogs = parent.selectedDialogs;
+        this.inheritedForwardOptionsFromParent = true;
+        this.forwardMultiSelectMode = parent.forwardMultiSelectMode;
+        this.forwardHideAuthor = parent.forwardHideAuthor;
+        this.forwardHideCaption = parent.forwardHideCaption;
+        this.forwardOptionsOverridden = parent.forwardOptionsOverridden;
+        this.forwardHasCaption = parent.forwardHasCaption;
+    }
+
+    private void syncForwardStateBackToParent() {
+        DialogsActivity parent = parentForwardDialogFragment;
+        if (parent == null || closeParentForwardOnFinish) {
+            return;
+        }
+        parent.forwardMultiSelectMode = this.forwardMultiSelectMode;
+        parent.forwardHideAuthor = this.forwardHideAuthor;
+        parent.forwardHideCaption = this.forwardHideCaption;
+        parent.forwardOptionsOverridden = this.forwardOptionsOverridden;
+    }
+
+    private void openCommunityPicker(long communityDialogId) {
+        Bundle bundle = new Bundle(arguments);
+        bundle.putLong("community_id", -communityDialogId);
+        DialogsActivity dialogsFragment = new DialogsActivity(bundle);
+        dialogsFragment.parentForwardDialogFragment = this;
+        dialogsFragment.shareForwardStateFrom(this);
+        dialogsFragment.setDelegate(delegate);
+        presentFragment(dialogsFragment);
+    }
+
+    public void markForwardCompleted() {
+        closeParentForwardOnFinish = true;
+    }
+
+    public void removeParentForwardChain() {
+        closeParentForwardOnFinish = true;
+        DialogsActivity cursor = parentForwardDialogFragment;
+        int guard = 0;
+        while (cursor != null && guard < 8) {
+            DialogsActivity next = cursor.parentForwardDialogFragment;
+            cursor.parentForwardDialogFragment = null;
+            cursor.removeSelfFromStack();
+            cursor = next;
+            guard++;
+        }
+        parentForwardDialogFragment = null;
+    }
     private long communityId;
     private TLRPC.Chat community;
     private TLRPC.ChatFull communityFull;
@@ -854,12 +988,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return true;
         }
 
-        @Override
-        public void invalidateBlur() {
-            super.invalidateBlur();
-            glassEngine.invalidate();
-        }
-
         public boolean checkTabsAnimationInProgress() {
             if (tabsAnimationInProgress) {
                 boolean cancel = false;
@@ -920,9 +1048,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             if (child == blurredView) {
                 return true;
             }
-            if (SizeNotifierFrameLayout.drawingBlur) {
-                return super.drawChild(canvas, child, drawingTime);
-            }
             boolean result;
             if (child == viewPages[0] || (viewPages.length > 1 && child == viewPages[1]) || child == topPanelLayout || child == filterTabsView) {
                 canvas.save();
@@ -964,9 +1089,8 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             return result;
         }
 
-        @Override
-        public void drawBlurRect(Canvas canvas, float y, Rect rectTmp, Paint blurScrimPaint, boolean top) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !SharedConfig.chatBlurEnabled() || iBlur3SourceGlassFrosted == null || !BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourceProvider)) {
+        public void drawBlurRect(Canvas canvas, float y, Rect rectTmp, Paint blurScrimPaint) {
+            if (!SharedConfig.chatBlurEnabled() || iBlur3SourceGlassFrosted == null || !BlurredBackgroundProviderImpl.checkBlurEnabled(currentAccount, resourceProvider)) {
                 canvas.drawRect(rectTmp, blurScrimPaint);
                 return;
             }
@@ -1072,14 +1196,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
                 blurBounds.set(0, top, getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
                 if (searchAnimationProgress < 0) {
-                    drawBlurRect(canvas, 0, blurBounds, searchAnimationProgress == 1f ? actionBarSearchPaint : actionBarDefaultPaint, true);
+                    drawBlurRect(canvas, 0, blurBounds, searchAnimationProgress == 1f ? actionBarSearchPaint : actionBarDefaultPaint);
                 }
                 if (searchAnimationProgress > 0 && searchAnimationProgress < 1f) {
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
                     if (searchIsShowed || !searchWasFullyShowed) {
                     } else {
                         blurBounds.set(0, top, getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
-                        drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint, true);
+                        drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint);
                     }
                     if (fragmentSearchField != null) {
                         fragmentSearchField.setTranslationY(top + actionBarHeight - (actionBar.getHeight() + (filterTabsView != null ? filterTabsView.getMeasuredHeight() : 0)) + getSearchFieldAdditionOffset());
@@ -1089,10 +1213,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 if (progressToActionMode > 0) {
                     actionBarSearchPaint.setColor(getThemedColor(Theme.key_windowBackgroundWhite));
                     blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
-                    drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint, true);
+                    drawBlurRect(canvas, 0, blurBounds, actionBarSearchPaint);
                 } else if (!isDialogsGlassHeaderActive()) {
                     blurBounds.set(0, Math.max(0, top), getMeasuredWidth(), top + actionBarHeight - dp(2 * searchAnimationProgress));
-                    drawBlurRect(canvas, 0, blurBounds, actionBarDefaultPaint, true);
+                    drawBlurRect(canvas, 0, blurBounds, actionBarDefaultPaint);
                 }
             }
             tabsYOffset = 0;
@@ -1176,11 +1300,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 AndroidUtilities.drawNavigationBarProtection(canvas, this, getThemedColor(Theme.key_windowBackgroundWhite), navigationBarHeight);
             }
             wasDrawn = true;
-        }
-
-        @Override
-        protected boolean invalidateOptimized() {
-            return true;
         }
 
         private boolean wasPortrait;
@@ -1652,15 +1771,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         @Override
-        protected void drawList(Canvas blurCanvas, boolean top, ArrayList<IViewWithInvalidateCallback> views) {
-            if (searchIsShowed) {
-                if (searchViewPager != null && searchViewPager.getVisibility() == View.VISIBLE) {
-                    searchViewPager.drawForBlur(blurCanvas);
-                }
-            }
-        }
-
-        @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             if (statusDrawable != null) {
@@ -2092,7 +2202,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         private void markListBlurDirty() {
-            if (!SizeNotifierFrameLayout.drawingBlur && !dialogsBlurCapturing && parentPage != null && parentPage.getVisibility() == View.VISIBLE) {
+            if (!dialogsBlurCapturing && parentPage != null && parentPage.getVisibility() == View.VISIBLE) {
                 dialogsBlurVersion++;
                 glassEngine.invalidate();
             }
@@ -2868,6 +2978,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
     private NotificationCenter.ObserversGroup observersGroup;
 
+    public void invalidateGlass() {
+        glassEngine.invalidate();
+    }
+
     @Override
     public boolean onFragmentCreate() {
         super.onFragmentCreate();
@@ -2898,6 +3012,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             messagesCount = arguments.getInt("messagesCount", 0);
             hasPoll = arguments.getInt("hasPoll", 0);
             hasInvoice = arguments.getBoolean("hasInvoice", false);
+            forwardHasCaption = arguments.getBoolean("forwardHasCaption", false);
+            if (initialDialogsType == DIALOGS_TYPE_FORWARD && !inheritedForwardOptionsFromParent) {
+                org.telegram.messenger.mirrly.MirrlyConfig.load();
+                org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags flags =
+                        org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.normalize(
+                                org.telegram.messenger.mirrly.MirrlyConfig.forwardWithoutAuthor,
+                                forwardHasCaption && org.telegram.messenger.mirrly.MirrlyConfig.forwardHideCaption
+                        );
+                forwardHideAuthor = flags.hideAuthor;
+                forwardHideCaption = flags.hideCaption;
+                forwardMultiSelectMode = !isQuote && !isReplyTo && org.telegram.messenger.mirrly.MirrlyConfig.forwardOpenInMultiSelect;
+            }
             showSetPasswordConfirm = arguments.getBoolean("showSetPasswordConfirm", showSetPasswordConfirm);
             otherwiseReloginDays = arguments.getInt("otherwiseRelogin");
             allowGroups = arguments.getBoolean("allowGroups", true);
@@ -3145,6 +3271,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             themeToggleDrawable = null;
         }
         AndroidUtilities.cancelRunOnUIThread(resortAfterTopicsLoaded);
+        syncForwardStateBackToParent();
         endListViews();
         super.onFragmentDestroy();
         if (observersGroup != null) {
@@ -3217,6 +3344,18 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 }
                 fragmentSearchField.editText.clearFocus();
                 fragmentSearchFieldWatcher.toggleSearch(false);
+            }
+
+            @Override
+            public void openSearchField(String text, boolean animated) {
+                fragmentSearchFieldWatcher.toggleSearch(true);
+                setSearchFieldText(text);
+            }
+
+            @Override
+            public void setSearchFieldText(String text) {
+                fragmentSearchField.editText.setText(text);
+                fragmentSearchField.editText.setSelection(fragmentSearchField.editText.length());
             }
 
             @Override
@@ -3602,6 +3741,23 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 actionBar.setTitle(getString(R.string.QuoteTo));
             } else if (initialDialogsType == DIALOGS_TYPE_FORWARD && selectAlertString == null) {
                 actionBar.setTitle(getString(R.string.ForwardTo));
+                if (!isQuote && !isReplyTo) {
+                    forwardMultiSelectItem = menu.addItem(104, R.drawable.msg_select);
+                    forwardMultiSelectItem.setContentDescription(LocaleController.getString(R.string.MirrlyForwardSelectMultipleChats));
+                    forwardMultiSelectItem.setOnClickListener(v -> {
+                        forwardMultiSelectMode = !forwardMultiSelectMode;
+                        updateForwardActionBarUi();
+                        BulletinFactory.of(DialogsActivity.this)
+                                .createSimpleBulletin(
+                                        forwardMultiSelectMode ? R.raw.done : R.raw.info,
+                                        LocaleController.getString(forwardMultiSelectMode ? R.string.MirrlyForwardSelectMultipleChats : R.string.ForwardTo)
+                                ).show();
+                    });
+                    forwardOptionsItem = menu.addItem(105, R.drawable.msg_forward);
+                    forwardOptionsItem.setContentDescription(LocaleController.getString(R.string.MirrlyForwardOptions));
+                    forwardOptionsItem.setOnClickListener(this::showForwardOptionsMenu);
+                    updateForwardActionBarUi();
+                }
             } else if (initialDialogsType == DIALOGS_TYPE_WIDGET) {
                 actionBar.setTitle(getString(R.string.SelectChats));
             } else if (initialDialogsType == DIALOGS_TYPE_START_ATTACH_BOT) {
@@ -4783,9 +4939,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
 
                 @Override
                 public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
-                    if (contentView != null) {
-                        contentView.updateBlurContent();
-                    }
                     viewPage.dialogsItemAnimator.onListScroll(-dy);
                     int firstVisiblePosition = -1;
                     int lastVisiblePosition = -1;
@@ -5264,7 +5417,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             commentView.shouldDrawBackground = false;
             contentView.setClipChildren(false);
             contentView.setClipToPadding(false);
-            commentView.allowBlur = false;
             commentView.forceSmoothKeyboard(true);
             commentView.setAllowStickersAndGifs(true, false, false);
             commentView.setForceShowSendButton(true, false);
@@ -5773,7 +5925,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             FilesMigrationService.checkBottomSheet(this);
         }
-        actionBar.setDrawBlurBackground(contentView);
+        actionBar.setDrawBlurBackground(((ContentView) fragmentView)::drawBlurRect);
 
         rightSlidingDialogContainer = new RightSlidingDialogContainer(context) {
 
@@ -5993,9 +6145,12 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         checkUi_mainTabsVisible();
         checkUi_forwardCommentFieldVisible();
         checkUi_searchFieldStyle();
+        if (onlySelect && !selectedDialogs.isEmpty()) {
+            updateSelectedCount();
+        }
 
         glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(dp(64), dp(36)));
+        glassEngine.setPositionsMerger(new GlassPositionsMerger(GlassPositionsMerger.Distance.dp(64), GlassPositionsMerger.Distance.dp(36)));
 
         ViewCompat.setOnApplyWindowInsetsListener(fragmentView, this::onApplyWindowInsets);
         return fragmentView;
@@ -7546,6 +7701,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         if (commentView != null) {
             commentView.onResume();
         }
+        if (onlySelect && initialDialogsType == DIALOGS_TYPE_FORWARD) {
+            updateForwardActionBarUi();
+            updateSelectedCount();
+        }
         if (!onlySelect && folderId == 0 && communityId == 0) {
             getMediaDataController().checkStickers(MediaDataController.TYPE_EMOJI);
         }
@@ -7953,7 +8112,14 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     }
 
     public boolean addOrRemoveSelectedDialog(long did, View cell) {
-        if (onlySelect && getMessagesController().isForum(did)) {
+        boolean allowContainerSelection = initialDialogsType == DIALOGS_TYPE_BOT_REQUEST_PEER
+                || initialDialogsType == DIALOGS_TYPE_BOT_SELECT_VERIFY;
+        if (org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.isContainerSelectionBlocked(
+                onlySelect,
+                getMessagesController().isForum(did),
+                getMessagesController().isCommunity(did),
+                allowContainerSelection
+        )) {
             return false;
         }
         if (selectedDialogs.contains(did)) {
@@ -8386,9 +8552,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             boolean loadFromCacheFinal = loadFromCache;
             boolean loadArchivedFinal = loadArchived;
             boolean loadArchivedFromCacheFinal = loadArchivedFromCache;
+            boolean isFolderTab = viewPage.dialogsType == DIALOGS_TYPE_FOLDER1 || viewPage.dialogsType == DIALOGS_TYPE_FOLDER2;
             AndroidUtilities.runOnUIThread(() -> {
                 if (loadFinal) {
-                    getMessagesController().loadDialogs(folderId, -1, 100, loadFromCacheFinal);
+                    getMessagesController().loadDialogs(folderId, -1, loadFromCacheFinal && isFolderTab ? 500 : 100, loadFromCacheFinal);
                 }
                 if (loadArchivedFinal) {
                     getMessagesController().loadDialogs(1, -1, 100, loadArchivedFromCacheFinal);
@@ -8545,7 +8712,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
 
 
-            if ((!getMessagesController().isForum(dialogId) && !getMessagesController().isCommunity(dialogId) || isBotForumWithEmptyTopics(dialogId)) && (!selectedDialogs.isEmpty() || (initialDialogsType == DIALOGS_TYPE_FORWARD && selectAlertString != null))) {
+            if ((!getMessagesController().isForum(dialogId) && !getMessagesController().isCommunity(dialogId) || isBotForumWithEmptyTopics(dialogId)) && (!selectedDialogs.isEmpty() || (initialDialogsType == DIALOGS_TYPE_FORWARD && (selectAlertString != null || forwardMultiSelectMode)))) {
                 if (!selectedDialogs.contains(dialogId) && !checkCanWrite(dialogId)) {
                     return;
                 }
@@ -8557,12 +8724,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 updateSelectedCount();
             } else {
                 if (canSelectTopics && getMessagesController().isCommunity(dialogId)) {
-                    Bundle bundle = new Bundle(arguments);
-                    bundle.putLong("community_id", -dialogId);
-                    DialogsActivity dialogsFragment = new DialogsActivity(bundle);
-                    dialogsFragment.parentForwardDialogFragment = this;
-                    dialogsFragment.setDelegate(delegate);
-                    presentFragment(dialogsFragment);
+                    openCommunityPicker(dialogId);
                 } else if (canSelectTopics && (getMessagesController().isForum(dialogId) && !isBotForumWithEmptyTopics(dialogId) || getMessagesController().isMonoForumWithManageRights(dialogId))) {
                     Bundle bundle = new Bundle();
                     bundle.putLong("chat_id", -dialogId);
@@ -8925,6 +9087,10 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             }
             if (!validateSlowModeDialog(dialog.id)) {
                 return false;
+            }
+            if (canSelectTopics && getMessagesController().isCommunity(dialog.id)) {
+                openCommunityPicker(dialog.id);
+                return true;
             }
             if (initialDialogsType == DIALOGS_TYPE_BOT_SHARE && clickSelectsDialog() && canSelectTopics && getMessagesController().isForum(dialog.id)) {
                 Bundle bundle = new Bundle();
@@ -9592,7 +9758,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
 
         if (!isOpen && parentForwardDialogFragment != null) {
-            parentForwardDialogFragment.removeSelfFromStack();
+            if (closeParentForwardOnFinish) {
+                removeParentForwardChain();
+            } else if (backward) {
+                syncForwardStateBackToParent();
+            }
         }
 
         checkUi_mainTabsVisible();
@@ -12723,6 +12893,11 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         if (addToGroupAlertString == null && checkCanWrite) {
             if (DialogObject.isChatDialog(dialogId)) {
+                if (org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.isCommunityForwardTargetBlocked(
+                        getMessagesController().isCommunity(dialogId)
+                )) {
+                    return false;
+                }
                 TLRPC.Chat chat = getMessagesController().getChat(-dialogId);
                 if (ChatObject.isChannel(chat) && !chat.megagroup && ((cantSendToChannels || !ChatObject.isCanWriteToChannel(-dialogId, currentAccount)) || hasPoll == 2 || hasPoll == 3)) {
                     AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
@@ -13010,7 +13185,37 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
         final boolean multipleMedia = sharedMediaEntries != null && sharedMediaEntries.size() > 1;
 
-        ItemOptions.makeOptions(this, view)
+        ItemOptions options = ItemOptions.makeOptions(this, view);
+        if (initialDialogsType == DIALOGS_TYPE_FORWARD && !isQuote && !isReplyTo) {
+            options.addChecked(
+                    forwardHideAuthor,
+                    LocaleController.getString(R.string.MirrlyForwardHideAuthor),
+                    () -> {
+                        org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags next =
+                                org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.toggleHideAuthor(forwardHideAuthor, forwardHideCaption);
+                        forwardHideAuthor = next.hideAuthor;
+                        forwardHideCaption = next.hideCaption;
+                        forwardOptionsOverridden = true;
+                        updateForwardActionBarUi();
+                    }
+            );
+            if (forwardHasCaption) {
+                options.addChecked(
+                        forwardHideCaption,
+                        LocaleController.getString(R.string.HideCaption),
+                        () -> {
+                            org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags next =
+                                    org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.toggleHideCaption(forwardHideAuthor, forwardHideCaption);
+                            forwardHideAuthor = next.hideAuthor;
+                            forwardHideCaption = next.hideCaption;
+                            forwardOptionsOverridden = true;
+                            updateForwardActionBarUi();
+                        }
+                );
+            }
+            options.addGap();
+        }
+        options
             .addIf(canSendDocs, R.drawable.msg_sendfile, LocaleController.getString(multipleMedia ? R.string.SendAsFiles : R.string.SendAsFile), () -> {
                 this.forceDocument = true;
                 if (delegate == null || selectedDialogs.isEmpty()) {
@@ -15171,11 +15376,19 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
+    private int searchPagesHeaderHeight = -1;
+
+    /** The height of the header covering the search pages, when it is not this fragment's own action bar (embedded fragment). */
+    public void setSearchPagesHeaderHeight(int height) {
+        searchPagesHeaderHeight = height;
+        checkUi_searchPagesPaddings(true);
+    }
+
     private void checkUi_searchPagesPaddings(boolean doNotRequestLayout) {
         if (searchViewPager != null && actionBar != null) {
             final int bottom = AndroidUtilities.navigationBarHeight;
             final int top = dp(ADDITIONAL_LIST_HEIGHT_DP)
-                + actionBar.getMeasuredHeight()
+                + (searchPagesHeaderHeight >= 0 ? searchPagesHeaderHeight : actionBar.getMeasuredHeight())
                 + (searchTabsView != null ? dp(50) : 0)
                 + (topPanelLayout != null ? (int) topPanelLayout.getAnimatedHeightWithPadding(dp(7)) : 0);
 
@@ -15599,7 +15812,7 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
     private final RectF iBlur3PositionUndoViewSecondary = new RectF();
     private final GlassPositionsArray iBlur3PositionsRaw = new GlassPositionsArray();
     private final GlassPositionsArray iBlur3PositionsMerged = new GlassPositionsArray();
-    private final GlassPositionsMerger iBlur3PositionsMerger = new GlassPositionsMerger(dp(24), dp(24));
+    private final GlassPositionsMerger iBlur3PositionsMerger = new GlassPositionsMerger(GlassPositionsMerger.Distance.dp(24), GlassPositionsMerger.Distance.dp(24));
     private @Nullable RectF parentGlassPosition;
     private @Nullable Runnable onParentGlassCaptured;
     private boolean parentGlassPositionInvalidated;

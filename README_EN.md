@@ -19,16 +19,16 @@
 [![Cloudflare](https://img.shields.io/badge/Cloudflare-Anycast_%26_Workers-1E293B?logo=cloudflare&logoColor=F38020)](https://workers.cloudflare.com)
 [![Yandex MapKit](https://img.shields.io/badge/Maps-Yandex_MapKit-1E293B?logo=yandex&logoColor=FFCC00)](#3-key-features--architecture-modules)
 <br/>
-[![Release](https://img.shields.io/badge/Release-v13.2.2_(73039)-1E293B?logo=github&logoColor=00E676)](https://github.com/joycecurcirt539-dot/MirrlyGram/releases)
+[![Release](https://img.shields.io/badge/Release-v13.2.2_(73039)-1E293B?logo=github&logoColor=00E676)](https://github.com/MirrlyDev/MirrlyGram/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a_%7C_armeabi--v7a-1E293B?logo=cplusplus&logoColor=00599C)](#6-quick-start--installation)
 [![Language](https://img.shields.io/badge/Language-RU_%7C_EN_%7C_FA-1E293B?logo=translate&logoColor=26A5E4)](#5-application-ui)
-[![Downloads](https://img.shields.io/github/downloads/joycecurcirt539-dot/MirrlyGram/total?color=1E293B&logo=github&logoColor=0088CC)](https://github.com/joycecurcirt539-dot/MirrlyGram/releases)
-[![Stars](https://img.shields.io/github/stars/joycecurcirt539-dot/MirrlyGram?color=1E293B&logo=github&logoColor=F5A623)](https://github.com/joycecurcirt539-dot/MirrlyGram/stargazers)
-[![Closed Issues](https://img.shields.io/github/issues-closed/joycecurcirt539-dot/MirrlyGram?color=1E293B&logo=github&logoColor=28A745)](https://github.com/joycecurcirt539-dot/MirrlyGram/issues?q=is%3Aissue+is%3Aclosed)
-[![Issues](https://img.shields.io/github/issues/joycecurcirt539-dot/MirrlyGram?color=1E293B&logo=github&logoColor=E53935)](https://github.com/joycecurcirt539-dot/MirrlyGram/issues)
+[![Downloads](https://img.shields.io/github/downloads/MirrlyDev/MirrlyGram/total?color=1E293B&logo=github&logoColor=0088CC)](https://github.com/MirrlyDev/MirrlyGram/releases)
+[![Stars](https://img.shields.io/github/stars/MirrlyDev/MirrlyGram?color=1E293B&logo=github&logoColor=F5A623)](https://github.com/MirrlyDev/MirrlyGram/stargazers)
+[![Closed Issues](https://img.shields.io/github/issues-closed/MirrlyDev/MirrlyGram?color=1E293B&logo=github&logoColor=28A745)](https://github.com/MirrlyDev/MirrlyGram/issues?q=is%3Aissue+is%3Aclosed)
+[![Issues](https://img.shields.io/github/issues/MirrlyDev/MirrlyGram?color=1E293B&logo=github&logoColor=E53935)](https://github.com/MirrlyDev/MirrlyGram/issues)
 <br/>
 [![Telegram](https://img.shields.io/badge/Telegram-@WhyOKyHb-1E293B?logo=telegram&logoColor=26A5E4)](https://t.me/WhyOKyHb)
-[![Companion](https://img.shields.io/badge/Ecosystem-Mirrly_TG_Proxy-1E293B?logo=github&logoColor=38BDF8)](https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy)
+[![Companion](https://img.shields.io/badge/Ecosystem-Mirrly_TG_Proxy-1E293B?logo=github&logoColor=38BDF8)](https://github.com/MirrlyDev/Mirrly-TG-Proxy)
 [![Privacy](https://img.shields.io/badge/Storage-On_Device_Only-1E293B)](#12-security-privacy--license)
 [![Cleanup](https://img.shields.io/badge/Build-Gradle_%26_PowerShell-1E293B?logo=powershell&logoColor=5391FE)](Tools/clean_mirrlygram.ps1)
 [![License](https://img.shields.io/badge/GPLv3-1E293B)](LICENSE)
@@ -90,11 +90,11 @@ Mirrlygram is a free and open-source application. You can support ongoing develo
 
 ## 1. About Mirrlygram
 
-**Mirrlygram** (`com.mirrly.gram`) is a modified Android client built on the open-source [Telegram for Android](https://github.com/DrKLO/Telegram) codebase (`13.2.2`, `7303`) with the embedded proxy core from [Mirrly TG Proxy](https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy).
+**Mirrlygram** (`com.mirrly.gram`) is a modified Android client built on the open-source [Telegram for Android](https://github.com/DrKLO/Telegram) codebase (`13.2.2`, `7303`) with the embedded proxy core from [Mirrly TG Proxy](https://github.com/MirrlyDev/Mirrly-TG-Proxy).
 
 Instead of pairing a standard messenger with a standalone proxy app, **Mirrlygram** runs the native Rust core `mirrlyengine` directly inside the application process (`libmirrlyengine.so` via JNI). On first launch, the client starts the local proxy loop and configures the active profile automatically without manual port entry or a system `VpnService`.
 
-If you need a standalone local gateway for other Telegram clients or a system-wide AmneziaWG/WireGuard VPN, use **[Mirrly TG Proxy](https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy)**.
+If you need a standalone local gateway for other Telegram clients or a system-wide AmneziaWG/WireGuard VPN, use **[Mirrly TG Proxy](https://github.com/MirrlyDev/Mirrly-TG-Proxy)**.
 
 ### Release Status & Capabilities
 
@@ -207,7 +207,7 @@ Custom screens are built on native Telegram UI components (`BaseFragment`, `Univ
 
 ## 6. Quick Start & Installation
 
-1. Download an installer package from [GitHub Releases](https://github.com/joycecurcirt539-dot/MirrlyGram/releases).
+1. Download an installer package from [GitHub Releases](https://github.com/MirrlyDev/MirrlyGram/releases).
 2. Choose the APK matching your Android `6.0+` (`API 23`–`36`, `versionCode 73039`) device:
    * **`MirrlyGram-13.2.2-universal-release.apk`**: universal ARM build containing both `arm64-v8a` and `armeabi-v7a` native libraries. Suitable for most phones and tablets.
    * **`MirrlyGram-13.2.2-arm64-v8a-release.apk`**: optimized for 64-bit ARM devices with a smaller download size.
@@ -309,7 +309,7 @@ MirrlyGram V2/
 
 <div align="center">
 
-[![Activity Graph](https://github-readme-activity-graph.vercel.app/graph?username=joycecurcirt539-dot&repo=MirrlyGram&theme=tokyo-night&hide_border=true)](https://github.com/joycecurcirt539-dot/MirrlyGram)
+[![Activity Graph](https://github-readme-activity-graph.vercel.app/graph?username=MirrlyDev&repo=MirrlyGram&theme=tokyo-night&hide_border=true)](https://github.com/MirrlyDev/MirrlyGram)
 
 </div>
 
@@ -317,11 +317,11 @@ MirrlyGram V2/
 
 ## 10. Star History
 
-<a href="https://www.star-history.com/?repos=joycecurcirt539-dot%2FMirrlyGram&type=timeline&logscale=&releases=&legend=top-right">
+<a href="https://www.star-history.com/?repos=MirrlyDev%2FMirrlyGram&type=timeline&logscale=&releases=&legend=top-right">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=joycecurcirt539-dot/MirrlyGram&type=timeline&theme=dark&logscale&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=joycecurcirt539-dot/MirrlyGram&type=timeline&logscale&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=joycecurcirt539-dot/MirrlyGram&type=timeline&logscale&legend=top-left" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=MirrlyDev/MirrlyGram&type=timeline&theme=dark&logscale&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=MirrlyDev/MirrlyGram&type=timeline&logscale&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=MirrlyDev/MirrlyGram&type=timeline&logscale&legend=top-left" />
  </picture>
 </a>
 
@@ -365,7 +365,7 @@ Mirrlygram includes no ad SDKs and no Mirrly analytics or telemetry servers. All
 ## 13. Acknowledgements & Links
 
 * **[Telegram for Android (DrKLO)](https://github.com/DrKLO/Telegram)**: open-source client base (`13.2.2`, `7303`) on which Mirrlygram is built.
-* **[Mirrly TG Proxy](https://github.com/joycecurcirt539-dot/Mirrly-TG-Proxy)**: companion project in the Mirrly ecosystem providing the native `mirrlyengine` Rust core.
+* **[Mirrly TG Proxy](https://github.com/MirrlyDev/Mirrly-TG-Proxy)**: companion project in the Mirrly ecosystem providing the native `mirrlyengine` Rust core.
 * **[Flowseal](https://github.com/Flowseal)**: author of the Anycast CDN and Cloudflare WebSocket Telegram routing concept (`tg-ws-proxy`).
 * **Official Telegram Channel**: [@WhyOKyHb](https://t.me/WhyOKyHb) (release announcements and project updates).
-* **Releases**: [GitHub Releases](https://github.com/joycecurcirt539-dot/MirrlyGram/releases).
+* **Releases**: [GitHub Releases](https://github.com/MirrlyDev/MirrlyGram/releases).

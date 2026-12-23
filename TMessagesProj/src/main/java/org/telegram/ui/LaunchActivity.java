@@ -6470,8 +6470,20 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     @Override
     public boolean didSelectDialogs(DialogsActivity dialogsFragment, ArrayList<MessagesStorage.TopicKey> dids, CharSequence message, boolean param, boolean _notify, int _scheduleDate, int scheduleRepeatPeriod, TopicsFragment topicsFragment) {
         final int account = dialogsFragment != null ? dialogsFragment.getCurrentAccount() : currentAccount;
+        if (dids != null) {
+            for (int j = 0; j < dids.size(); j++) {
+                if (org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.isCommunityForwardTargetBlocked(
+                        MessagesController.getInstance(account).isCommunity(dids.get(j).dialogId)
+                )) {
+                    return false;
+                }
+            }
+        }
 
         if (exportingChatUri != null) {
+            if (dialogsFragment != null) {
+                dialogsFragment.markForwardCompleted();
+            }
             Uri uri = exportingChatUri;
             ArrayList<Uri> documentsUris = documentsUrisArray != null ? new ArrayList<>(documentsUrisArray) : null;
             final AlertDialog progressDialog = new AlertDialog(this, AlertDialog.ALERT_TYPE_SPINNER);
@@ -6532,9 +6544,15 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                 if (!MessagesController.getInstance(account).checkCanOpenChat(args, dialogsFragment)) {
                     return false;
                 }
+                if (dialogsFragment != null) {
+                    dialogsFragment.markForwardCompleted();
+                }
                 fragment = new ChatActivity(args);
                 ForumUtilities.applyTopic(fragment, dids.get(0));
             } else {
+                if (dialogsFragment != null) {
+                    dialogsFragment.markForwardCompleted();
+                }
                 fragment = null;
             }
 
@@ -7004,6 +7022,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
         dismissMirrlyLaunchIntroImmediate();
         isResumed = false;
         org.telegram.messenger.mirrly.MirrlyPhonePrivacyManager.onAppBackgrounded();
+        org.telegram.messenger.mirrly.MirrlyConnectionWatchdog.onActivityPause();
         WidgetMedia.onAppPaused(true);
         PipCoordinator.getInstance().onActivityPause(this);
         com.exteragram.messenger.plugins.PluginsController.getInstance().executeOnAppEvent(com.exteragram.messenger.plugins.PluginsConstants.APP_PAUSE);
@@ -7336,6 +7355,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             AndroidUtilities.setHighFrameRateCategory(actionBarLayout.getView(), true);
         }
         WidgetMedia.onAppPaused(false);
+        org.telegram.messenger.mirrly.MirrlyConnectionWatchdog.onActivityResume(this);
         isResumed = true;
         PipCoordinator.getInstance().onActivityResume(this);
         if (onResumeStaticCallback != null) {
@@ -7580,6 +7600,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
                     FileLog.d("switch to state " + state);
                 }
                 currentConnectionState = state;
+                org.telegram.messenger.mirrly.MirrlyConnectionWatchdog.onConnectionStateChanged(account, state);
                 updateCurrentConnectionState(account);
             }
         } else if (id == NotificationCenter.mainUserInfoChanged) {

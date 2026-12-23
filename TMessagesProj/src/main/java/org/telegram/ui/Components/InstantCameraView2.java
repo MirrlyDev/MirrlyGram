@@ -96,6 +96,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     private final RoundZoomTutorialOverlay zoomTutorialOverlay;
     private final FlashViews.ImageViewInvertable switchCameraButton;
     private final FlashViews.ImageViewInvertable flashButton;
+    private final FlashViews.ImageViewInvertable muteButton;
     private final ImageView muteImageView;
     private final FlashViews flashViews;
     private final int[] screenPosition = new int[2];
@@ -123,6 +124,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
     private RLottieDrawable switchCameraDrawable;
     private RLottieDrawable flashOnDrawable;
     private RLottieDrawable flashOffDrawable;
+    private RLottieDrawable muteButtonDrawable;
     private boolean startedNotificationSent;
     private boolean resumeNotificationPending;
     private boolean stopNotificationSent;
@@ -398,6 +400,12 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         buttonsLayout.addView(flashButton, LayoutHelper.createLinear(44, 44));
         flashButton.setOnClickListener(view -> toggleFlash());
 
+        muteButton = new FlashViews.ImageViewInvertable(context);
+        muteButton.setScaleType(ImageView.ScaleType.CENTER);
+        ScaleStateListAnimator.apply(muteButton, 0.08f, 1.4f);
+        buttonsLayout.addView(muteButton, LayoutHelper.createLinear(44, 44));
+        muteButton.setOnClickListener(view -> toggleMute());
+
         buttonIconSize = dp(isNewDesign ? 24 : 28);
         switchCameraDrawable = new RLottieDrawable(
                 R.raw.roundcamera_flip,
@@ -408,13 +416,26 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         switchCameraDrawable.setCurrentFrame(switchCameraDrawable.getFramesCount() - 1);
         switchCameraButton.setImageDrawable(switchCameraDrawable);
         updateFlashIcon();
+        muteButtonDrawable = new RLottieDrawable(
+                R.raw.media_mute_unmute,
+                buttonIconSize,
+                buttonIconSize,
+                true,
+                null
+        );
+        muteButtonDrawable.multiplySpeed(1.5f);
+        muteButtonDrawable.setCallback(muteButton);
+        muteButton.setImageDrawable(muteButtonDrawable);
+        updateMuteButtonUi(false);
 
         if (!isNewDesign) {
             flashViews.add(switchCameraButton);
             flashViews.add(flashButton);
+            flashViews.add(muteButton);
         } else if (resourcesProvider != null && !resourcesProvider.isDark()) {
             switchCameraButton.setInvert(0.6f);
             flashButton.setInvert(0.6f);
+            muteButton.setInvert(0.6f);
         }
 
         muteImageView = new ImageView(context);
@@ -606,6 +627,11 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         progressView.getPaint().setAlpha(255);
         sent = false;
         muted = false;
+        muteImageView.animate().cancel();
+        muteImageView.setAlpha(0f);
+        muteImageView.setScaleX(1f);
+        muteImageView.setScaleY(1f);
+        updateMuteButtonUi(false);
         pendingSend = null;
         finishRequested = false;
         startedNotificationSent = false;
@@ -655,6 +681,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
                 .setFrameRate(SharedSettings.roundVideoFrameRate.get())
                 .setCompositionEnabled(SharedSettings.roundVideoComposition.get())
                 .setZoomMode(SharedSettings.roundVideoZoomMode.get())
+                .setAppendOnlyOutput(secretChat)
                 .setListener(sessionListener)
                 .setOutputListener(upload)
                 .setScreenFlashController(this::setScreenFlashEnabled)
@@ -1198,8 +1225,14 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         @Override
         public void onPreviewReady(long durationMs, long trimStartMs, long trimEndMs) {
             progressView.setProgress(durationMs / 60_000f);
-            muted = false;
-            muteImageView.setAlpha(0f);
+            muteImageView.animate().cancel();
+            muteImageView.setAlpha(muted ? 1f : 0f);
+            muteImageView.setScaleX(1f);
+            muteImageView.setScaleY(1f);
+            updateMuteButtonUi(false);
+            if (session != null && muted) {
+                session.setPreviewMuted(true);
+            }
             // A send deferred while pausing finishes right away; the host already left the
             // recording UI and must not switch to the preview.
             if (pendingSend != null) return;
@@ -1208,6 +1241,7 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
             videoEditedInfo = createVideoEditedInfo(previewFile, durationMs, null);
             videoEditedInfo.startTime = trimStartMs > 0 ? trimStartMs : -1;
             videoEditedInfo.endTime = trimEndMs < durationMs ? trimEndMs : -1;
+            videoEditedInfo.muted = muted;
             NotificationCenter.getInstance(currentAccount).postNotificationName(
                     NotificationCenter.audioDidSent,
                     recordingGuid,
@@ -1441,6 +1475,9 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         flashButton.setEnabled(cameraControls
                 && capabilities != null
                 && capabilities.getFlashType() != RoundVideoSession.FlashType.NONE);
+        boolean muteEnabled = canToggleMute();
+        muteButton.setEnabled(muteEnabled);
+        muteButton.setAlpha(muteEnabled ? 1f : 0.45f);
         updateFlashIcon();
         updateZoomPill(opened);
     }
@@ -1630,16 +1667,93 @@ public final class InstantCameraView2 extends InstantCameraViewBase {
         zoomResetAnimator.start();
     }
 
+    private boolean canToggleMute() {
+        if (session == null || stateInfo == null) {
+            return false;
+        }
+        RoundVideoSession.State s = stateInfo.getState();
+        return s == RoundVideoSession.State.RECORDING
+                || s == RoundVideoSession.State.STARTING
+                || s == RoundVideoSession.State.RESUMING
+                || s == RoundVideoSession.State.PREVIEWING;
+    }
+
+    private void toggleMute() {
+        if (!canToggleMute()) {
+            return;
+        }
+        setMuted(!muted, true);
+    }
+
     private void togglePreviewMuted() {
         if (session == null || stateInfo == null
                 || stateInfo.getState() != RoundVideoSession.State.PREVIEWING) {
             return;
         }
-        muted = !muted;
-        session.setPreviewMuted(muted);
-        if (videoEditedInfo != null) videoEditedInfo.muted = muted;
+        setMuted(!muted, true);
+    }
+
+    private void setMuted(boolean nextMuted, boolean animated) {
+        if (muted == nextMuted && animated) {
+            return;
+        }
+        muted = nextMuted;
+        if (animated) {
+            AndroidUtilities.vibrateCursor(muteButton);
+        }
+        if (session != null && stateInfo != null
+                && stateInfo.getState() == RoundVideoSession.State.PREVIEWING) {
+            session.setPreviewMuted(muted);
+        }
+        if (videoEditedInfo != null) {
+            videoEditedInfo.muted = muted;
+        }
+        updateMuteButtonUi(animated);
         muteImageView.animate().cancel();
-        muteImageView.animate().alpha(muted ? 1f : 0f).setDuration(180L).start();
+        if (animated) {
+            if (muted) {
+                muteImageView.setScaleX(0.85f);
+                muteImageView.setScaleY(0.85f);
+            }
+            muteImageView.animate()
+                    .alpha(muted ? 1f : 0f)
+                    .scaleX(muted ? 1f : 0.85f)
+                    .scaleY(muted ? 1f : 0.85f)
+                    .setDuration(200L)
+                    .setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT)
+                    .start();
+        } else {
+            muteImageView.setAlpha(muted ? 1f : 0f);
+            muteImageView.setScaleX(1f);
+            muteImageView.setScaleY(1f);
+        }
+    }
+
+    private void updateMuteButtonUi(boolean animated) {
+        muteButton.setContentDescription(LocaleController.getString(
+                muted ? R.string.MirrlyRoundVideoUnmute : R.string.MirrlyRoundVideoMute
+        ));
+        if (muteButtonDrawable == null) {
+            return;
+        }
+        if (!animated) {
+            muteButtonDrawable.stop();
+            muteButtonDrawable.setCurrentFrame(muted ? 20 : 0, false);
+            return;
+        }
+        if (muted) {
+            if (muteButtonDrawable.getCurrentFrame() > 20) {
+                muteButtonDrawable.setCurrentFrame(0, false);
+            }
+            muteButtonDrawable.setCustomEndFrame(20);
+            muteButtonDrawable.start();
+        } else {
+            if (muteButtonDrawable.getCurrentFrame() == 0 || muteButtonDrawable.getCurrentFrame() >= 43) {
+                return;
+            }
+            muteButtonDrawable.setCustomEndFrame(43);
+            muteButtonDrawable.start();
+        }
     }
 
     private boolean isEventInsideInteractiveControls(MotionEvent event, int pointerIndex) {

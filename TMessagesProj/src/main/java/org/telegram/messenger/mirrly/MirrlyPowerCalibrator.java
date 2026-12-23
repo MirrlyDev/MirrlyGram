@@ -23,20 +23,20 @@ public final class MirrlyPowerCalibrator {
     public static final int COMP_BG_PUSH = 4;
     public static final int COMP_COUNT = 5;
 
-    private static final float MIN_WEIGHT = 0.35f;
-    private static final float MAX_WEIGHT = 2.50f;
+    private static final float MIN_WEIGHT = 0.70f;
+    private static final float MAX_WEIGHT = 1.25f;
 
-    private static final String PREF_W_PREFIX = "cal_w_v1_";
-    private static final String PREF_BASE_ON_MA = "cal_base_on_ma_v1";
-    private static final String PREF_BASE_OFF_MA = "cal_base_off_ma_v1";
-    private static final String PREF_SAMPLES = "cal_samples_v1";
-    private static final String PREF_EMA_ERR_PCT = "cal_ema_err_v1";
+    private static final String PREF_W_PREFIX = "cal_w_v2_";
+    private static final String PREF_BASE_ON_MA = "cal_base_on_ma_v2";
+    private static final String PREF_BASE_OFF_MA = "cal_base_off_ma_v2";
+    private static final String PREF_SAMPLES = "cal_samples_v2";
+    private static final String PREF_EMA_ERR_PCT = "cal_ema_err_v2";
 
     private static final Object LOCK = new Object();
     private static boolean loaded = false;
 
     private static final double[] weights = new double[]{1.0, 1.0, 1.0, 1.0, 1.0};
-    private static double baselineScreenOnMa = 290.0;
+    private static double baselineScreenOnMa = 420.0;
     private static double baselineScreenOffMa = 18.0;
     private static int samplesCount = 0;
     private static double emaAbsErrorPct = 28.0;
@@ -127,7 +127,7 @@ public final class MirrlyPowerCalibrator {
         synchronized (LOCK) {
             ensureLoadedLocked();
             if (!baselineSeededFromOem && profile.screenOnMa >= 40.0) {
-                baselineScreenOnMa = Math.max(120.0, Math.min(750.0, profile.screenOnMa * 2.2));
+                baselineScreenOnMa = Math.max(250.0, Math.min(850.0, profile.screenOnMa * 2.5));
                 baselineSeededFromOem = true;
             }
         }
@@ -138,7 +138,7 @@ public final class MirrlyPowerCalibrator {
             for (int i = 0; i < COMP_COUNT; i++) {
                 weights[i] = 1.0;
             }
-            baselineScreenOnMa = 290.0;
+            baselineScreenOnMa = 420.0;
             baselineScreenOffMa = 18.0;
             samplesCount = 0;
             emaAbsErrorPct = 28.0;
@@ -207,7 +207,7 @@ public final class MirrlyPowerCalibrator {
             long hwTruthDrainUah,
             @NonNull double[] rawCompUah
     ) {
-        if (dtMs < 20_000L || dtMs > 30 * 60_000L || hwTruthDrainUah < 350L || rawCompUah.length < COMP_COUNT) {
+        if (dtMs < 20_000L || dtMs > 30 * 60_000L || hwTruthDrainUah < 500L || rawCompUah.length < COMP_COUNT) {
             return;
         }
         double hours = dtMs / 3_600_000.0;
@@ -255,40 +255,40 @@ public final class MirrlyPowerCalibrator {
             }
 
             // Need meaningful MirrlyGram load to separate signal from OS baseline noise
-            if (rawMirrlyMa < 4.5) {
+            if (rawMirrlyMa < 8.0) {
                 return;
             }
 
             double activeBaseMa = pureScreenOn ? baselineScreenOnMa : baselineScreenOffMa;
-            // Reject windows where an external spike (e.g. background system update) dominates
-            if (deviceTotalMa > activeBaseMa * 1.9 + predMirrlyMa * 2.8 + 180.0) {
+            // Reject windows where an external spike (e.g. background system update or video) dominates
+            if (deviceTotalMa > activeBaseMa * 1.6 + predMirrlyMa * 2.0 + 120.0) {
                 return;
             }
 
             double observedMirrlyMa = Math.max(1.0, deviceTotalMa - activeBaseMa);
             // If deviceTotalMa is below baseline, gently pull baseline down in foreground
-            if (deviceTotalMa < activeBaseMa && pureScreenOn && deviceTotalMa >= 65.0) {
-                baselineScreenOnMa = baselineScreenOnMa * 0.85 + Math.max(65.0, deviceTotalMa - predMirrlyMa * 0.5) * 0.15;
+            if (deviceTotalMa < activeBaseMa && pureScreenOn && deviceTotalMa >= 90.0) {
+                baselineScreenOnMa = baselineScreenOnMa * 0.85 + Math.max(90.0, deviceTotalMa - predMirrlyMa * 0.5) * 0.15;
                 observedMirrlyMa = Math.max(1.0, deviceTotalMa - baselineScreenOnMa);
             }
 
             double rawErr = observedMirrlyMa - predMirrlyMa;
-            double maxStepErr = Math.max(18.0, predMirrlyMa * 0.35);
+            double maxStepErr = Math.max(12.0, predMirrlyMa * 0.25);
             double clampedErr = Math.max(-maxStepErr, Math.min(maxStepErr, rawErr));
 
-            double normSq = 25.0;
+            double normSq = 36.0;
             for (int i = 0; i < COMP_COUNT; i++) {
                 normSq += x[i] * x[i];
             }
-            double lr = samplesCount < 12 ? 0.20 : (samplesCount < 40 ? 0.12 : 0.07);
+            double lr = samplesCount < 12 ? 0.10 : (samplesCount < 40 ? 0.06 : 0.04);
 
             for (int i = 0; i < COMP_COUNT; i++) {
                 if (x[i] <= 0.1) {
                     continue;
                 }
                 double deltaW = lr * clampedErr * x[i] / normSq;
-                // Gentle L2 pull toward 1.0 prevents runaway drift
-                double regPull = 0.004 * (weights[i] - 1.0);
+                // Stronger L2 pull toward 1.0 prevents runaway drift from unrelated phone loads
+                double regPull = 0.015 * (weights[i] - 1.0);
                 weights[i] = clampWeight(weights[i] + deltaW - regPull);
             }
 

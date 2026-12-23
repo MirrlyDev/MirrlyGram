@@ -29,7 +29,7 @@ OFFICIAL_CERT_SHA256 = (
 OFFICIAL_CERT_COLON = ":".join(
     OFFICIAL_CERT_SHA256[i : i + 2] for i in range(0, len(OFFICIAL_CERT_SHA256), 2)
 )
-GITHUB_REPO = "joycecurcirt539-dot/MirrlyGram"
+GITHUB_REPO = "MirrlyDev/MirrlyGram"
 VT_API_BASE = "https://www.virustotal.com/api/v3"
 VT_DIRECT_UPLOAD_LIMIT = 32 * 1024 * 1024  # 32 MiB
 CHUNK_SIZE = 256 * 1024

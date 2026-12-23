@@ -49,6 +49,7 @@ import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.ProxyRotationController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.mirrly.MirrlyConnectionWatchdog;
 import org.telegram.utils.proxy.ProxySettings;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.ActionBar;
@@ -103,6 +104,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private int rotationRow;
     private int rotationTimeoutRow;
     private int rotationTimeoutInfoRow;
+    private int diagHeaderRow;
+    private int diagStatusRow;
+    private int diagSendLogRow;
+    private int diagShadowRow;
     private int deleteAllRow;
 
     private ItemTouchHelper itemTouchHelper;
@@ -359,6 +364,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyChangedByRotation);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.proxyCheckDone);
+        NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.mirrlyProxyDiagnosticsChanged);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
 
         final SharedPreferences preferences = MessagesController.getGlobalMainSettings();
@@ -375,6 +381,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyChangedByRotation);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxySettingsChanged);
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.proxyCheckDone);
+        NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.mirrlyProxyDiagnosticsChanged);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.didUpdateConnectionState);
     }
 
@@ -490,6 +497,20 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 ConnectionsManager.setProxySettings(useProxySettings, SharedConfig.currentProxy.settings);
             } else if (position == proxyAddRow) {
                 presentFragment(new ProxySettingsActivity());
+            } else if (position == diagStatusRow || position == diagSendLogRow) {
+                MirrlyConnectionWatchdog.DiagnosisSnapshot cached = MirrlyConnectionWatchdog.getLastDiagnosis();
+                if (cached != null && MirrlyConnectionWatchdog.isStuckForUi()) {
+                    MirrlyConnectionErrorSheet.show(getParentActivity(), getResourceProvider(), cached);
+                } else {
+                    org.telegram.messenger.Utilities.globalQueue.postRunnable(() -> {
+                        MirrlyConnectionWatchdog.DiagnosisSnapshot snap = MirrlyConnectionWatchdog.buildSnapshotNow();
+                        AndroidUtilities.runOnUIThread(() -> {
+                            if (getParentActivity() != null && !getParentActivity().isFinishing()) {
+                                MirrlyConnectionErrorSheet.show(getParentActivity(), getResourceProvider(), snap);
+                            }
+                        });
+                    });
+                }
             } else if (position == deleteAllRow) {
                 AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
                 builder.setMessage(getString(R.string.DeleteAllProxiesConfirm));
@@ -631,6 +652,25 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         } else {
             useProxyShadowRow = -1;
         }
+        boolean activeProxyUnavailable = SharedConfig.currentProxy != null
+                && !SharedConfig.currentProxy.checking
+                && !SharedConfig.currentProxy.available
+                && SharedConfig.currentProxy.availableCheckTime != 0
+                && currentConnectionState != ConnectionsManager.ConnectionStateConnected
+                && currentConnectionState != ConnectionsManager.ConnectionStateUpdating;
+        boolean showDiagSection = useProxySettings
+                && (MirrlyConnectionWatchdog.isStuckForUi() || activeProxyUnavailable);
+        if (showDiagSection) {
+            diagHeaderRow = rowCount++;
+            diagStatusRow = rowCount++;
+            diagSendLogRow = rowCount++;
+            diagShadowRow = rowCount++;
+        } else {
+            diagHeaderRow = -1;
+            diagStatusRow = -1;
+            diagSendLogRow = -1;
+            diagShadowRow = -1;
+        }
         connectionsHeaderRow = rowCount++;
 
         if (notify) {
@@ -734,7 +774,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             });
 
             updateRows(false);
-        } else if (id == NotificationCenter.proxySettingsChanged) {
+        } else if (id == NotificationCenter.proxySettingsChanged || id == NotificationCenter.mirrlyProxyDiagnosticsChanged) {
             updateRows(true);
         } else if (id == NotificationCenter.didUpdateConnectionState) {
             int state = ConnectionsManager.getInstance(account).getConnectionState();
@@ -858,6 +898,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlackText);
                     if (position == proxyAddRow) {
                         textCell.setText(getString(R.string.AddProxy), deleteAllRow != -1);
+                    } else if (position == diagStatusRow) {
+                        MirrlyConnectionWatchdog.DiagnosisSnapshot snap = MirrlyConnectionWatchdog.getLastDiagnosis();
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
+                        textCell.setText(snap != null ? snap.title : getString(R.string.MirrlyConnDiagTitleGeneric), true);
+                    } else if (position == diagSendLogRow) {
+                        ThemeBind.textColor(textCell.getTextView(), Theme.key_windowBackgroundWhiteBlueText4);
+                        textCell.setText(getString(R.string.MirrlyConnDiagSendGithubBtn), false);
                     } else if (position == deleteAllRow) {
                         ThemeBind.textColor(textCell.getTextView(), Theme.key_text_RedRegular);
                         textCell.setText(getString(R.string.DeleteAllProxies), false);
@@ -868,6 +915,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     HeaderCell headerCell = (HeaderCell) holder.itemView;
                     if (position == connectionsHeaderRow) {
                         headerCell.setText(getString(R.string.ProxyConnections));
+                    } else if (position == diagHeaderRow) {
+                        headerCell.setText(getString(R.string.MirrlyConnDiagListHeader));
                     }
                     break;
                 }
@@ -955,7 +1004,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         @Override
         public boolean isEnabled(RecyclerView.ViewHolder holder) {
             int position = holder.getAdapterPosition();
-            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == useProxyRow || position == rotationRow || position == proxyAddRow || position == diagStatusRow || position == diagSendLogRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1015,6 +1064,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -10;
             } else if (position == rotationTimeoutInfoRow) {
                 return -11;
+            } else if (position == diagHeaderRow) {
+                return -12;
+            } else if (position == diagStatusRow) {
+                return -13;
+            } else if (position == diagSendLogRow) {
+                return -14;
+            } else if (position == diagShadowRow) {
+                return -15;
             } else if (position >= proxyStartRow && position < proxyEndRow) {
                 return proxyList.get(position - proxyStartRow).hashCode();
             } else {
@@ -1024,13 +1081,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
         @Override
         public int getItemViewType(int position) {
-            if (position == useProxyShadowRow || position == proxyShadowRow) {
+            if (position == useProxyShadowRow || position == proxyShadowRow || position == diagShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == proxyAddRow || position == deleteAllRow) {
+            } else if (position == proxyAddRow || position == deleteAllRow || position == diagStatusRow || position == diagSendLogRow) {
                 return VIEW_TYPE_TEXT_SETTING;
             } else if (position == useProxyRow || position == rotationRow) {
                 return VIEW_TYPE_TEXT_CHECK;
-            } else if (position == connectionsHeaderRow) {
+            } else if (position == connectionsHeaderRow || position == diagHeaderRow) {
                 return VIEW_TYPE_HEADER;
             } else if (position == rotationTimeoutRow) {
                 return VIEW_TYPE_SLIDE_CHOOSER;
@@ -1087,6 +1144,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         keys.add(Theme.key_windowBackgroundWhiteBlueHeader);
         keys.add(Theme.key_windowBackgroundWhiteGrayText3);
         keys.add(Theme.key_windowBackgroundWhiteValueText);
+        keys.add(Theme.key_windowBackgroundWhiteBlueText4);
+        keys.add(Theme.key_text_RedRegular);
         keys.add(Theme.key_divider);
         keys.add(Theme.key_listSelector);
         keys.add(Theme.key_actionBarDefaultSelector);

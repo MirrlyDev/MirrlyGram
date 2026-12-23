@@ -97,7 +97,7 @@ import org.telegram.ui.Components.ChatAvatarContainer;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.MotionBackgroundDrawable;
+import org.telegram.utils.wallpaper.drawable.MotionBackgroundDrawable;
 import org.telegram.ui.Stories.recorder.PreviewView;
 import org.telegram.ui.Components.RLottieImageView;
 import org.telegram.ui.Components.RecyclerListView;
@@ -332,7 +332,7 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             this.resourceProvider = customResourceProvider;
         }
         glassEngine.setGlassInvalidationListener(this::invalidateMergedVisibleBlurredPositionsAndSourcesImpl);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
+        glassEngine.setPositionsMerger(new GlassPositionsMerger(GlassPositionsMerger.Distance.INFINITE, GlassPositionsMerger.Distance.dp(48)));
 
         navbarContentSourceWallpaper = new GlassSourceWrapped();
         navbarContentDrawableFactory = new BlurredBackgroundDrawableViewFactory(navbarContentSourceWallpaper);
@@ -3394,7 +3394,6 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
             super(context, parentLayout);
         }
 
-        @Override
         protected Theme.ResourcesProvider getResourceProvider() {
             return MirrlyDeletedChatActivity.this.getResourceProvider();
         }
@@ -3428,9 +3427,6 @@ public class MirrlyDeletedChatActivity extends BaseFragment implements Notificat
         @Override
         public void onUpdateBackgroundDrawable(Drawable drawable) {
             super.onUpdateBackgroundDrawable(drawable);
-            if (drawable instanceof MotionBackgroundDrawable) {
-                ((MotionBackgroundDrawable) drawable).setFastRenderAllowed();
-            }
             final GlassSource source = wallpaperBitmapProvider.updateSourceFromBackgroundViewDrawable(drawable);
             navbarContentSourceWallpaper.setSource(source);
             if (chatActivityFadeView != null) {

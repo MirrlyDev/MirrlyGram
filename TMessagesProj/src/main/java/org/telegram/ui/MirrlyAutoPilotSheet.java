@@ -264,6 +264,7 @@ public final class MirrlyAutoPilotSheet {
         Handler handler = new Handler(Looper.getMainLooper());
         final boolean[] alive = new boolean[]{true};
         final String[] lastJson = new String[]{""};
+        final String[] lastAppliedTerminalKey = new String[]{""};
 
         Runnable renderRunnable = new Runnable() {
             @Override
@@ -275,7 +276,11 @@ public final class MirrlyAutoPilotSheet {
                 if (!TextUtils.equals(json, lastJson[0])) {
                     lastJson[0] = json;
                     bindStatusJson(context, json, accentColor, textBlack, textGray, dividerColor, subtitleView, progressBar, phaseViews, dcCard, decCard);
-                    MirrlyConfig.applyCalibratedProfileJson(json);
+                    String terminalKey = MirrlyEngineController.extractTerminalCalibrationKey(json);
+                    if (terminalKey != null && !TextUtils.equals(terminalKey, lastAppliedTerminalKey[0])) {
+                        lastAppliedTerminalKey[0] = terminalKey;
+                        MirrlyConfig.applyCalibratedProfileJson(json, false);
+                    }
                 }
                 boolean isRunning = json != null && json.contains("\"state\":\"running\"");
                 handler.postDelayed(this, isRunning ? 220L : 850L);

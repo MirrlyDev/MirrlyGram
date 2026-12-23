@@ -45,6 +45,7 @@ public final class MirrlyConfig {
     private static final String KEY_NETWORK_DEFAULTS_BACKUP_V1 = "network_defaults_backup_v2";
     private static final String KEY_NETWORK_DEFAULTS_USER_DECLINED_V1 = "network_defaults_user_declined_v1";
     private static final String KEY_FORCE_CELLULAR_CLEANUP_V1 = "mirrly_force_cellular_cleanup_v1";
+    private static final String KEY_FORCE_CELLULAR_CLEANUP_V2 = "mirrly_force_cellular_cleanup_v2";
     private static final String KEY_MASQUE_ALWAYS_ACTIVE_V1 = "mirrly_masque_always_active_v1";
 
     public static final int MAP_PROVIDER_GOOGLE = 0;
@@ -120,6 +121,9 @@ public final class MirrlyConfig {
     public static final int MIN_DELETED_ALPHA_PERCENT = 15;
     public static final int MAX_DELETED_ALPHA_PERCENT = 100;
     public static volatile boolean confirmMediaSend = false;
+    public static volatile boolean forwardWithoutAuthor = false;
+    public static volatile boolean forwardHideCaption = false;
+    public static volatile boolean forwardOpenInMultiSelect = false;
     public static volatile int confirmMediaTypesMask = CONFIRM_TYPES_DEFAULT;
     public static volatile int confirmMediaMode = CONFIRM_MODE_FROSTED_SHEET;
     public static volatile boolean confirmSkipSavedMessages = true;
@@ -287,6 +291,7 @@ public final class MirrlyConfig {
     public static volatile int deviceTempTenthsC = 0;
     public static volatile int currentDrawMa = 0;
     public static volatile int heatRateTenthsPerMin = 0;
+    public static volatile boolean deviceIsCharging = false;
     public static volatile int websocketKeepAliveSeconds = 60;
     public static volatile String autoPilotDiagnosisCode = "OK";
     public static volatile String autoPilotDiagnosisDetail = "";
@@ -477,8 +482,8 @@ public final class MirrlyConfig {
                 || !prefs.getBoolean(KEY_TLS_ALL_DISABLED_MIGRATED_V4, false)) {
             prefs.edit()
                     .putBoolean("tls_enabled", false)
-                    .putBoolean("tls_client_hello_split", false)
-                    .putBoolean("media_tls_split_all_domains", false)
+                    .putBoolean("tls_client_hello_split", true)
+                    .putBoolean("media_tls_split_all_domains", true)
                     .remove(KEY_TLS_USER_OVERRIDE)
                     .putBoolean(KEY_TLS_DEFAULT_MIGRATED_V2, true)
                     .putBoolean(KEY_TLS_ALL_DISABLED_MIGRATED_V3, true)
@@ -636,6 +641,13 @@ public final class MirrlyConfig {
                     .putBoolean(KEY_FORCE_CELLULAR_CLEANUP_V1, true)
                     .commit();
         }
+        if (!prefs.getBoolean(KEY_FORCE_CELLULAR_CLEANUP_V2, false)) {
+            // One-time reset of force_cellular_profile previously poisoned by Auto-Pilot jitter heuristic.
+            prefs.edit()
+                    .putBoolean("force_cellular_profile", false)
+                    .putBoolean(KEY_FORCE_CELLULAR_CLEANUP_V2, true)
+                    .commit();
+        }
         networkDefaultsNoticePending = MirrlyNetworkDefaultsPolicy.STATE_PENDING.equals(
                 prefs.getString(KEY_NETWORK_DEFAULTS_NOTICE_STATE_V1, "")
         );
@@ -674,6 +686,9 @@ public final class MirrlyConfig {
         deletedTrashIconColor = prefs.getInt("deleted_trash_icon_color", 0);
         deletedLocalDeletePolicy = normalizeDeletedLocalPolicy(prefs.getInt("deleted_local_delete_policy", DELETED_LOCAL_POLICY_ASK));
         confirmMediaSend = prefs.getBoolean("confirm_media_send", false);
+        forwardWithoutAuthor = prefs.getBoolean("forward_without_author", false);
+        forwardHideCaption = forwardWithoutAuthor && prefs.getBoolean("forward_hide_caption", false);
+        forwardOpenInMultiSelect = prefs.getBoolean("forward_open_in_multi_select", false);
         confirmMediaTypesMask = prefs.getInt("confirm_media_types_mask", CONFIRM_TYPES_DEFAULT);
         confirmMediaMode = normalizeConfirmMediaMode(prefs.getInt("confirm_media_mode", CONFIRM_MODE_FROSTED_SHEET));
         confirmSkipSavedMessages = prefs.getBoolean("confirm_skip_saved_messages", true);
@@ -802,7 +817,7 @@ public final class MirrlyConfig {
         mtprotoSecret = prefs.getString("mtproto_secret", "");
         tlsFingerprint = prefs.getString("tls_fingerprint", "chrome");
         tlsSplitMode = prefs.getString("tls_split_mode", "sni_mid");
-        tlsSplitDelayMs = Math.max(0, Math.min(50, prefs.getInt("tls_split_delay_ms", 5)));
+        tlsSplitDelayMs = Math.max(0, Math.min(100, prefs.getInt("tls_split_delay_ms", 5)));
         tlsRecordFragment = prefs.getBoolean("tls_record_fragment", false);
         tlsRecordPadding = prefs.getBoolean("tls_record_padding", false);
         tcpMssBytes = prefs.getInt("tcp_mss_bytes", 0);
@@ -814,7 +829,7 @@ public final class MirrlyConfig {
         mtprotoPoolSize = Math.max(2, Math.min(16, prefs.getInt("mtproto_pool_size", 2)));
         dohMode = prefs.getString("doh_mode", "auto");
         dohProviderUsed = prefs.getString("doh_provider_used", "system");
-        zombiePoolMaxAgeSecs = Math.max(15, Math.min(600, prefs.getInt("zombie_pool_max_age_secs", 180)));
+        zombiePoolMaxAgeSecs = Math.max(10, Math.min(300, prefs.getInt("zombie_pool_max_age_secs", 180)));
         dialThrottling = prefs.getBoolean("dial_throttling", true);
         adaptiveQos = prefs.getBoolean("adaptive_qos", true);
         qosLevel = Math.max(0, Math.min(2, prefs.getInt("autopilot_qos_level", 0)));
@@ -1897,6 +1912,46 @@ public final class MirrlyConfig {
         confirmMediaSend = value;
         if (ApplicationLoader.applicationContext != null) {
             getPrefs().edit().putBoolean("confirm_media_send", value).apply();
+        }
+        postChatsSettingsChanged();
+    }
+
+    public static void setForwardWithoutAuthor(boolean value) {
+        load();
+        forwardWithoutAuthor = value;
+        if (!value) {
+            forwardHideCaption = false;
+        }
+        if (ApplicationLoader.applicationContext != null) {
+            SharedPreferences.Editor editor = getPrefs().edit()
+                    .putBoolean("forward_without_author", value);
+            if (!value) {
+                editor.putBoolean("forward_hide_caption", false);
+            }
+            editor.apply();
+        }
+        postChatsSettingsChanged();
+    }
+
+    public static void setForwardHideCaption(boolean value) {
+        load();
+        MirrlyForwardOptionsPolicy.ForwardFlags norm = MirrlyForwardOptionsPolicy.normalize(forwardWithoutAuthor, value);
+        forwardWithoutAuthor = norm.hideAuthor;
+        forwardHideCaption = norm.hideCaption;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit()
+                    .putBoolean("forward_without_author", norm.hideAuthor)
+                    .putBoolean("forward_hide_caption", norm.hideCaption)
+                    .apply();
+        }
+        postChatsSettingsChanged();
+    }
+
+    public static void setForwardOpenInMultiSelect(boolean value) {
+        load();
+        forwardOpenInMultiSelect = value;
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit().putBoolean("forward_open_in_multi_select", value).apply();
         }
         postChatsSettingsChanged();
     }
@@ -3895,6 +3950,7 @@ public final class MirrlyConfig {
         MirrlyEngineController.setAutoPilotMode(clamped);
         if (!fullAuto) {
             MirrlyEngineController.cancelAutoCalibration();
+            MirrlyEngineController.applyManualSettingsToEngineAsync();
         } else if (dualTransportEnabled) {
             setDualTransportEnabled(false);
         }
@@ -3908,148 +3964,186 @@ public final class MirrlyConfig {
         return autoPilotMode != 0;
     }
 
+    public static boolean isFullAutoPilot() {
+        load();
+        return autoPilotMode == 1;
+    }
+
     public static void setAutoPilotEnabled(boolean value) {
         setAutoPilotMode(value ? 1 : 0);
     }
 
     public static void applyCalibratedProfileJson(String statusJson) {
+        applyCalibratedProfileJson(statusJson, true);
+    }
+
+    public static boolean areManualSettingsModifiedFromDefaults() {
+        load();
+        return tlsEnabled
+                || !tlsClientHelloSplit
+                || !tlsSplitAllDomains
+                || !"sni_mid".equals(tlsSplitMode)
+                || tlsSplitDelayMs != 5
+                || tlsRecordFragment
+                || tlsRecordPadding
+                || (tlsFingerprint != null && !tlsFingerprint.isEmpty() && !"chrome".equals(tlsFingerprint))
+                || !flowsealPerDcEnabled
+                || !wsHttpFallback
+                || !socks5SafeMediaHandshake
+                || !mediaCdnStripe
+                || mediaGatewayMode != MEDIA_GATEWAY_DEFAULT
+                || (dohMode != null && !dohMode.isEmpty() && !"auto".equals(dohMode))
+                || tcpMssBytes != 0
+                || !tcpNodelay
+                || !socks5Optimistic
+                || socketRecvBuf != 0
+                || socketSendBuf != 0
+                || socketBufferCeiling != 1048576
+                || mtprotoPoolSize != 2
+                || zombiePoolMaxAgeSecs != 180
+                || !dialThrottling
+                || !adaptiveQos
+                || websocketKeepAliveSeconds != 60
+                || (ipFamilyPreference != null && !ipFamilyPreference.isEmpty() && !"DUAL_STACK".equals(ipFamilyPreference))
+                || happyEyeballsDelayMs != 0
+                || forceCellularProfile;
+    }
+
+    public static void applyDeveloperNetworkDefaultsFields() {
+        tlsEnabled = false;
+        tlsClientHelloSplit = true;
+        tlsSplitAllDomains = true;
+        tlsSplitMode = "sni_mid";
+        tlsSplitDelayMs = 5;
+        tlsRecordFragment = false;
+        tlsRecordPadding = false;
+        tlsFingerprint = "chrome";
+        flowsealPerDcEnabled = true;
+        wsHttpFallback = true;
+        socks5SafeMediaHandshake = true;
+        mediaCdnStripe = true;
+        mediaGatewayMode = MEDIA_GATEWAY_DEFAULT;
+        dohMode = "auto";
+        tcpMssBytes = 0;
+        tcpNodelay = true;
+        socks5Optimistic = true;
+        socketRecvBuf = 0;
+        socketSendBuf = 0;
+        socketBufferCeiling = 1048576;
+        mtprotoPoolSize = 2;
+        zombiePoolMaxAgeSecs = 180;
+        dialThrottling = true;
+        adaptiveQos = true;
+        websocketKeepAliveSeconds = 60;
+        ipFamilyPreference = "DUAL_STACK";
+        happyEyeballsDelayMs = 0;
+        forceCellularProfile = false;
+    }
+
+    public static void applyDeveloperNetworkDefaultsAndRestart() {
+        load();
+        applyDeveloperNetworkDefaultsFields();
+        if (ApplicationLoader.applicationContext != null) {
+            getPrefs().edit()
+                    .putBoolean("tls_enabled", false)
+                    .putBoolean("tls_client_hello_split", true)
+                    .putBoolean("media_tls_split_all_domains", true)
+                    .putString("tls_split_mode", "sni_mid")
+                    .putInt("tls_split_delay_ms", 5)
+                    .putBoolean("tls_record_fragment", false)
+                    .putBoolean("tls_record_padding", false)
+                    .putString("tls_fingerprint", "chrome")
+                    .putBoolean("flowseal_per_dc_enabled", true)
+                    .putBoolean("media_ws_http_fallback", true)
+                    .putBoolean("media_socks5_safe_handshake", true)
+                    .putBoolean("media_cdn_stripe", true)
+                    .putInt("media_gateway_mode", MEDIA_GATEWAY_DEFAULT)
+                    .putString("doh_mode", "auto")
+                    .putInt("tcp_mss_bytes", 0)
+                    .putBoolean("tcp_nodelay", true)
+                    .putBoolean("socks5_optimistic", true)
+                    .putInt("socket_recv_buf", 0)
+                    .putInt("socket_send_buf", 0)
+                    .putInt("socket_buffer_ceiling", 1048576)
+                    .putInt("mtproto_pool_size", 2)
+                    .putInt("zombie_pool_max_age_secs", 180)
+                    .putBoolean("dial_throttling", true)
+                    .putBoolean("adaptive_qos", true)
+                    .putInt("websocket_keep_alive_seconds", 60)
+                    .putString("ip_family_preference", "DUAL_STACK")
+                    .putInt("happy_eyeballs_delay_ms", 0)
+                    .putBoolean("force_cellular_profile", false)
+                    .apply();
+        }
+        MirrlyEngineController.hardRestartCurrentProxyAsync("developer_defaults_fallback");
+        AndroidUtilities.runOnUIThread(() ->
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
+        );
+    }
+
+    public static void applyCalibratedProfileJson(String statusJson, boolean syncToEngine) {
         if (TextUtils.isEmpty(statusJson)) {
             return;
         }
         load();
         try {
             org.json.JSONObject root = new org.json.JSONObject(statusJson);
+            String state = root.optString("state", "");
+            if (!"completed".equals(state)
+                    && !"cached_ready".equals(state)
+                    && !"timed_out_partial_started".equals(state)) {
+                return;
+            }
             org.json.JSONObject profile = root.optJSONObject("applied_profile");
             if (profile == null) {
                 return;
             }
-            boolean nextTlsEnabled = profile.optBoolean("tls_enabled", tlsEnabled);
-            boolean nextTlsSplit = profile.optBoolean("tls_client_hello_split", tlsClientHelloSplit);
-            String nextSplitMode = profile.optString("tls_split_mode", tlsSplitMode);
-            int nextSplitDelayMs = Math.max(0, Math.min(100, profile.optInt("tls_split_delay_ms", tlsSplitDelayMs)));
-            boolean nextRecordFrag = profile.optBoolean("tls_record_fragment", tlsRecordFragment);
-            boolean nextTlsPadding = profile.optBoolean("tls_record_padding", tlsRecordPadding);
-            String nextFingerprint = profile.optString("tls_fingerprint", tlsFingerprint);
-            boolean nextFlowsealPerDc = profile.optBoolean("flowseal_per_dc_enabled", flowsealPerDcEnabled);
-            boolean nextTlsSplitAll = profile.optBoolean("tls_split_all_domains", tlsSplitAllDomains);
-            boolean nextHttpFallback = profile.optBoolean("ws_http_fallback", wsHttpFallback);
-            boolean nextSafeMedia = profile.optBoolean("socks5_safe_media_handshake", socks5SafeMediaHandshake);
-            boolean nextCdnStripe = profile.optBoolean("media_cdn_stripe", mediaCdnStripe);
-            int nextGw = normalizeMediaGatewayMode(profile.optInt("media_gateway_mode", mediaGatewayMode));
-            boolean nextCellular = profile.optBoolean("cellular_profile", forceCellularProfile);
-            int nextTcpMss = profile.optInt("tcp_mss", tcpMssBytes);
-            boolean nextTcpNodelay = profile.optBoolean("tcp_nodelay", tcpNodelay);
-            boolean nextSocks5Opt = profile.optBoolean("socks5_optimistic", socks5Optimistic);
-            int nextRecvBuf = Math.max(0, profile.optInt("socket_recv_buf", socketRecvBuf));
-            int nextSendBuf = Math.max(0, profile.optInt("socket_send_buf", socketSendBuf));
-            int nextBufCeiling = Math.max(65536, profile.optInt("socket_buffer_ceiling", socketBufferCeiling));
-            int nextPoolSize = Math.max(2, Math.min(16, profile.optInt("mtproto_pool_size", mtprotoPoolSize)));
-            String nextDohMode = profile.optString("doh_mode", dohMode);
+            // Keep manual user parameters cleanly separated from calibrated Auto-Pilot profiles:
+            // update telemetry/diagnosis readback only; engine applies calibrated knobs atomically
+            // via hardRestartWithStagedProfileAsync when appropriate.
             String nextDohProv = profile.optString("doh_provider_used", dohProviderUsed);
-            int nextZombieAge = Math.max(10, Math.min(300, profile.optInt("zombie_pool_max_age_secs", zombiePoolMaxAgeSecs)));
-            boolean nextDialThrottling = profile.optBoolean("dial_throttling", dialThrottling);
-            boolean nextAdaptiveQos = profile.optBoolean("adaptive_qos", adaptiveQos);
             int nextQosLevel = Math.max(0, Math.min(2, profile.optInt("qos_level", qosLevel)));
             String nextQosReason = profile.optString("adaptive_qos_trigger_reason", adaptiveQosTriggerReason);
             int nextTempTenths = profile.optInt("device_temp_tenths_c", deviceTempTenthsC);
             int nextCurrentMa = Math.max(0, profile.optInt("current_draw_ma", currentDrawMa));
             int nextHeatRate = profile.optInt("heat_rate_tenths_per_min", heatRateTenthsPerMin);
-            int nextKa = Math.max(15, Math.min(120, profile.optInt("websocket_keep_alive_seconds", websocketKeepAliveSeconds)));
             String nextDiagCode = profile.optString("diagnosis_code", "OK");
             String nextDiagDetail = profile.optString("diagnosis_detail", "");
             boolean nextTspu16kb = profile.optBoolean("tspu_16kb_detected", false);
             long nextGoodputKbps = Math.max(0L, profile.optLong("goodput_kbps", 0L));
             boolean nextRuOk = profile.optBoolean("ru_whitelist_probes_ok", true);
-            String nextIpFamily = profile.optString("ip_family_preference", ipFamilyPreference);
-            int nextHappyEyeballs = Math.max(0, Math.min(2000, profile.optInt("happy_eyeballs_delay_ms", happyEyeballsDelayMs)));
 
-            tlsEnabled = nextTlsEnabled;
-            tlsClientHelloSplit = nextTlsSplit;
-            tlsSplitMode = nextSplitMode;
-            tlsSplitDelayMs = nextSplitDelayMs;
-            tlsRecordFragment = nextRecordFrag;
-            tlsRecordPadding = nextTlsPadding;
-            tlsFingerprint = nextFingerprint;
-            flowsealPerDcEnabled = nextFlowsealPerDc;
-            tlsSplitAllDomains = nextTlsSplitAll;
-            wsHttpFallback = nextHttpFallback;
-            socks5SafeMediaHandshake = nextSafeMedia;
-            mediaCdnStripe = nextCdnStripe;
-            mediaGatewayMode = nextGw;
-            forceCellularProfile = nextCellular;
-            tcpMssBytes = nextTcpMss;
-            tcpNodelay = nextTcpNodelay;
-            socks5Optimistic = nextSocks5Opt;
-            socketRecvBuf = nextRecvBuf;
-            socketSendBuf = nextSendBuf;
-            socketBufferCeiling = nextBufCeiling;
-            mtprotoPoolSize = nextPoolSize;
-            dohMode = nextDohMode;
             dohProviderUsed = nextDohProv;
-            zombiePoolMaxAgeSecs = nextZombieAge;
-            dialThrottling = nextDialThrottling;
-            adaptiveQos = nextAdaptiveQos;
             qosLevel = nextQosLevel;
             adaptiveQosTriggerReason = nextQosReason;
             deviceTempTenthsC = nextTempTenths;
             currentDrawMa = nextCurrentMa;
             heatRateTenthsPerMin = nextHeatRate;
-            websocketKeepAliveSeconds = nextKa;
             autoPilotDiagnosisCode = nextDiagCode;
             autoPilotDiagnosisDetail = nextDiagDetail;
             tspu16kbDetected = nextTspu16kb;
             goodputKbps = nextGoodputKbps;
             ruWhitelistProbesOk = nextRuOk;
-            ipFamilyPreference = TextUtils.isEmpty(nextIpFamily) ? "DUAL_STACK" : nextIpFamily;
-            happyEyeballsDelayMs = nextHappyEyeballs;
 
             if (ApplicationLoader.applicationContext != null) {
                 getPrefs().edit()
-                        .putBoolean("tls_enabled", nextTlsEnabled)
-                        .putBoolean("tls_client_hello_split", nextTlsSplit)
-                        .putString("tls_split_mode", nextSplitMode)
-                        .putInt("tls_split_delay_ms", nextSplitDelayMs)
-                        .putBoolean("tls_record_fragment", nextRecordFrag)
-                        .putBoolean("tls_record_padding", nextTlsPadding)
-                        .putString("tls_fingerprint", nextFingerprint)
-                        .putBoolean("flowseal_per_dc_enabled", nextFlowsealPerDc)
-                        .putBoolean("media_tls_split_all_domains", nextTlsSplitAll)
-                        .putBoolean("media_ws_http_fallback", nextHttpFallback)
-                        .putBoolean("media_socks5_safe_handshake", nextSafeMedia)
-                        .putBoolean("media_cdn_stripe", nextCdnStripe)
-                        .putInt("media_gateway_mode", nextGw)
-                        .putBoolean("force_cellular_profile", nextCellular)
-                        .putInt("tcp_mss_bytes", nextTcpMss)
-                        .putBoolean("tcp_nodelay", nextTcpNodelay)
-                        .putBoolean("socks5_optimistic", nextSocks5Opt)
-                        .putInt("socket_recv_buf", nextRecvBuf)
-                        .putInt("socket_send_buf", nextSendBuf)
-                        .putInt("socket_buffer_ceiling", nextBufCeiling)
-                        .putInt("mtproto_pool_size", nextPoolSize)
-                        .putString("doh_mode", nextDohMode)
                         .putString("doh_provider_used", nextDohProv)
-                        .putInt("zombie_pool_max_age_secs", nextZombieAge)
-                        .putBoolean("dial_throttling", nextDialThrottling)
-                        .putBoolean("adaptive_qos", nextAdaptiveQos)
                         .putInt("autopilot_qos_level", nextQosLevel)
                         .putString("autopilot_qos_reason", nextQosReason)
                         .putInt("autopilot_device_temp_tenths_c", nextTempTenths)
                         .putInt("autopilot_current_draw_ma", nextCurrentMa)
                         .putInt("autopilot_heat_rate_tenths_per_min", nextHeatRate)
-                        .putInt("websocket_keep_alive_seconds", nextKa)
                         .putString("autopilot_diagnosis_code", nextDiagCode)
                         .putString("autopilot_diagnosis_detail", nextDiagDetail)
                         .putBoolean("autopilot_tspu_16kb", nextTspu16kb)
                         .putLong("autopilot_goodput_kbps", nextGoodputKbps)
                         .putBoolean("autopilot_ru_whitelist_ok", nextRuOk)
-                        .putString("ip_family_preference", ipFamilyPreference)
-                        .putInt("happy_eyeballs_delay_ms", happyEyeballsDelayMs)
                         .apply();
             }
-            MirrlyEngineController.applyExtendedAutoPilotParams();
-            AndroidUtilities.runOnUIThread(() ->
-                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged)
-            );
+            AndroidUtilities.runOnUIThread(() -> {
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyProxyDiagnosticsChanged);
+            });
         } catch (Throwable ignore) {
         }
     }

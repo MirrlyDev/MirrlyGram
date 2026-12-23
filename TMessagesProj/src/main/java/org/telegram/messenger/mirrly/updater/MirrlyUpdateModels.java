@@ -12,7 +12,7 @@ import java.util.Locale;
 
 public final class MirrlyUpdateModels {
 
-    public static final String GITHUB_OWNER = "joycecurcirt539-dot";
+    public static final String GITHUB_OWNER = "MirrlyDev";
     public static final String GITHUB_REPO = "MirrlyGram";
     public static final String GITHUB_API_LATEST_URL =
             "https://api.github.com/repos/" + GITHUB_OWNER + "/" + GITHUB_REPO + "/releases/latest";

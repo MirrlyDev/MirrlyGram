@@ -38,12 +38,146 @@ public final class MirrlyEngineController {
 
     private static final Object ENGINE_LOCK = new Object();
     private static final Object CONFIG_LOCK = new Object();
+    private static final Object NET_STATE_LOCK = new Object();
     private static final DispatchQueue ENGINE_CONTROL_QUEUE = new DispatchQueue("mirrlyEngineControl");
     private static final DispatchQueue AUTO_PILOT_QUEUE = new DispatchQueue("mirrlyAutoPilot");
     private static final AtomicBoolean asyncStartQueued = new AtomicBoolean(false);
     private static final AtomicLong desiredStateGeneration = new AtomicLong(0L);
     private static final AtomicLong autoCalibrationSeq = new AtomicLong(0L);
     private static final java.util.ArrayList<Runnable> pendingReadyCallbacks = new java.util.ArrayList<>();
+    private static volatile MirrlyNetworkChangeObserver networkObserver;
+    private static volatile boolean thermalLoopActive = false;
+    private static final long THERMAL_SAMPLE_INTERVAL_MS = 20_000L;
+    private static final Runnable thermalSampleRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!thermalLoopActive || !engineStarted || !ApplicationLoader.isScreenOn) {
+                thermalLoopActive = false;
+                return;
+            }
+            Context ctx = ApplicationLoader.applicationContext;
+            if (ctx != null) {
+                MirrlyThermalQosMonitor.sampleQuickIfDue(ctx, THERMAL_SAMPLE_INTERVAL_MS - 1_000L);
+            }
+            ENGINE_CONTROL_QUEUE.postRunnable(this, THERMAL_SAMPLE_INTERVAL_MS);
+        }
+    };
+
+    private static void startThermalLoopIfActive() {
+        if (!engineStarted || !ApplicationLoader.isScreenOn || thermalLoopActive) {
+            return;
+        }
+        thermalLoopActive = true;
+        ENGINE_CONTROL_QUEUE.cancelRunnable(thermalSampleRunnable);
+        ENGINE_CONTROL_QUEUE.postRunnable(thermalSampleRunnable, THERMAL_SAMPLE_INTERVAL_MS);
+    }
+
+    private static void stopThermalLoop() {
+        thermalLoopActive = false;
+        ENGINE_CONTROL_QUEUE.cancelRunnable(thermalSampleRunnable);
+    }
+
+    public static void ensureNetworkObserver(@Nullable Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        synchronized (NET_STATE_LOCK) {
+            if (networkObserver != null) {
+                return;
+            }
+            networkObserver = new MirrlyNetworkChangeObserver(appCtx, new MirrlyNetworkChangeObserver.Listener() {
+                @Override
+                public void onNetworkValidated(
+                        @androidx.annotation.NonNull Network network,
+                        @androidx.annotation.NonNull NetworkCapabilities caps,
+                        boolean isInitial,
+                        boolean interfaceChanged
+                ) {
+                    handleValidatedNetworkInternal(appCtx, network, caps, isInitial, interfaceChanged, false, false);
+                    MirrlyPushKeepAliveController.onValidatedNetworkChangedFromObserver(appCtx, network, caps, isInitial, interfaceChanged);
+                    org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(appCtx);
+                    if (ApplicationLoader.isApplicationInited()) {
+                        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                            for (int a = 0; a < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                                if (org.telegram.messenger.UserConfig.getInstance(a).isClientActivated()) {
+                                    ConnectionsManager.getInstance(a).checkConnection();
+                                }
+                            }
+                        });
+                    }
+                }
+
+                @Override
+                public void onNetworkUnvalidatedFallback(
+                        @androidx.annotation.NonNull Network network,
+                        @androidx.annotation.NonNull NetworkCapabilities caps,
+                        boolean isInitial,
+                        boolean interfaceChanged
+                ) {
+                    handleValidatedNetworkInternal(appCtx, network, caps, isInitial, interfaceChanged, false, true);
+                    MirrlyPushKeepAliveController.onValidatedNetworkChangedFromObserver(appCtx, network, caps, isInitial, interfaceChanged);
+                    org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(appCtx);
+                    if (ApplicationLoader.isApplicationInited()) {
+                        org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                            for (int a = 0; a < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                                if (org.telegram.messenger.UserConfig.getInstance(a).isClientActivated()) {
+                                    ConnectionsManager.getInstance(a).checkConnection();
+                                }
+                            }
+                        });
+                    }
+                }
+
+                @Override
+                public void onNetworkSuspended() {
+                    if (libraryLoaded) {
+                        try {
+                            nativeSuspendNetworkSockets();
+                        } catch (UnsatisfiedLinkError ignore) {
+                        } catch (Throwable t) {
+                            FileLog.e(t);
+                        }
+                    }
+                }
+
+                @Override
+                public void onNetworkLost() {
+                    handleNetworkLostInternal(appCtx);
+                    MirrlyPushKeepAliveController.onNetworkLostFromObserver();
+                    org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(appCtx);
+                }
+
+                @Override
+                public void onLinkPropertiesStable(
+                        @androidx.annotation.NonNull Network network,
+                        @androidx.annotation.NonNull NetworkCapabilities caps
+                ) {
+                    // Refresh anonymized network key once DHCP/DNS/gateway settle without disrupting live sockets.
+                    handleValidatedNetworkInternal(appCtx, network, caps, false, false, true, false);
+                }
+            });
+            networkObserver.start();
+        }
+    }
+
+    @Nullable
+    public static String extractTerminalCalibrationKey(@Nullable String json) {
+        if (TextUtils.isEmpty(json)) {
+            return null;
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(json);
+            String state = obj.optString("state", "");
+            if ("completed".equals(state)
+                    || "cached_ready".equals(state)
+                    || "timed_out_partial_started".equals(state)) {
+                return state + "|" + obj.optString("network_key", "") + "|" + obj.optLong("generation", 0L);
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
 
     private static volatile boolean libraryLoaded = false;
     private static volatile boolean baseConfigApplied = false;
@@ -339,6 +473,11 @@ public final class MirrlyEngineController {
             } catch (UnsatisfiedLinkError ignore) {
             }
             try {
+                nativeSetAutoPilotAutoBootstrapEnabled(false);
+                nativeSetAutoPilotDeferredApply(true);
+            } catch (UnsatisfiedLinkError ignore) {
+            }
+            try {
                 nativeSetAutoPilotMode(MirrlyConfig.autoPilotMode);
             } catch (UnsatisfiedLinkError e) {
                 try {
@@ -393,19 +532,31 @@ public final class MirrlyEngineController {
         if (socks5ListenerRunning) {
             return MirrlyConfig.effectiveSocks5Port;
         }
-        int targetSocksPort = MirrlyConfig.DEFAULT_SOCKS5_PORT;
+        int targetSocksPort = MirrlyConfig.effectiveSocks5Port > 0 ? MirrlyConfig.effectiveSocks5Port : MirrlyConfig.DEFAULT_SOCKS5_PORT;
         String socksErr = nativeStartSocks5(MirrlyConfig.LOCALHOST, targetSocksPort);
+        boolean bound = (socksErr == null || socksErr.isEmpty());
         if ("PORT_BUSY".equals(socksErr)) {
-            for (int p = targetSocksPort + 1; p < targetSocksPort + 50; p++) {
+            for (int p = MirrlyConfig.DEFAULT_SOCKS5_PORT + 1; p < MirrlyConfig.DEFAULT_SOCKS5_PORT + 50; p++) {
                 String err = nativeStartSocks5(MirrlyConfig.LOCALHOST, p);
-                if (!"PORT_BUSY".equals(err)) {
+                if (err == null || err.isEmpty()) {
                     targetSocksPort = p;
+                    bound = true;
                     break;
                 }
+                socksErr = err;
             }
+        }
+        if (!bound) {
+            socks5ListenerRunning = false;
+            String failCode = TextUtils.isEmpty(socksErr) ? "BIND_FAILED" : socksErr;
+            FileLog.e("MirrlyEngine SOCKS5 failed to bind: " + failCode);
+            MirrlyConnectionWatchdog.onHardBindError("SOCKS5:" + failCode);
+            return targetSocksPort;
         }
         MirrlyConfig.setEffectiveSocks5Port(targetSocksPort);
         socks5ListenerRunning = true;
+        MirrlyConnectionDiagnostics.clearBindError();
+        MirrlyConnectionDiagnostics.recordEvent("bind_ok", "SOCKS5 127.0.0.1:" + targetSocksPort);
         FileLog.d("MirrlyEngine SOCKS5 listening on 127.0.0.1:" + targetSocksPort);
         return targetSocksPort;
     }
@@ -417,24 +568,36 @@ public final class MirrlyEngineController {
         if (nativeSetSecret(secret) != 0) {
             FileLog.e("MirrlyEngine: nativeSetSecret rejected secret");
         }
-        int targetMtprotoPort = MirrlyConfig.DEFAULT_MTPROTO_PORT;
+        int targetMtprotoPort = MirrlyConfig.effectiveMtprotoPort > 0 ? MirrlyConfig.effectiveMtprotoPort : MirrlyConfig.DEFAULT_MTPROTO_PORT;
         String mtprotoErr = nativeStartMtproto(
                 MirrlyConfig.LOCALHOST,
                 targetMtprotoPort,
                 secret,
                 DEFAULT_DC_IP_LIST
         );
+        boolean bound = (mtprotoErr == null || mtprotoErr.isEmpty());
         if ("PORT_BUSY".equals(mtprotoErr)) {
-            for (int p = targetMtprotoPort + 1; p < targetMtprotoPort + 50; p++) {
+            for (int p = MirrlyConfig.DEFAULT_MTPROTO_PORT + 1; p < MirrlyConfig.DEFAULT_MTPROTO_PORT + 50; p++) {
                 String err = nativeStartMtproto(MirrlyConfig.LOCALHOST, p, secret, DEFAULT_DC_IP_LIST);
-                if (!"PORT_BUSY".equals(err)) {
+                if (err == null || err.isEmpty()) {
                     targetMtprotoPort = p;
+                    bound = true;
                     break;
                 }
+                mtprotoErr = err;
             }
+        }
+        if (!bound) {
+            mtprotoListenerRunning = false;
+            String failCode = TextUtils.isEmpty(mtprotoErr) ? "BIND_FAILED" : mtprotoErr;
+            FileLog.e("MirrlyEngine MTProto failed to bind: " + failCode);
+            MirrlyConnectionWatchdog.onHardBindError("MTProto:" + failCode);
+            return targetMtprotoPort;
         }
         MirrlyConfig.setEffectiveMtprotoPort(targetMtprotoPort);
         mtprotoListenerRunning = true;
+        MirrlyConnectionDiagnostics.clearBindError();
+        MirrlyConnectionDiagnostics.recordEvent("bind_ok", "MTProto 127.0.0.1:" + targetMtprotoPort);
         FileLog.d("MirrlyEngine MTProto listening on 127.0.0.1:" + targetMtprotoPort);
         return targetMtprotoPort;
     }
@@ -488,7 +651,7 @@ public final class MirrlyEngineController {
         int targetSocksPort = MirrlyConfig.effectiveSocks5Port;
         if (wantSocks5 && !socks5ListenerRunning) {
             targetSocksPort = startSocks5ListenerLocked();
-            socksBusy = targetSocksPort != MirrlyConfig.DEFAULT_SOCKS5_PORT;
+            socksBusy = socks5ListenerRunning && targetSocksPort != MirrlyConfig.DEFAULT_SOCKS5_PORT;
         }
 
         boolean mtprotoBusy = false;
@@ -496,7 +659,7 @@ public final class MirrlyEngineController {
         if (wantMtproto && !mtprotoListenerRunning) {
             String secret = MirrlyConfig.getEffectiveMtprotoSecret(generateMtprotoSecret());
             targetMtprotoPort = startMtprotoListenerLocked(secret);
-            mtprotoBusy = targetMtprotoPort != MirrlyConfig.DEFAULT_MTPROTO_PORT;
+            mtprotoBusy = mtprotoListenerRunning && targetMtprotoPort != MirrlyConfig.DEFAULT_MTPROTO_PORT;
         }
 
         if (!wantSocks5 && socks5ListenerRunning) {
@@ -509,12 +672,12 @@ public final class MirrlyEngineController {
         // Self-heal if legacy nativeStopProxy() fallback stopped a still-wanted sibling listener.
         if (wantSocks5 && !socks5ListenerRunning) {
             targetSocksPort = startSocks5ListenerLocked();
-            socksBusy = targetSocksPort != MirrlyConfig.DEFAULT_SOCKS5_PORT;
+            socksBusy = socks5ListenerRunning && targetSocksPort != MirrlyConfig.DEFAULT_SOCKS5_PORT;
         }
         if (wantMtproto && !mtprotoListenerRunning) {
             String secret = MirrlyConfig.getEffectiveMtprotoSecret(generateMtprotoSecret());
             targetMtprotoPort = startMtprotoListenerLocked(secret);
-            mtprotoBusy = targetMtprotoPort != MirrlyConfig.DEFAULT_MTPROTO_PORT;
+            mtprotoBusy = mtprotoListenerRunning && targetMtprotoPort != MirrlyConfig.DEFAULT_MTPROTO_PORT;
         }
 
         if (showPortBusyToast && (socksBusy || mtprotoBusy)) {
@@ -573,7 +736,9 @@ public final class MirrlyEngineController {
                 DesiredListeners desired = resolveDesiredListenersFromPrefs();
                 reconcileListenersLocked(desired.wantSocks5, desired.wantMtproto, true);
                 engineStarted = true;
-                if (MirrlyConfig.autoPilotMode == 1 && isNetworkAvailableForProxy()) {
+                ensureNetworkObserver(ApplicationLoader.applicationContext);
+                startThermalLoopIfActive();
+                if (MirrlyConfig.autoPilotMode == 1 && ApplicationLoader.isScreenOn && isNetworkAvailableForProxy()) {
                     triggerAutoPilotAsync(false);
                 }
             } catch (Throwable t) {
@@ -1264,28 +1429,43 @@ public final class MirrlyEngineController {
     }
 
     public static void forceNotifyNetworkState() {
-        lastNotifiedNetMask = Integer.MIN_VALUE;
-        lastNotifiedNetHandle = Long.MIN_VALUE;
-        lastNotifiedNetKey = "";
+        synchronized (NET_STATE_LOCK) {
+            lastNotifiedNetMask = Integer.MIN_VALUE;
+            lastNotifiedNetHandle = Long.MIN_VALUE;
+            lastNotifiedNetKey = "";
+        }
         notifyNetworkState();
     }
 
     public static void notifyNetworkState() {
-        if (ApplicationLoader.applicationContext != null) {
-            org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(ApplicationLoader.applicationContext);
-        }
-        if (!libraryLoaded || ApplicationLoader.applicationContext == null) {
+        if (ApplicationLoader.applicationContext == null) {
             return;
         }
+        ensureNetworkObserver(ApplicationLoader.applicationContext);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            ENGINE_CONTROL_QUEUE.postRunnable(MirrlyEngineController::notifyNetworkStateInternal);
+            return;
+        }
+        notifyNetworkStateInternal();
+    }
+
+    private static void notifyNetworkStateInternal() {
         Context ctx = ApplicationLoader.applicationContext;
+        if (ctx == null) {
+            return;
+        }
+        org.telegram.messenger.mirrly.masque.MasqueProxyController.onSystemNetworkStateChanged(ctx);
+        if (!libraryLoaded) {
+            return;
+        }
         int netMask = readNetworkTransportMask();
-        int prevMask = lastNotifiedNetMask;
         long netHandle = Long.MIN_VALUE;
         NetworkCapabilities caps = null;
+        Network active = null;
         try {
             ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Network active = cm.getActiveNetwork();
+                active = cm.getActiveNetwork();
                 if (active != null) {
                     netHandle = active.getNetworkHandle();
                     caps = cm.getNetworkCapabilities(active);
@@ -1296,39 +1476,187 @@ public final class MirrlyEngineController {
         } catch (Throwable ignore) {
         }
         boolean connected = (netMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) != 0;
-        String netKey = connected ? MirrlyNetworkIdentityHelper.resolve(ctx).key : "offline";
-        long prevHandle = lastNotifiedNetHandle;
-        String prevKey = lastNotifiedNetKey;
-        if (netMask == prevMask && netHandle == prevHandle && TextUtils.equals(netKey, prevKey)) {
+        if (!connected) {
+            handleNetworkLostInternal(ctx);
             return;
         }
-        lastNotifiedNetMask = netMask;
-        lastNotifiedNetHandle = netHandle;
-        lastNotifiedNetKey = netKey;
+        if (active != null && caps != null) {
+            if (!MirrlyNetworkCapabilityPolicy.isUsableInternet(Build.VERSION.SDK_INT, caps)) {
+                boolean hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                boolean hasNotSuspended = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+                        || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
+                boolean isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                boolean validated = MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(Build.VERSION.SDK_INT, caps);
+                if (MirrlyNetworkChangeObserver.shouldScheduleUnvalidatedFallback(hasInternet, hasNotSuspended, validated, isVpn)) {
+                    // Let MirrlyNetworkChangeObserver's grace fallback promote usable unvalidated links
+                    // instead of force-suspending mirrlyengine offline when Android's probe is blocked.
+                    return;
+                }
+                try {
+                    nativeSuspendNetworkSockets();
+                } catch (UnsatisfiedLinkError ignore) {
+                } catch (Throwable t) {
+                    FileLog.e(t);
+                }
+                return;
+            }
+            handleValidatedNetworkInternal(ctx, active, caps, false, false, false, false);
+            return;
+        }
+        handleLegacyConnectedInternal(ctx, netMask, netHandle);
+    }
+
+    private static void handleNetworkLostInternal(@androidx.annotation.NonNull Context ctx) {
+        if (!libraryLoaded) {
+            return;
+        }
+        int prevMask;
+        synchronized (NET_STATE_LOCK) {
+            prevMask = lastNotifiedNetMask;
+            if (prevMask == 0 && lastNotifiedNetHandle == 0L && "offline".equals(lastNotifiedNetKey)) {
+                return;
+            }
+            lastNotifiedNetMask = 0;
+            lastNotifiedNetHandle = 0L;
+            lastNotifiedNetKey = "offline";
+        }
+        try {
+            nativeSuspendNetworkSockets();
+        } catch (UnsatisfiedLinkError ignore) {
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+        try {
+            long nativeGen = nativeOnNetworkStateChanged(false, false, false);
+            pushNetworkProfileJsonSafe(ctx, null, false, false, false, 0, Math.max(1L, nativeGen), false);
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static void handleValidatedNetworkInternal(
+            @androidx.annotation.NonNull Context ctx,
+            @androidx.annotation.NonNull Network network,
+            @androidx.annotation.NonNull NetworkCapabilities caps,
+            boolean isInitial,
+            boolean observerInterfaceChanged,
+            boolean linkPropsRefreshOnly,
+            boolean allowUnvalidatedFallback
+    ) {
+        if (!libraryLoaded) {
+            return;
+        }
+        int netMask = MirrlyNetworkCapabilityPolicy.evaluateTransportMask(Build.VERSION.SDK_INT, caps);
+        if ((netMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) == 0) {
+            return;
+        }
+        long netHandle = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? network.getNetworkHandle() : network.hashCode();
+        String netKey = MirrlyNetworkIdentityHelper.resolve(ctx).key;
+        int prevMask;
+        long prevHandle;
+        String prevKey;
+        synchronized (NET_STATE_LOCK) {
+            if (netMask == lastNotifiedNetMask && netHandle == lastNotifiedNetHandle && TextUtils.equals(netKey, lastNotifiedNetKey)) {
+                return;
+            }
+            if (MirrlyNetworkIdentityHelper.isWifiFallbackFlipSameHandle(
+                    lastNotifiedNetHandle, netHandle, lastNotifiedNetMask, netMask, lastNotifiedNetKey, netKey)) {
+                if (netKey.startsWith("wifi:") && lastNotifiedNetKey != null && lastNotifiedNetKey.startsWith("wifi-fb:")) {
+                    lastNotifiedNetKey = netKey;
+                }
+                return;
+            }
+            prevMask = lastNotifiedNetMask;
+            prevHandle = lastNotifiedNetHandle;
+            prevKey = lastNotifiedNetKey;
+            lastNotifiedNetMask = netMask;
+            lastNotifiedNetHandle = netHandle;
+            lastNotifiedNetKey = netKey;
+        }
 
         boolean physicalCellular = (netMask & MirrlyNetworkCapabilityPolicy.MASK_CELLULAR) != 0;
         boolean physicalWifi = (netMask & MirrlyNetworkCapabilityPolicy.MASK_WIFI) != 0;
-        boolean isCellular = connected && (MirrlyConfig.forceCellularProfile || physicalCellular);
-        boolean isWifi = connected && !isCellular && physicalWifi;
+        boolean isVpn = (netMask & MirrlyNetworkCapabilityPolicy.MASK_VPN) != 0;
+        boolean isCellular = physicalCellular || (!isVpn && MirrlyConfig.forceCellularProfile);
+        boolean isWifi = !isCellular && physicalWifi;
         boolean wasOnline = prevMask != Integer.MIN_VALUE && (prevMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) != 0;
         boolean vpnToggled = MirrlyNetworkCapabilityPolicy.didVpnToggleWhileOnline(prevMask, netMask);
-        boolean onlineInterfaceSwitched = wasOnline && connected
-                && (prevMask != netMask
-                || (prevHandle != Long.MIN_VALUE && netHandle != prevHandle)
-                || (!TextUtils.isEmpty(prevKey) && !TextUtils.equals(prevKey, netKey)));
+        boolean keyChanged = !TextUtils.isEmpty(prevKey) && !"offline".equals(prevKey) && !TextUtils.equals(prevKey, netKey);
+        boolean onlineInterfaceSwitched = wasOnline && (observerInterfaceChanged
+                || prevMask != netMask
+                || (prevHandle != Long.MIN_VALUE && prevHandle != 0L && netHandle != prevHandle)
+                || (keyChanged && !linkPropsRefreshOnly));
         try {
-            long nativeGen = nativeOnNetworkStateChanged(connected, isWifi, isCellular);
-            pushNetworkProfileJsonSafe(ctx, caps, connected, isWifi, isCellular, netMask, Math.max(1L, nativeGen));
-            if (vpnToggled || onlineInterfaceSwitched) {
+            long nativeGen = nativeOnNetworkStateChanged(true, isWifi, isCellular);
+            long effGen = Math.max(1L, nativeGen);
+            pushNetworkProfileJsonSafe(ctx, caps, true, isWifi, isCellular, netMask, effGen, allowUnvalidatedFallback);
+            if (!linkPropsRefreshOnly && (vpnToggled || onlineInterfaceSwitched)) {
+                MirrlyConnectionDiagnostics.recordEvent("handover", "vpnToggled=" + vpnToggled + " ifaceSwitch=" + onlineInterfaceSwitched + " key=" + netKey);
+                MirrlyConnectionWatchdog.onNetworkGenerationChanged(effGen);
                 nativeSoftReconnect();
+            } else if (isInitial || !wasOnline) {
+                MirrlyConnectionWatchdog.onNetworkGenerationChanged(effGen);
             }
-            if (connected) {
-                if (ApplicationLoader.isScreenOn) {
-                    warmupWsPoolSafe();
-                }
-                if (MirrlyConfig.autoPilotMode == 1 && engineStarted) {
-                    triggerAutoPilotAsync(false);
-                }
+            if (ApplicationLoader.isScreenOn && !linkPropsRefreshOnly) {
+                warmupWsPoolSafe();
+            }
+            boolean shouldRecalibrate = MirrlyConfig.autoPilotMode == 1
+                    && engineStarted
+                    && ApplicationLoader.isScreenOn
+                    && !isInitial
+                    && (!wasOnline || vpnToggled || onlineInterfaceSwitched || keyChanged);
+            if (shouldRecalibrate) {
+                triggerAutoPilotAsync(false);
+            }
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    private static void handleLegacyConnectedInternal(@androidx.annotation.NonNull Context ctx, int netMask, long netHandle) {
+        if (!libraryLoaded) {
+            return;
+        }
+        String netKey = MirrlyNetworkIdentityHelper.resolve(ctx).key;
+        int prevMask;
+        long prevHandle;
+        String prevKey;
+        synchronized (NET_STATE_LOCK) {
+            if (netMask == lastNotifiedNetMask && netHandle == lastNotifiedNetHandle && TextUtils.equals(netKey, lastNotifiedNetKey)) {
+                return;
+            }
+            prevMask = lastNotifiedNetMask;
+            prevHandle = lastNotifiedNetHandle;
+            prevKey = lastNotifiedNetKey;
+            lastNotifiedNetMask = netMask;
+            lastNotifiedNetHandle = netHandle;
+            lastNotifiedNetKey = netKey;
+        }
+        boolean physicalCellular = (netMask & MirrlyNetworkCapabilityPolicy.MASK_CELLULAR) != 0;
+        boolean physicalWifi = (netMask & MirrlyNetworkCapabilityPolicy.MASK_WIFI) != 0;
+        boolean isVpn = (netMask & MirrlyNetworkCapabilityPolicy.MASK_VPN) != 0;
+        boolean isCellular = physicalCellular || (!isVpn && MirrlyConfig.forceCellularProfile);
+        boolean isWifi = !isCellular && physicalWifi;
+        boolean wasOnline = prevMask != Integer.MIN_VALUE && (prevMask & MirrlyNetworkCapabilityPolicy.MASK_CONNECTED) != 0;
+        boolean vpnToggled = MirrlyNetworkCapabilityPolicy.didVpnToggleWhileOnline(prevMask, netMask);
+        boolean keyChanged = !TextUtils.isEmpty(prevKey) && !"offline".equals(prevKey) && !TextUtils.equals(prevKey, netKey);
+        boolean onlineInterfaceSwitched = wasOnline && (prevMask != netMask || keyChanged);
+        try {
+            long nativeGen = nativeOnNetworkStateChanged(true, isWifi, isCellular);
+            long effGen = Math.max(1L, nativeGen);
+            pushNetworkProfileJsonSafe(ctx, null, true, isWifi, isCellular, netMask, effGen, false);
+            if (vpnToggled || onlineInterfaceSwitched) {
+                MirrlyConnectionDiagnostics.recordEvent("handover_legacy", "vpnToggled=" + vpnToggled + " ifaceSwitch=" + onlineInterfaceSwitched + " key=" + netKey);
+                MirrlyConnectionWatchdog.onNetworkGenerationChanged(effGen);
+                nativeSoftReconnect();
+            } else if (!wasOnline) {
+                MirrlyConnectionWatchdog.onNetworkGenerationChanged(effGen);
+            }
+            if (ApplicationLoader.isScreenOn) {
+                warmupWsPoolSafe();
+            }
+            if (MirrlyConfig.autoPilotMode == 1 && engineStarted && ApplicationLoader.isScreenOn && (!wasOnline || vpnToggled || onlineInterfaceSwitched)) {
+                triggerAutoPilotAsync(false);
             }
         } catch (Throwable t) {
             FileLog.e(t);
@@ -1342,10 +1670,12 @@ public final class MirrlyEngineController {
             boolean isWifi,
             boolean isCellular,
             int netMask,
-            long generation
+            long generation,
+            boolean allowUnvalidatedFallback
     ) {
         try {
             boolean validated = connected;
+            boolean unvalidatedPromoted = false;
             boolean suspended = !connected;
             boolean metered = isCellular;
             boolean roaming = false;
@@ -1353,8 +1683,13 @@ public final class MirrlyEngineController {
             int downKbps = 0;
             int upKbps = 0;
             if (caps != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                validated = connected && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
                 boolean isVpn = (netMask & MirrlyNetworkCapabilityPolicy.MASK_VPN) != 0;
+                // Honor VPN policy so external system VPNs omitting VALIDATED never lock mirrlyengine offline,
+                // and allow delayed unvalidated fallback promotion when Android's connectivity probe is blocked.
+                boolean strictlyValidated = MirrlyNetworkCapabilityPolicy.isEffectivelyValidated(Build.VERSION.SDK_INT, caps);
+                boolean hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                unvalidatedPromoted = connected && !strictlyValidated && allowUnvalidatedFallback && hasInternet;
+                validated = connected && (strictlyValidated || unvalidatedPromoted);
                 boolean hasNotSuspended = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
                         || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED);
                 suspended = !connected || !MirrlyNetworkCapabilityPolicy.isEffectivelyNotSuspended(Build.VERSION.SDK_INT, hasNotSuspended, isVpn);
@@ -1381,15 +1716,20 @@ public final class MirrlyEngineController {
             String transport;
             if (!connected) {
                 transport = "NONE";
+            } else if ((netMask & MirrlyNetworkCapabilityPolicy.MASK_VPN) != 0) {
+                transport = "VPN";
             } else if (isCellular) {
                 transport = "CELLULAR";
             } else if (isWifi) {
                 transport = "WIFI";
-            } else if ((netMask & MirrlyNetworkCapabilityPolicy.MASK_VPN) != 0) {
-                transport = "VPN";
             } else {
                 transport = "OTHER";
             }
+            MirrlyConnectionDiagnostics.recordEvent(
+                    "net_prof",
+                    "t=" + transport + " gen=" + generation + " val=" + validated
+                            + (unvalidatedPromoted ? "(fb)" : "") + " susp=" + suspended + " met=" + metered
+            );
             boolean screenOn = ApplicationLoader.isScreenOn;
             boolean powerSave = readEffectivePowerSaveMode();
             String powerMode = powerSave ? "POWER_SAVE" : (!screenOn ? "SCREEN_OFF" : "ACTIVE");
@@ -1471,6 +1811,7 @@ public final class MirrlyEngineController {
 
     public static void notifyScreenWake() {
         notifyScreenState(true, readEffectivePowerSaveMode());
+        MirrlyConnectionWatchdog.onScreenWake();
         if (libraryLoaded) {
             try {
                 nativeOnScreenWake();
@@ -1478,6 +1819,7 @@ public final class MirrlyEngineController {
             } catch (Throwable t) {
                 FileLog.e(t);
             }
+            startThermalLoopIfActive();
             if (isNetworkAvailableForProxy()) {
                 warmupWsPoolSafe();
             }
@@ -1485,10 +1827,14 @@ public final class MirrlyEngineController {
     }
 
     public static void notifyScreenSleep(boolean powerSave) {
+        stopThermalLoop();
+        MirrlyConnectionWatchdog.onScreenSleep();
         notifyScreenState(false, powerSave || MirrlyPowerPolicy.isAutoEcoActive());
     }
 
     public static void notifyScreenSleep() {
+        stopThermalLoop();
+        MirrlyConnectionWatchdog.onScreenSleep();
         notifyScreenState(false, readEffectivePowerSaveMode());
     }
 
@@ -1643,7 +1989,119 @@ public final class MirrlyEngineController {
         }
     }
 
+    public static String getDiagnosticLogJson() {
+        if (!libraryLoaded) {
+            return "{}";
+        }
+        try {
+            String json = nativeGetDiagnosticLogJson();
+            return json != null ? json : "{}";
+        } catch (UnsatisfiedLinkError ignore) {
+            return "{}";
+        } catch (Throwable t) {
+            FileLog.e(t);
+            return "{}";
+        }
+    }
+
+    public static void applyManualSettingsToEngineAsync() {
+        ENGINE_CONTROL_QUEUE.postRunnable(() -> {
+            if (!libraryLoaded) {
+                return;
+            }
+            applyManualSettingsLocked();
+        });
+    }
+
+    private static void applyManualSettingsLocked() {
+        if (!libraryLoaded) {
+            return;
+        }
+        try {
+            nativeSetTlsEnabled(MirrlyConfig.tlsEnabled);
+            nativeSetTlsClientHelloSplit(MirrlyConfig.tlsClientHelloSplit);
+            nativeSetTlsSplitAllDomainsEnabled(MirrlyConfig.tlsSplitAllDomains);
+            nativeSetWsHttpFallbackEnabled(MirrlyConfig.wsHttpFallback);
+            nativeSetMediaGatewayMode(MirrlyConfig.mediaGatewayMode);
+            nativeSetSocks5SafeMediaHandshakeEnabled(MirrlyConfig.socks5SafeMediaHandshake);
+            nativeSetMediaCdnStripeEnabled(MirrlyConfig.mediaCdnStripe);
+            nativeSetFlowsealPerDcEnabled(MirrlyConfig.flowsealPerDcEnabled);
+            applyExtendedAutoPilotParamsLocked();
+        } catch (UnsatisfiedLinkError ignore) {
+        } catch (Throwable t) {
+            FileLog.e(t);
+        }
+    }
+
+    /**
+     * Performs a clean hard stop -> apply -> start cycle preserving the active local ports.
+     * Used after background calibration succeeds or when reverting broken manual settings.
+     */
+    public static void hardRestartCurrentProxyAsync(String reason) {
+        hardRestartInternalAsync(false, reason);
+    }
+
+    public static void hardRestartWithStagedProfileAsync(String reason) {
+        hardRestartInternalAsync(true, reason);
+    }
+
+    private static void hardRestartInternalAsync(boolean applyStagedProfile, String reason) {
+        ENGINE_CONTROL_QUEUE.postRunnable(() -> {
+            synchronized (ENGINE_LOCK) {
+                if (!ensureLibraryAndBaseConfigLocked()) {
+                    return;
+                }
+                MirrlyConnectionDiagnostics.recordRestartOutcome("start:" + reason + " staged=" + applyStagedProfile);
+                boolean hadSocks = socks5ListenerRunning;
+                boolean hadMtproto = mtprotoListenerRunning;
+                stopSocks5ListenerLocked();
+                stopMtprotoListenerLocked();
+                if (applyStagedProfile) {
+                    int appliedRc = 0;
+                    try {
+                        appliedRc = nativeApplyCalibratedProfileNow();
+                    } catch (UnsatisfiedLinkError ignore) {
+                    } catch (Throwable t) {
+                        FileLog.e(t);
+                    }
+                    MirrlyConnectionDiagnostics.recordEvent("autopilot_apply_rc", "rc=" + appliedRc);
+                    if (appliedRc < 0) {
+                        applyManualSettingsLocked();
+                    }
+                } else {
+                    applyManualSettingsLocked();
+                }
+                DesiredListeners desired = resolveDesiredListenersFromPrefs();
+                boolean wantSocks = desired.wantSocks5 || (hadSocks && !desired.wantMtproto);
+                boolean wantMtp = desired.wantMtproto || (hadMtproto && !desired.wantSocks5);
+                reconcileListenersLocked(wantSocks, wantMtp, false);
+                engineStarted = true;
+                MirrlyConnectionDiagnostics.recordRestartOutcome("done:" + reason + " s5=" + socks5ListenerRunning + " mtp=" + mtprotoListenerRunning);
+            }
+            if (applyStagedProfile) {
+                MirrlyConnectionWatchdog.onCalibrationAppliedStartedVerify();
+            }
+            org.telegram.messenger.AndroidUtilities.runOnUIThread(() -> {
+                for (int a = 0; a < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                    try {
+                        if (org.telegram.messenger.UserConfig.getInstance(a).isClientActivated()) {
+                            ConnectionsManager cm = ConnectionsManager.getInstance(a);
+                            cm.resumeNetworkMaybe();
+                            cm.checkConnection();
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                }
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.proxySettingsChanged);
+                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.mirrlyProxyDiagnosticsChanged);
+            });
+        });
+    }
+
     public static void triggerAutoPilotAsync(boolean forceRecalibrate) {
+        if (!forceRecalibrate && !ApplicationLoader.isScreenOn) {
+            return;
+        }
         final long seq = autoCalibrationSeq.incrementAndGet();
         AUTO_PILOT_QUEUE.postRunnable(() -> {
             if (autoCalibrationSeq.get() != seq) {
@@ -1698,7 +2156,7 @@ public final class MirrlyEngineController {
                         MirrlyConfig.deviceTempTenthsC,
                         MirrlyConfig.currentDrawMa,
                         MirrlyConfig.heatRateTenthsPerMin,
-                        false
+                        MirrlyConfig.deviceIsCharging
                 );
             }
             if (!TextUtils.isEmpty(MirrlyConfig.tlsFingerprint)) {
@@ -1745,11 +2203,6 @@ public final class MirrlyEngineController {
             } catch (UnsatisfiedLinkError e) {
                 nativeSetAutoPilotEnabled(true);
             }
-            String worker = (MirrlyConfig.cfProxyEnabled && MirrlyConfig.workerDomain != null)
-                    ? MirrlyConfig.workerDomain.trim()
-                    : "";
-            nativeSetSocks5UplinkMode(TextUtils.isEmpty(worker) ? 1 : 0);
-            nativeSetCfProxyConfig(worker, "");
             MirrlyNetworkIdentityHelper.Identity id = MirrlyNetworkIdentityHelper.resolve(ApplicationLoader.applicationContext);
             MirrlyThermalQosMonitor.sampleQuickIfDue(ApplicationLoader.applicationContext, 0L);
             String mode = isMtprotoPreferredOrSelectedInternal(false) ? "mtproto" : "socks5";
@@ -1783,23 +2236,42 @@ public final class MirrlyEngineController {
                 return;
             }
             FileLog.d("MirrlyEngineAutoPilot: background finished status=" + (json != null ? json.length() : 0) + " bytes");
-            MirrlyConfig.applyCalibratedProfileJson(json);
-            if (!TextUtils.isEmpty(json) && !json.contains("\"state\":\"cached_ready\"") && !json.contains("\"state\":\"idle\"")) {
-                ENGINE_CONTROL_QUEUE.postRunnable(() -> {
-                    if (!libraryLoaded || !engineStarted) {
-                        return;
+            MirrlyConfig.applyCalibratedProfileJson(json, false);
+            String state = "";
+            String diagCode = "";
+            boolean stagedReady = false;
+            boolean partialTimeout = false;
+            if (!TextUtils.isEmpty(json)) {
+                try {
+                    org.json.JSONObject obj = new org.json.JSONObject(json);
+                    state = obj.optString("state", "");
+                    stagedReady = obj.optBoolean("staged_profile_ready", false);
+                    org.json.JSONObject prof = obj.optJSONObject("applied_profile");
+                    if (prof != null) {
+                        diagCode = prof.optString("diagnosis_code", "");
+                        partialTimeout = prof.optBoolean("partial_timeout", false);
                     }
-                    applyExtendedAutoPilotParamsLocked();
-                    try {
-                        nativeSoftReconnect();
-                    } catch (Throwable ignore) {
-                    }
-                    warmupWsPoolSafe();
-                    try {
-                        ConnectionsManager.getInstance(org.telegram.messenger.UserConfig.selectedAccount).resumeNetworkMaybe();
-                    } catch (Throwable ignore) {
-                    }
-                });
+                } catch (Throwable ignore) {
+                }
+            }
+            boolean incompleteOrOffline = !stagedReady
+                    || "timed_out_partial_started".equals(state)
+                    || "canceled".equals(state)
+                    || "OFFLINE".equals(diagCode)
+                    || "REGIONAL_WHITELIST".equals(diagCode)
+                    || partialTimeout;
+            if (incompleteOrOffline) {
+                MirrlyConnectionDiagnostics.recordEvent(
+                        "autopilot_no_restart",
+                        "state=" + state + " diag=" + diagCode + " staged=" + stagedReady + " partial=" + partialTimeout
+                );
+                return;
+            }
+            boolean liveWorking = MirrlyConnectionWatchdog.isTelegramConnectedAnyAccount();
+            if (forceRecalibrate || !liveWorking) {
+                hardRestartWithStagedProfileAsync(forceRecalibrate ? "manual_calibration" : "auto_calibration");
+            } else {
+                MirrlyConnectionDiagnostics.recordEvent("autopilot_keep_live", "Current working connection preserved");
             }
         } catch (Throwable t) {
             FileLog.e("MirrlyEngine Auto-Pilot calibration error", t);
@@ -1812,6 +2284,7 @@ public final class MirrlyEngineController {
     public static native void nativeStopSocks5();
     public static native void nativeStopMtproto();
     public static native void nativeSoftReconnect();
+    public static native void nativeSuspendNetworkSockets();
     public static native String nativeGetStatsJson();
     public static native String nativeGenerateSecret(String domain);
     public static native int nativeSetSecret(String secretHex);
@@ -1858,6 +2331,10 @@ public final class MirrlyEngineController {
     public static native void nativeCancelAutoCalibration();
     public static native String nativeGetAutoCalibrationStatusJson();
     public static native void nativeResetAutoCalibrationCache();
+    public static native void nativeSetAutoPilotAutoBootstrapEnabled(boolean enabled);
+    public static native void nativeSetAutoPilotDeferredApply(boolean enabled);
+    public static native int nativeApplyCalibratedProfileNow();
+    public static native String nativeGetDiagnosticLogJson();
     public static native int nativeSetPoolSize(int size);
     public static native int nativeSetSocketBufferSizes(int recvSize, int sendSize);
     public static native int nativeSetMaxSocketBufferCeiling(int ceiling);

@@ -54,7 +54,7 @@ import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EditTextBoldCursor;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.MotionBackgroundDrawable;
+import org.telegram.utils.wallpaper.drawable.MotionBackgroundDrawable;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.SeekBarView;
@@ -82,6 +82,9 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
     private static final int ID_HERO = 1;
     private static final int ID_CONFIRM_MEDIA_SEND = 10;
     private static final int ID_CONFIRM_CONFIGURE = 11;
+    private static final int ID_FORWARD_WITHOUT_AUTHOR = 12;
+    private static final int ID_FORWARD_HIDE_CAPTION = 13;
+    private static final int ID_FORWARD_OPEN_MULTI_SELECT = 14;
 
     private static final int ID_ROUND_START_CAMERA = 20;
     private static final int ID_ROUND_STUDIO = 21;
@@ -150,6 +153,8 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
     private int countActiveFeatures() {
         int count = 0;
         if (MirrlyConfig.confirmMediaSend) count++;
+        if (MirrlyConfig.forwardWithoutAuthor) count++;
+        if (MirrlyConfig.forwardOpenInMultiSelect) count++;
         if (MirrlyConfig.getRoundVideoCameraPolicy() != MirrlyConfig.ROUND_CAMERA_FRONT) count++;
         if (MirrlyConfig.isInChatSendSoundEnabled() || MirrlyConfig.isInChatReceiveSoundEnabled()) count++;
         if (MirrlyConfig.isShowOwnChatTagEnabled()) count++;
@@ -172,7 +177,7 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
                 )
         ));
 
-        // 1. Send Confirmations
+        // 1. Send Confirmations & Forwarding
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyChatsBehaviorHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_CONFIRM_MEDIA_SEND,
@@ -189,7 +194,27 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
                     formatConfirmTypesSummary()
             ));
         }
-        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyChatsBehaviorHint)));
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_FORWARD_WITHOUT_AUTHOR,
+                R.drawable.msg_forward,
+                LocaleController.getString(R.string.MirrlyForwardWithoutAuthor),
+                MirrlyConfig.forwardWithoutAuthor
+        ));
+        if (MirrlyConfig.forwardWithoutAuthor) {
+            items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                    ID_FORWARD_HIDE_CAPTION,
+                    R.drawable.msg_view_file,
+                    LocaleController.getString(R.string.MirrlyForwardHideCaption),
+                    MirrlyConfig.forwardHideCaption
+            ));
+        }
+        items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
+                ID_FORWARD_OPEN_MULTI_SELECT,
+                R.drawable.msg_select,
+                LocaleController.getString(R.string.MirrlyForwardOpenMultiSelect),
+                MirrlyConfig.forwardOpenInMultiSelect
+        ));
+        items.add(UItem.asShadow(LocaleController.getString(R.string.MirrlyForwardActionsHint)));
 
         // 2. Round Video Messages
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyRoundHeader)));
@@ -308,6 +333,24 @@ public class MirrlyChatsSettingsActivity extends MirrlyBaseSettingsFragment impl
             refreshList(true);
         } else if (item.id == ID_CONFIRM_CONFIGURE) {
             showConfirmMediaSheet();
+        } else if (item.id == ID_FORWARD_WITHOUT_AUTHOR) {
+            boolean next = !MirrlyConfig.forwardWithoutAuthor;
+            MirrlyConfig.setForwardWithoutAuthor(next);
+            if (view instanceof MirrlyUiKit.IconSwitchCell) ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+            else if (view instanceof TextCell) ((TextCell) view).setChecked(next);
+            refreshList(true);
+        } else if (item.id == ID_FORWARD_HIDE_CAPTION) {
+            boolean next = !MirrlyConfig.forwardHideCaption;
+            MirrlyConfig.setForwardHideCaption(next);
+            if (view instanceof MirrlyUiKit.IconSwitchCell) ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+            else if (view instanceof TextCell) ((TextCell) view).setChecked(next);
+            refreshList(true);
+        } else if (item.id == ID_FORWARD_OPEN_MULTI_SELECT) {
+            boolean next = !MirrlyConfig.forwardOpenInMultiSelect;
+            MirrlyConfig.setForwardOpenInMultiSelect(next);
+            if (view instanceof MirrlyUiKit.IconSwitchCell) ((MirrlyUiKit.IconSwitchCell) view).setChecked(next);
+            else if (view instanceof TextCell) ((TextCell) view).setChecked(next);
+            refreshList(true);
         } else if (item.id == ID_ROUND_START_CAMERA) {
             showRoundCameraPicker(view);
         } else if (item.id == ID_ROUND_ZOOM_PILL) {

@@ -54,7 +54,7 @@ import org.telegram.ui.Components.ColorPicker;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.ItemOptions;
 import org.telegram.ui.Components.LayoutHelper;
-import org.telegram.ui.Components.MotionBackgroundDrawable;
+import org.telegram.utils.wallpaper.drawable.MotionBackgroundDrawable;
 import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.SeekBarView;
 import org.telegram.ui.Components.UItem;
@@ -765,7 +765,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
             valueText.setTextSize(dp(15));
             valueText.setTypeface(AndroidUtilities.bold());
             valueText.setGravity(LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT);
-            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider));
+            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             valueText.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             addView(valueText, LayoutHelper.createFrame(58, 24, (LocaleController.isRTL ? Gravity.LEFT : Gravity.RIGHT) | Gravity.CENTER_VERTICAL, 18, 0, 18, 0));
 
@@ -839,7 +839,7 @@ public class MirrlyVaultSettingsActivity extends MirrlyBaseSettingsFragment impl
 
         @Override
         public void updateColors() {
-            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteValueText, resourcesProvider));
+            valueText.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText, resourcesProvider));
             invalidate();
         }
 

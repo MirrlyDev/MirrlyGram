@@ -382,7 +382,7 @@ public class MirrlyVpnSettingsActivity extends MirrlyBaseSettingsFragment
                 ID_OPEN_CALLS_VOICE,
                 R.drawable.settings_calls,
                 LocaleController.getString(R.string.MirrlyVpnOpenCallsLink),
-                "Opus " + MirrlyConfig.getCallAudioBitrateKbps() + "k",
+                null,
                 LocaleController.getString(R.string.MirrlyVpnOpenCallsLinkSub)
         ).accent());
         items.add(UItem.asShadow(ID_CALLS_LINK_SHADOW, null));

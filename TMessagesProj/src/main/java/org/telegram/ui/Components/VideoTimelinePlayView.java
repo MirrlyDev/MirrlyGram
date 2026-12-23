@@ -45,6 +45,12 @@ public class VideoTimelinePlayView extends View {
     private boolean pressedLeft;
     private boolean pressedRight;
     private boolean pressedPlay;
+    private boolean pressedWindow;
+    private boolean allowWindowDrag;
+    private boolean pressWindowMoved;
+    private float pressWindowDownX;
+    private float pressWindowStartLeft;
+    private float pressWindowStartRight;
     private float playProgress = 0.5f;
     private float pressDx;
     private boolean isLivePhoto;
@@ -80,6 +86,10 @@ public class VideoTimelinePlayView extends View {
         void onPlayProgressChanged(float progress);
         void didStartDragging(int type);
         void didStopDragging(int type);
+        default void onWindowProgressChanged(float left, float right) {
+            onLeftProgressChanged(left);
+            onRightProgressChanged(right);
+        }
     }
 
     public static int TYPE_LEFT = 0;
@@ -131,6 +141,10 @@ public class VideoTimelinePlayView extends View {
         minProgressDiff = value;
     }
 
+    public void setAllowWindowDrag(boolean allow) {
+        allowWindowDrag = allow;
+    }
+
     public void setMode(int mode) {
         if (currentMode == mode) {
             return;
@@ -176,6 +190,36 @@ public class VideoTimelinePlayView extends View {
             }
             int additionWidth = dp(16);
             int additionWidthPlay = dp(8);
+            if (allowWindowDrag) {
+                if (startX - additionWidth <= x && x <= Math.min(startX + dp(12), endX - dp(8)) && y >= 0 && y <= getMeasuredHeight()) {
+                    if (delegate != null) {
+                        delegate.didStartDragging(TYPE_LEFT);
+                    }
+                    pressedLeft = true;
+                    pressDx = (int) (x - startX);
+                    invalidate();
+                    return true;
+                } else if (Math.max(endX - dp(12), startX + dp(8)) <= x && x <= endX + additionWidth && y >= 0 && y <= getMeasuredHeight()) {
+                    if (delegate != null) {
+                        delegate.didStartDragging(TYPE_RIGHT);
+                    }
+                    pressedRight = true;
+                    pressDx = (int) (x - endX);
+                    invalidate();
+                    return true;
+                } else if (startX < x && x < endX && (endX - startX) > dp(24) && y >= 0 && y <= getMeasuredHeight()) {
+                    if (delegate != null) {
+                        delegate.didStartDragging(TYPE_PROGRESS);
+                    }
+                    pressedWindow = true;
+                    pressWindowMoved = false;
+                    pressWindowDownX = x;
+                    pressWindowStartLeft = progressLeft;
+                    pressWindowStartRight = progressRight;
+                    invalidate();
+                    return true;
+                }
+            }
             if (endX != startX && playX - additionWidthPlay <= x && x <= playX + additionWidthPlay && y >= 0 && y <= getMeasuredHeight()) {
                 if (delegate != null) {
                     delegate.didStartDragging(TYPE_PROGRESS);
@@ -232,9 +276,52 @@ public class VideoTimelinePlayView extends View {
                 }
                 pressedPlay = false;
                 return true;
+            } else if (pressedWindow) {
+                if (!pressWindowMoved && width > 0) {
+                    playProgress = Utilities.clamp((x - dp(12 + 10)) / (float) width, progressLeft, progressRight);
+                    if (delegate != null) {
+                        delegate.onPlayProgressChanged(playProgress);
+                    }
+                    invalidate();
+                }
+                if (delegate != null) {
+                    delegate.didStopDragging(TYPE_PROGRESS);
+                }
+                pressedWindow = false;
+                pressWindowMoved = false;
+                return true;
             }
         } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
-            if (pressedPlay) {
+            if (pressedWindow) {
+                if (Math.abs(x - pressWindowDownX) > dp(3)) {
+                    pressWindowMoved = true;
+                }
+                if (pressWindowMoved && width > 0) {
+                    float span = Math.max(0f, pressWindowStartRight - pressWindowStartLeft);
+                    float delta = (x - pressWindowDownX) / (float) width;
+                    float nextLeft = pressWindowStartLeft + delta;
+                    if (nextLeft < 0f) {
+                        nextLeft = 0f;
+                    }
+                    float nextRight = nextLeft + span;
+                    if (nextRight > 1f) {
+                        nextRight = 1f;
+                        nextLeft = Math.max(0f, 1f - span);
+                    }
+                    progressLeft = nextLeft;
+                    progressRight = nextRight;
+                    if (playProgress < progressLeft) {
+                        playProgress = progressLeft;
+                    } else if (playProgress > progressRight) {
+                        playProgress = progressRight;
+                    }
+                    if (delegate != null) {
+                        delegate.onWindowProgressChanged(progressLeft, progressRight);
+                    }
+                    invalidate();
+                }
+                return true;
+            } else if (pressedPlay) {
                 playX = (int) (x - pressDx);
                 playProgress = (float) (playX - dp(16)) / (float) width;
                 if (playProgress < progressLeft) {
@@ -481,7 +568,7 @@ public class VideoTimelinePlayView extends View {
     }
 
     public boolean isDragging() {
-        return pressedPlay;
+        return pressedPlay || pressedWindow;
     }
 
     private final AnimatedFloat loopProgress = new AnimatedFloat(0, this, 0, 200, CubicBezierInterpolator.EASE_BOTH);

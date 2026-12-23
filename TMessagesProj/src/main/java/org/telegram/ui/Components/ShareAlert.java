@@ -129,7 +129,6 @@ import org.telegram.ui.PremiumPreviewFragment;
 import org.telegram.ui.Stories.DarkThemeResourceProvider;
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.positions.GlassPositionsArray;
-import org.telegram.utils.glass.positions.GlassPositionsMerger;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -483,16 +482,25 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         });
 
         if (sendingMessageObjects != null) {
+            org.telegram.messenger.mirrly.MirrlyConfig.load();
+            showSendersName = !org.telegram.messenger.mirrly.MirrlyConfig.forwardWithoutAuthor;
+            hideCaption = false;
             for (int a = 0, N = sendingMessageObjects.size(); a < N; a++) {
                 MessageObject messageObject = sendingMessageObjects.get(a);
+                if (!TextUtils.isEmpty(messageObject.caption)) {
+                    hasCaption = true;
+                }
                 if (messageObject.isTodo()) {
                     hasPoll = 3;
                 } else if (messageObject.isPoll()) {
                     hasPoll = messageObject.isPublicPoll() ? 2 : 1;
-                    if (hasPoll == 2) {
-                        break;
-                    }
                 }
+            }
+            if (hasCaption && org.telegram.messenger.mirrly.MirrlyConfig.forwardHideCaption) {
+                org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags flags =
+                        org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.normalize(!showSendersName, true);
+                showSendersName = !flags.hideAuthor;
+                hideCaption = flags.hideCaption;
             }
         }
 
@@ -625,33 +633,6 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         return !commentTextView.isPopupVisible();
                     }
                 };
-            }
-
-            @Override
-            protected void drawList(Canvas blurCanvas, boolean top, ArrayList<IViewWithInvalidateCallback> views) {
-                if (gridView.getVisibility() == View.VISIBLE && gridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(gridView.getX(), gridView.getY());
-                    gridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-                if (topicsGridView.getVisibility() == View.VISIBLE && topicsGridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(topicsGridView.getX(), topicsGridView.getY());
-                    topicsGridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-                if (searchGridView.getVisibility() == View.VISIBLE && searchGridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(searchGridView.getX(), searchGridView.getY());
-                    searchGridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-            }
-
-            @Override
-            protected Theme.ResourcesProvider getResourceProvider() {
-                return ShareAlert.this.resourcesProvider;
             }
 
             @Override
@@ -1880,7 +1861,6 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
         glassEngine.setRoot(containerView);
         glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
 
         AndroidUtilities.updateViewVisibilityAnimated(gridView, true, 1f, false);
         AndroidUtilities.updateViewVisibilityAnimated(searchGridView, false, 1f, false);
@@ -2248,6 +2228,8 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
     }
 
     private boolean showSendersName = true;
+    private boolean hideCaption = false;
+    private boolean hasCaption = false;
     private ActionBarPopupWindow sendPopupWindow;
     private boolean onSendLongClick(View view) {
         if (parentActivity == null) {
@@ -2290,23 +2272,52 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             }
             sendPopupLayout1.addView(showSendersNameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
             showSendersNameView.setTextAndIcon(false ? LocaleController.getString(R.string.ShowSenderNames) : LocaleController.getString(R.string.ShowSendersName), 0);
-            showSendersNameView.setChecked(showSendersName = true);
+            showSendersNameView.setChecked(showSendersName);
 
-            ActionBarMenuSubItem hideSendersNameView = new ActionBarMenuSubItem(getContext(), true, false, true, resourcesProvider);
+            ActionBarMenuSubItem hideSendersNameView = new ActionBarMenuSubItem(getContext(), true, false, !hasCaption, resourcesProvider);
             if (darkTheme) {
                 hideSendersNameView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
             }
             sendPopupLayout1.addView(hideSendersNameView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
             hideSendersNameView.setTextAndIcon(false ? LocaleController.getString(R.string.HideSenderNames) : LocaleController.getString(R.string.HideSendersName), 0);
             hideSendersNameView.setChecked(!showSendersName);
+
+            ActionBarMenuSubItem hideCaptionView = null;
+            if (hasCaption) {
+                hideCaptionView = new ActionBarMenuSubItem(getContext(), true, false, true, resourcesProvider);
+                if (darkTheme) {
+                    hideCaptionView.setTextColor(getThemedColor(Theme.key_voipgroup_nameText));
+                }
+                sendPopupLayout1.addView(hideCaptionView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
+                hideCaptionView.setTextAndIcon(LocaleController.getString(R.string.HideCaption), 0);
+                hideCaptionView.setChecked(hideCaption);
+            }
+            final ActionBarMenuSubItem hideCaptionViewFinal = hideCaptionView;
             showSendersNameView.setOnClickListener(e -> {
-                showSendersNameView.setChecked(showSendersName = true);
-                hideSendersNameView.setChecked(!showSendersName);
+                showSendersName = true;
+                hideCaption = false;
+                showSendersNameView.setChecked(true);
+                hideSendersNameView.setChecked(false);
+                if (hideCaptionViewFinal != null) {
+                    hideCaptionViewFinal.setChecked(false);
+                }
             });
             hideSendersNameView.setOnClickListener(e -> {
-                showSendersNameView.setChecked(showSendersName = false);
-                hideSendersNameView.setChecked(!showSendersName);
+                showSendersName = false;
+                showSendersNameView.setChecked(false);
+                hideSendersNameView.setChecked(true);
             });
+            if (hideCaptionViewFinal != null) {
+                hideCaptionViewFinal.setOnClickListener(e -> {
+                    org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.ForwardFlags next =
+                            org.telegram.messenger.mirrly.MirrlyForwardOptionsPolicy.toggleHideCaption(!showSendersName, hideCaption);
+                    showSendersName = !next.hideAuthor;
+                    hideCaption = next.hideCaption;
+                    showSendersNameView.setChecked(showSendersName);
+                    hideSendersNameView.setChecked(!showSendersName);
+                    hideCaptionViewFinal.setChecked(hideCaption);
+                });
+            }
             setupThemedRadialSelectors(sendPopupLayout1, Theme.key_dialogButtonSelector, resourcesProvider);
 
             layout.addView(sendPopupLayout1, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, -8));
@@ -2507,7 +2518,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         params.monoForumPeer = monoForumPeerId;
                         SendMessagesHelper.getInstance(currentAccount).sendMessage(params);
                     }
-                    result = SendMessagesHelper.getInstance(currentAccount).sendMessage(sendingMessageObjects, key, !showSendersName,false, withSound, 0, 0, replyTopMsg, video_timestamp, price == null ? 0 : price, monoForumPeerId, null);
+                    result = SendMessagesHelper.getInstance(currentAccount).sendMessage(sendingMessageObjects, key, !showSendersName, hideCaption, withSound, 0, 0, replyTopMsg, video_timestamp, price == null ? 0 : price, monoForumPeerId, null);
                     if (result != 0) {
                         removeKeys.add(key);
                     }
@@ -3328,7 +3339,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         }
                     }
 
-                    cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT u.data, u.status, u.name, u.uid FROM users as u INNER JOIN contacts as c ON u.uid = c.uid");
+                    cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT u.data, u.status, u.name, u.uid FROM contacts as c CROSS JOIN users as u ON u.uid = c.uid");
                     while (cursor.next()) {
                         long uid = cursor.longValue(3);
                         if (dialogsResult.indexOfKey(uid) >= 0) {

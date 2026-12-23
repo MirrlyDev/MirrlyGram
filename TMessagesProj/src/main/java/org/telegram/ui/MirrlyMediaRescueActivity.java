@@ -106,7 +106,7 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
         ));
 
         // Section 1: Flowseal CDN + Cloudflare Worker
-        boolean manualUnlocked = !MirrlyConfig.isAutoPilotActive();
+        boolean manualUnlocked = !MirrlyConfig.isFullAutoPilot();
         items.add(UItem.asHeader(LocaleController.getString(R.string.MirrlyMediaGroupBothHeader)));
         items.add(MirrlyUiKit.IconSwitchCell.Factory.of(
                 ID_TLS_SPLIT_ALL,
@@ -179,7 +179,7 @@ public class MirrlyMediaRescueActivity extends MirrlyBaseSettingsFragment implem
         if (item == null) {
             return;
         }
-        if (MirrlyConfig.isAutoPilotActive() && (item.id == ID_TLS_SPLIT_ALL || item.id == ID_HTTP_FALLBACK
+        if (MirrlyConfig.isFullAutoPilot() && (item.id == ID_TLS_SPLIT_ALL || item.id == ID_HTTP_FALLBACK
                 || item.id == ID_SAFE_SOCKS5 || item.id == ID_CDN_STRIPE
                 || item.id == ID_GW_DEFAULT || item.id == ID_GW_220 || item.id == ID_GW_PASSTHROUGH)) {
             BulletinFactory.of(this).createSimpleBulletin(

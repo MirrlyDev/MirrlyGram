@@ -3,10 +3,6 @@ package org.telegram.ui;
 import static org.telegram.messenger.AndroidUtilities.dp;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.graphics.Color;
-import android.graphics.PorterDuff;
-import android.graphics.PorterDuffColorFilter;
 import android.os.Build;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -26,20 +22,14 @@ import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.LocaleController;
-import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
-import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.mirrly.MirrlyBatteryProfiler;
 import org.telegram.messenger.mirrly.MirrlyConfig;
-import org.telegram.messenger.mirrly.MirrlyInterfaceConfig;
 import org.telegram.messenger.mirrly.MirrlyPowerCalibrator;
-import org.telegram.messenger.mirrly.MirrlyPowerPolicy;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry;
-import org.telegram.messenger.mirrly.MirrlyPowerTelemetry.ModuleReport;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry.PowerReport;
 import org.telegram.messenger.mirrly.MirrlyPowerTelemetry.SystemPowerSnapshot;
-import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
 import org.telegram.ui.ActionBar.Theme;
@@ -47,7 +37,6 @@ import org.telegram.ui.Cells.CheckBoxCell;
 import org.telegram.ui.Cells.RadioCell;
 import org.telegram.ui.Components.AnimatedTextView;
 import org.telegram.ui.Components.BulletinFactory;
-import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.Premium.StarParticlesView;
 import org.telegram.ui.Components.RLottieImageView;
@@ -55,7 +44,6 @@ import org.telegram.ui.Components.ScaleStateListAnimator;
 import org.telegram.ui.Components.SeekBarView;
 import org.telegram.ui.Components.SlideChooseView;
 import org.telegram.ui.Stories.recorder.ButtonWithCounterView;
-import org.telegram.utils.glass.GlassPowerController;
 
 import java.util.Locale;
 
@@ -641,325 +629,6 @@ public final class MirrlyPowerSheets {
     }
 
     // =========================================================================================
-    // 5. Per-Module Interactive Policy & Tuning Sheet
-    // =========================================================================================
-
-    public static void showModuleTuneSheet(
-            @Nullable BaseFragment fragment,
-            @Nullable Theme.ResourcesProvider resourcesProvider,
-            @NonNull ModuleReport mod,
-            @Nullable PowerReport report,
-            @Nullable Runnable onChanged
-    ) {
-        if (fragment == null || fragment.getParentActivity() == null) {
-            return;
-        }
-        Context context = fragment.getParentActivity();
-        SheetBox box = createFrostedSheetBox(context, resourcesProvider);
-
-        // Header with module badge
-        LinearLayout headerCard = createSurfaceCard(context, resourcesProvider);
-        headerCard.setPadding(dp(14), dp(12), dp(14), dp(12));
-        LinearLayout titleRow = new LinearLayout(context);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        ImageView icon = new ImageView(context);
-        int modColor = Theme.getColor(mod.colorKey, resourcesProvider);
-        icon.setBackground(Theme.createRoundRectDrawable(dp(10), modColor));
-        icon.setScaleType(ImageView.ScaleType.CENTER);
-        icon.setImageResource(MirrlyPowerActivity.getModuleIconRes(mod.moduleId));
-        icon.setColorFilter(new PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN));
-
-        LinearLayout titleCol = new LinearLayout(context);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView titleTv = new TextView(context);
-        titleTv.setText(MirrlyPowerTelemetry.getModuleTitle(mod.moduleId));
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-        titleTv.setTypeface(AndroidUtilities.bold());
-        titleTv.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, resourcesProvider));
-        titleTv.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-
-        int voltageMv = report != null && report.system != null ? report.system.getEffectiveEnergyVoltageMv() : 3850;
-        String unitText = MirrlyPowerTelemetry.formatPercentCompact(mod.batteryPercent)
-                + " • " + MirrlyPowerTelemetry.formatMah(mod.uah)
-                + " • " + MirrlyPowerTelemetry.formatMwh(mod.uah, voltageMv);
-        TextView subTv = new TextView(context);
-        subTv.setText(LocaleController.formatString(
-                R.string.MirrlyPowerModTuneSheetSub,
-                unitText,
-                MirrlyPowerTelemetry.formatPercentCompact(mod.sharePercent)
-        ));
-        subTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
-        subTv.setTextColor(Theme.getColor(Theme.key_dialogTextGray3, resourcesProvider));
-        subTv.setGravity(LocaleController.isRTL ? Gravity.RIGHT : Gravity.LEFT);
-
-        titleCol.addView(titleTv);
-        titleCol.addView(subTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 2, 0, 0));
-
-        if (LocaleController.isRTL) {
-            titleRow.addView(titleCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
-            titleRow.addView(icon, LayoutHelper.createLinear(38, 38, Gravity.CENTER_VERTICAL));
-        } else {
-            titleRow.addView(icon, LayoutHelper.createLinear(38, 38, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
-            titleRow.addView(titleCol, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f, Gravity.CENTER_VERTICAL));
-        }
-        headerCard.addView(titleRow);
-        if (!TextUtils.isEmpty(mod.telemetryLine)) {
-            TextView telTv = createFooterHint(context, resourcesProvider, mod.telemetryLine);
-            headerCard.addView(telTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 8, 0, 0));
-        }
-        box.root.addView(headerCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
-
-        // Live interactive controls tailored for this module
-        LinearLayout switchesCard = createSurfaceCard(context, resourcesProvider);
-        switchesCard.setPadding(dp(4), dp(2), dp(4), dp(2));
-        final BottomSheet[] sheetHolder = new BottomSheet[1];
-
-        switch (mod.moduleId) {
-            case MirrlyPowerTelemetry.MODULE_PUSH: {
-                SharedPreferences np = MessagesController.getGlobalNotificationsSettings();
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.NotificationsService),
-                        np.getBoolean("pushService", true),
-                        checked -> {
-                            np.edit().putBoolean("pushService", checked).apply();
-                            org.telegram.messenger.ApplicationLoader.startPushService();
-                            MirrlyConfig.notifyNotificationSettingsChanged();
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.NotificationsServiceConnection),
-                        np.getBoolean("pushConnection", true),
-                        checked -> {
-                            np.edit().putBoolean("pushConnection", checked).apply();
-                            for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                                if (UserConfig.getInstance(a).isClientActivated()) {
-                                    ConnectionsManager.getInstance(a).setPushConnectionEnabled(checked);
-                                }
-                            }
-                            MirrlyConfig.notifyNotificationSettingsChanged();
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                View wifiRow = addClickableStatusRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyNotifWifiHeader),
-                        LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.getPowerPushWifiIntervalMinutes()),
-                        Theme.key_windowBackgroundWhiteBlueText4, true);
-                wifiRow.setOnClickListener(v -> MirrlyNotificationsSheets.showIntervalSliderSheet(fragment, resourcesProvider, true, () -> {
-                    if (onChanged != null) onChanged.run();
-                }));
-                View mobileRow = addClickableStatusRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyNotifMobileHeader),
-                        LocaleController.formatString(R.string.MirrlyPowerIntervalMinutesShort, MirrlyConfig.getPowerPushMobileIntervalMinutes()),
-                        Theme.key_windowBackgroundWhiteBlueText4, false);
-                mobileRow.setOnClickListener(v -> MirrlyNotificationsSheets.showIntervalSliderSheet(fragment, resourcesProvider, false, () -> {
-                    if (onChanged != null) onChanged.run();
-                }));
-                break;
-            }
-            case MirrlyPowerTelemetry.MODULE_GLASS: {
-                int effQ = GlassPowerController.getEffectiveQualityProfile();
-                String qLabel = effQ == MirrlyConfig.GLASS_QUALITY_ECO
-                        ? LocaleController.getString(R.string.MirrlyGlassQualityEco)
-                        : (effQ == MirrlyConfig.GLASS_QUALITY_MAX
-                        ? LocaleController.getString(R.string.MirrlyGlassQualityMax)
-                        : LocaleController.getString(R.string.MirrlyGlassQualityBalanced));
-                View qRow = addClickableStatusRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyPowerDirectGlassQuality),
-                        qLabel, Theme.key_windowBackgroundWhiteBlueText4, true);
-                qRow.setOnClickListener(v -> showGlassQualitySheet(fragment, resourcesProvider, onChanged));
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyPowerDirectGlassEverywhere),
-                        MirrlyConfig.isLiquidGlassEverywhere(),
-                        checked -> {
-                            MirrlyConfig.setLiquidGlassEverywhere(checked);
-                            MirrlyConfig.setPowerProfileCustomIfNeeded();
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyPowerDirectGlassBlur),
-                        MirrlyConfig.isGlassBlurEnabled(),
-                        checked -> {
-                            MirrlyConfig.setGlassBlurEnabled(checked);
-                            if (!checked && MirrlyConfig.isGlassLiquidEnabled()) {
-                                MirrlyConfig.setGlassLiquidEnabled(false);
-                            }
-                            MirrlyConfig.setPowerProfileCustomIfNeeded();
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyGlassDialogsHeader),
-                        MirrlyConfig.isDialogsGlassHeader(),
-                        checked -> {
-                            MirrlyConfig.setDialogsGlassHeader(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, false);
-                break;
-            }
-            case MirrlyPowerTelemetry.MODULE_VAULT: {
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyVaultSaveDeleted),
-                        MirrlyConfig.isSaveDeletedMessages(),
-                        checked -> {
-                            MirrlyConfig.setSaveDeletedMessages(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyVaultSaveDeletedChats),
-                        MirrlyConfig.isSaveDeletedChats(),
-                        checked -> {
-                            MirrlyConfig.setSaveDeletedChats(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyVaultSaveHistory),
-                        MirrlyConfig.saveEditHistory,
-                        checked -> {
-                            MirrlyConfig.setSaveEditHistory(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, false);
-                break;
-            }
-            case MirrlyPowerTelemetry.MODULE_TRANSLATOR: {
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyTranslatorMsgButtonToggle),
-                        MirrlyConfig.isMsgTranslateButtonEnabled(),
-                        checked -> {
-                            MirrlyConfig.setMsgTranslateButtonEnabled(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlySttEnableToggle),
-                        MirrlyConfig.isFreeSttEnabled(),
-                        checked -> {
-                            MirrlyConfig.setFreeSttEnabled(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, false);
-                break;
-            }
-            case MirrlyPowerTelemetry.MODULE_INTERFACE:
-            default: {
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyVibrationDisableAll),
-                        MirrlyConfig.isDisableAllVibrations(),
-                        checked -> {
-                            MirrlyConfig.setDisableAllVibrations(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, true);
-                addSwitchRow(switchesCard, context, resourcesProvider,
-                        LocaleController.getString(R.string.MirrlyPowerDirectHideStories),
-                        MirrlyInterfaceConfig.isHideTopStories(),
-                        checked -> {
-                            MirrlyInterfaceConfig.setHideTopStories(checked);
-                            if (onChanged != null) onChanged.run();
-                        }, false);
-                break;
-            }
-        }
-        box.root.addView(switchesCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
-
-        // Auto-Eco policies mapped directly to this module
-        LinearLayout ecoCard = buildModuleAutoEcoCard(context, resourcesProvider, mod.moduleId, onChanged);
-        if (ecoCard != null) {
-            box.root.addView(
-                    createSectionLabel(context, resourcesProvider, LocaleController.getString(R.string.MirrlyPowerAutoEcoActionsHeader)),
-                    LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 4, 0, 4, 6)
-            );
-            box.root.addView(ecoCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 14));
-        }
-
-        ButtonWithCounterView openBtn = MirrlyUiKit.createFlickerButton(context, resourcesProvider, false);
-        openBtn.setText(LocaleController.getString(R.string.MirrlyPowerOpenModuleSettings), false);
-        openBtn.setOnClickListener(v -> {
-            if (sheetHolder[0] != null) sheetHolder[0].dismiss();
-            openModuleSettingsScreen(fragment, mod.moduleId);
-        });
-        box.root.addView(openBtn, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 48));
-
-        BottomSheet sheet = MirrlyUiKit.createFrostedBottomSheet(context, false, resourcesProvider, box.scrollView);
-        sheetHolder[0] = sheet;
-        sheet.setApplyBottomPadding(false);
-        fragment.showDialog(sheet);
-    }
-
-    @Nullable
-    private static LinearLayout buildModuleAutoEcoCard(
-            @NonNull Context context,
-            @Nullable Theme.ResourcesProvider resourcesProvider,
-            int moduleId,
-            @Nullable Runnable onChanged
-    ) {
-        LinearLayout card = createSurfaceCard(context, resourcesProvider);
-        card.setPadding(dp(4), dp(2), dp(4), dp(2));
-        boolean hasAny = false;
-        if (moduleId == MirrlyPowerTelemetry.MODULE_GLASS) {
-            hasAny = true;
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRuleGlassQuality),
-                    MirrlyConfig.POWER_ECO_FLAG_GLASS_QUALITY, true, onChanged);
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRuleLiquid),
-                    MirrlyConfig.POWER_ECO_FLAG_LIQUID_EVERYWHERE, true, onChanged);
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRuleBlur),
-                    MirrlyConfig.POWER_ECO_FLAG_GLASS_BLUR, false, onChanged);
-        } else if (moduleId == MirrlyPowerTelemetry.MODULE_INTERFACE) {
-            hasAny = true;
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRuleVibration),
-                    MirrlyConfig.POWER_ECO_FLAG_VIBRATIONS, true, onChanged);
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRuleLiteMode),
-                    MirrlyConfig.POWER_ECO_FLAG_LITEMODE, false, onChanged);
-        } else if (moduleId == MirrlyPowerTelemetry.MODULE_PUSH) {
-            hasAny = true;
-            addEcoFlagSwitch(card, context, resourcesProvider,
-                    LocaleController.getString(R.string.MirrlyPowerEcoRulePush),
-                    MirrlyConfig.POWER_ECO_FLAG_PUSH_INTERVAL, false, onChanged);
-        }
-        return hasAny ? card : null;
-    }
-
-    private static void addEcoFlagSwitch(
-            @NonNull LinearLayout parent,
-            @NonNull Context context,
-            @Nullable Theme.ResourcesProvider resourcesProvider,
-            @NonNull String title,
-            int flag,
-            boolean divider,
-            @Nullable Runnable onChanged
-    ) {
-        addSwitchRow(parent, context, resourcesProvider, title, MirrlyConfig.isPowerEcoFlagEnabled(flag), checked -> {
-            MirrlyConfig.setPowerEcoFlag(flag, checked);
-            if (onChanged != null) onChanged.run();
-        }, divider);
-    }
-
-    private static void openModuleSettingsScreen(@NonNull BaseFragment fragment, int moduleId) {
-        switch (moduleId) {
-            case MirrlyPowerTelemetry.MODULE_ENGINE:
-                fragment.presentFragment(new MirrlyNetworkSettingsActivity());
-                break;
-            case MirrlyPowerTelemetry.MODULE_PUSH:
-                fragment.presentFragment(new MirrlyNotificationsSettingsActivity());
-                break;
-            case MirrlyPowerTelemetry.MODULE_GLASS:
-                fragment.presentFragment(new MirrlyCustomizationActivity());
-                break;
-            case MirrlyPowerTelemetry.MODULE_VAULT:
-                fragment.presentFragment(new MirrlyVaultSettingsActivity());
-                break;
-            case MirrlyPowerTelemetry.MODULE_TRANSLATOR:
-                fragment.presentFragment(new MirrlyTranslatorSettingsActivity());
-                break;
-            case MirrlyPowerTelemetry.MODULE_INTERFACE:
-            default:
-                fragment.presentFragment(new MirrlyInterfaceSettingsActivity());
-                break;
-        }
-    }
-
-    // =========================================================================================
     // Shared Frosted Layout Helpers
     // =========================================================================================
 
@@ -1142,22 +811,6 @@ public final class MirrlyPowerSheets {
     ) {
         View row = createStatusRowView(context, resourcesProvider, label, value, valueColorKey, divider);
         card.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-    }
-
-    private static View addClickableStatusRow(
-            @NonNull LinearLayout card,
-            @NonNull Context context,
-            @Nullable Theme.ResourcesProvider resourcesProvider,
-            @NonNull String label,
-            @NonNull String value,
-            int valueColorKey,
-            boolean divider
-    ) {
-        View row = createStatusRowView(context, resourcesProvider, label, value, valueColorKey, divider);
-        row.setBackground(Theme.getSelectorDrawable(false));
-        ScaleStateListAnimator.apply(row, 0.01f, 1.2f);
-        card.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-        return row;
     }
 
     private static View createStatusRowView(

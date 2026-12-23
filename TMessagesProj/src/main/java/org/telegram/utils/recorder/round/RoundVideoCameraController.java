@@ -40,6 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 
 final class RoundVideoCameraController {
@@ -219,6 +220,7 @@ final class RoundVideoCameraController {
     private static final int TORCH_VERIFICATION_FAILURE_FRAME = 6;
     private static final long COMMON_START_TIMEOUT_MS = 3_000L;
     private static final long TAP_FOCUS_HOLD_TIMEOUT_MS = 3_000L;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 2_000L;
 
     private final Context context;
     private final CameraManager cameraManager;
@@ -324,6 +326,9 @@ final class RoundVideoCameraController {
     private boolean frontConfigurationLogged;
     private boolean backConfigurationLogged;
     private boolean frameRateFallbackAttempted;
+    /** The GL processor reported the segment's first active camera frame; set on the GL thread. */
+    private volatile boolean firstFrameReceived;
+    private boolean firstFrameRecoveryAttempted;
     private boolean frameRatePolicyResolved;
     private boolean force30Fps;
     private int encoderFrameRate;
@@ -415,6 +420,27 @@ final class RoundVideoCameraController {
 
     private final Runnable tapFocusResetRunnable = () -> resetTapFocusIfCurrent(tapFocusGeneration);
     private final Runnable exposureRelockRunnable = this::relockExposureIfPending;
+    private final Runnable firstFrameTimeoutRunnable = this::onFirstFrameTimeout;
+
+    /**
+     * Some HALs (OnePlus) occasionally stream only the standby camera of a concurrent pair, so
+     * the active one never delivers a frame and the recording cannot start. The camera is then
+     * reopened alone once.
+     */
+    private void onFirstFrameTimeout() {
+        if (!active || stopping || firstFrameReceived || captureSession == null) return;
+        diagnostics.log("active camera first frame timeout: dualActive=" + dualActiveMode
+                + ", captureFrames=" + captureFrames
+                + ", retried=" + firstFrameRecoveryAttempted
+                + ", segmentElapsedMs=" + elapsedMs(segmentStartedNs));
+        if (firstFrameRecoveryAttempted) return;
+        firstFrameRecoveryAttempted = true;
+        if (dualActiveMode) {
+            fallbackFromDualMode("active camera delivered no frames", null, false);
+        } else {
+            closeAllAndReopen("active camera delivered no frames", null);
+        }
+    }
 
     RoundVideoCameraController(
             @NonNull Context context,
@@ -477,6 +503,8 @@ final class RoundVideoCameraController {
         resetExposureState(false);
         resetTapFocusState();
         frameRateFallbackAttempted = false;
+        firstFrameReceived = false;
+        firstFrameRecoveryAttempted = false;
         commonStartRecorder = null;
         previewTransformEnabled = true;
         segmentStartedNs = SystemClock.elapsedRealtimeNanos();
@@ -1197,6 +1225,7 @@ final class RoundVideoCameraController {
                 callback::onError
         );
         glProcessor.setFirstFrameListener(() -> {
+            firstFrameReceived = true;
             Handler handler = cameraHandler;
             if (handler != null) handler.post(this::startRecordingAfterFirstFrame);
         });
@@ -2095,6 +2124,16 @@ final class RoundVideoCameraController {
                         boolean wasSwitch = notifySwitchCompletion && !pendingDualSwitch;
                         boolean wasBackLensSwitch = switchingBackLens && !wasSwitch;
                         submitRepeatingRequest();
+                        if (!firstFrameReceived) {
+                            cameraHandler.removeCallbacks(firstFrameTimeoutRunnable);
+                            cameraHandler.postDelayed(
+                                    firstFrameTimeoutRunnable,
+                                    FIRST_FRAME_TIMEOUT_MS
+                            );
+                        } else {
+                            // A first frame that raced a recovery was dropped with its session.
+                            startRecordingAfterFirstFrame();
+                        }
                         if (dualActiveMode) activeDualSessionConfigured = true;
                         if (!pendingDualSwitch) notifySwitchCompletion = false;
                         if (wasSwitch || wasBackLensSwitch) {
@@ -3292,6 +3331,11 @@ final class RoundVideoCameraController {
             diagnostics.log("camera dual-active capability: supported=false, reason=API<30");
             return;
         }
+        if (isSamsungExynos()) {
+            dualDisabled = true;
+            diagnostics.log("camera dual-active capability: supported=false, reason=Samsung Exynos");
+            return;
+        }
         CameraSelection initial = captureSelection();
         RoundVideoSession.CameraFacing otherFacing = initial.facing
                 == RoundVideoSession.CameraFacing.FRONT
@@ -3323,11 +3367,31 @@ final class RoundVideoCameraController {
         }
     }
 
+    /**
+     * The Exynos ISP driver (fimc_is) panics the kernel when a logical rear camera switches
+     * physical sensors after the concurrent front camera was closed (bug 68614).
+     */
+    private static boolean isSamsungExynos() {
+        if (!"samsung".equalsIgnoreCase(Build.MANUFACTURER)) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return "Samsung".equalsIgnoreCase(Build.SOC_MANUFACTURER);
+        }
+        String hardware = Build.HARDWARE == null ? "" : Build.HARDWARE.toLowerCase(Locale.US);
+        return hardware.contains("exynos") || hardware.startsWith("s5e")
+                || hardware.startsWith("universal");
+    }
+
+    /**
+     * Concurrent streaming is only guaranteed at regular frame rates: the Pixel 11 HAL fails
+     * both devices with CAMERA_DEVICE or hangs the camera service when the pair streams at
+     * 60 fps (bug 68725).
+     */
     private static boolean isDualConfigurationCompatible(
             @NonNull CameraSelection first,
             @NonNull CameraSelection second
     ) {
-        return first.frameRate == second.frameRate;
+        return first.frameRate == second.frameRate
+                && first.frameRate != RoundVideoSession.FrameRate.FPS_60;
     }
 
     private boolean isConcurrentPair(@NonNull String first, @NonNull String second)
@@ -4549,11 +4613,11 @@ final class RoundVideoCameraController {
 
     /**
      * Picks the AE target range for the requested frame rate. A range topping out at the target
-     * with the lowest lower bound is preferred, so auto exposure lengthens the exposure in low
-     * light instead of underexposing at a locked rate. Weak front sensors often advertise only
-     * [10,30]-like ranges besides a locked [30,30], so at 30 fps any lower bound is accepted;
-     * at higher rates the range may drop only to half of the target. The narrowest range
-     * containing the target is only the fallback.
+     * that may drop to half of it is preferred, so auto exposure lengthens the exposure in low
+     * light instead of underexposing at a locked rate, without dropping to a choppy rate like
+     * 8 fps of [8,30]. Weak front sensors often advertise only [10,30]-like ranges besides a
+     * locked [30,30], so at 30 fps a range dropping lower is accepted next, the one with the
+     * highest lower bound. The narrowest range containing the target is only the fallback.
      */
     @Nullable
     private static Range<Integer> findBestFpsRange(
@@ -4561,8 +4625,9 @@ final class RoundVideoCameraController {
             int targetFps
     ) {
         if (ranges == null) return null;
-        int minimumFps = targetFps > 30 ? targetFps / 2 : 1;
+        int minimumFps = targetFps / 2;
         Range<Integer> variable = null;
+        Range<Integer> lowVariable = null;
         Range<Integer> narrowest = null;
         for (Range<Integer> range : ranges) {
             if (!range.contains(targetFps)) continue;
@@ -4571,6 +4636,12 @@ final class RoundVideoCameraController {
                     && (variable == null || range.getLower() < variable.getLower())) {
                 variable = range;
             }
+            if (targetFps <= 30
+                    && range.getUpper() == targetFps
+                    && range.getLower() < minimumFps
+                    && (lowVariable == null || range.getLower() > lowVariable.getLower())) {
+                lowVariable = range;
+            }
             if (narrowest == null
                     || range.getLower() > narrowest.getLower()
                     || range.getLower().equals(narrowest.getLower())
@@ -4578,7 +4649,8 @@ final class RoundVideoCameraController {
                 narrowest = range;
             }
         }
-        return variable != null ? variable : narrowest;
+        if (variable != null) return variable;
+        return lowVariable != null ? lowVariable : narrowest;
     }
 
     @NonNull
@@ -4664,6 +4736,7 @@ final class RoundVideoCameraController {
         if (handler != null) {
             handler.removeCallbacks(applyZoomRunnable);
             handler.removeCallbacks(deferredZoomRepeatRunnable);
+            handler.removeCallbacks(firstFrameTimeoutRunnable);
         }
         switchingCamera = false;
         switchingBackLens = false;
